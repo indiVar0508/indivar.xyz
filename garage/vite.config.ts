@@ -10,6 +10,6 @@ const canonical = garageCanonical(siteConfig, process.env.SITE_BASEURL || undefi
 export default defineConfig({
   base: './',
   plugins: [react(), garagePlugin({ canonical })],
-  build: { target: 'es2022', chunkSizeWarningLimit: 1600 },
+  build: { target: 'es2022', manifest: true, chunkSizeWarningLimit: 1600 },
   test: { environment: 'node', include: ['src/**/*.test.ts', 'build/**/*.test.ts'] },
 });
