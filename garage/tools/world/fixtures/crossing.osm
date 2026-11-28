@@ -11,7 +11,7 @@
   <node id="9" lat="18.9390" lon="72.8150"/>
   <node id="10" lat="18.9420" lon="72.8150"/>
   <way id="100"><nd ref="1"/><nd ref="2"/><nd ref="3"/><tag k="highway" v="primary"/><tag k="name" v="North Road"/></way>
-  <way id="101"><nd ref="4"/><nd ref="2"/><nd ref="5"/><tag k="highway" v="residential"/></way>
+  <way id="101"><nd ref="4"/><nd ref="2"/><nd ref="5"/><tag k="highway" v="residential"/><tag k="lanes" v="2"/><tag k="oneway" v="yes"/></way>
   <way id="102"><nd ref="6"/><nd ref="7"/><nd ref="8"/><nd ref="6"/><tag k="building" v="yes"/><tag k="building:levels" v="5"/></way>
   <way id="103"><nd ref="9"/><nd ref="10"/><tag k="natural" v="coastline"/></way>
   <relation id="200"><member type="way" ref="102" role="outer"/><tag k="type" v="multipolygon"/><tag k="building" v="yes"/></relation>

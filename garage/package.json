@@ -49,6 +49,7 @@
     "@vitejs/plugin-react": "^6.1.2",
     "fast-xml-parser": "^5.12.1",
     "meshoptimizer": "^1.3.0",
+    "osm2streets-js": "0.1.4",
     "typescript": "^6.0.3",
     "vite": "^8.3.4",
     "vitest": "^5.0.3"
