@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { area, contains, isSimple, untangle, type Polygon } from './polygon.ts'
+import { area, contains, isSimple, joinPolylines, untangle, type Polygon, type Polyline } from './polygon.ts'
 
 // x east, z = -north: this square runs east, then north, then west, so it is counter-clockwise from above.
 const square: Polygon = [[0, 0], [2, 0], [2, -2], [0, -2]]
@@ -37,5 +37,23 @@ describe('polygon helpers', () => {
     const loops = untangle(figure8)
     expect(loops.map(area).sort()).toEqual([1, 1])
     expect(loops.every(isSimple)).toBe(true)
+  })
+
+  it('joins polylines end to start whatever their order, keeping their direction', () => {
+    // The later line feeds the earlier one, and the last one feeds both.
+    const chain: Polyline[] = [[[1, 0], [2, 0]], [[2, 0], [3, 0]], [[0, 0], [1, 0]]]
+    expect(joinPolylines(chain)).toEqual([[[0, 0], [1, 0], [2, 0], [3, 0]]])
+
+    // A cycle closes on itself, every segment still pointing the way it did.
+    const cycle: Polyline[] = [[[1, -1], [0, -1]], [[0, 0], [1, 0]], [[0, -1], [0, 0]], [[1, 0], [1, -1]]]
+    const [loop, ...rest] = joinPolylines(cycle)
+    expect(rest).toEqual([])
+    expect(loop[0]).toEqual(loop[loop.length - 1])
+    const segments = (lines: Polyline[]) => lines.flatMap((l) => l.slice(1).map((b, i) => `${l[i]}>${b}`)).sort()
+    expect(segments([loop])).toEqual(segments(cycle))
+
+    // Lines that meet end to end, or start to start, are not turned round to join.
+    expect(joinPolylines([[[0, 0], [1, 0]], [[2, 0], [1, 0]]])).toHaveLength(2)
+    expect(joinPolylines([[[1, 0], [0, 0]], [[1, 0], [2, 0]]])).toHaveLength(2)
   })
 })

@@ -94,6 +94,24 @@ describe('buildRoads', () => {
     }
   })
 
+  it('joins kerbs as far as they go, each with the road on its left', () => {
+    // Cutting the area through the roads breaks the kerb that rings them into pieces that must join up again.
+    for (const cut of [{}, { north: 18.941 }, { south: 18.939 }, { east: 72.8205 }]) {
+      const { surfaces, kerbs } = buildRoads(osm, proj, { ...AREA, ...cut })
+      kerbs.forEach((line, i) => {
+        const others = kerbs.filter((_, j) => j !== i)
+        expect(others.some((o) => dist(o[0], line[line.length - 1]) < 1e-3)).toBe(false)
+        line.slice(1).forEach((b, k) => {
+          const a = line[k]
+          const [dx, dz] = [(b[0] - a[0]) / dist(a, b), (b[1] - a[1]) / dist(a, b)]
+          const mid = lerp(a, b, 0.5)
+          expect(covered(surfaces, [mid[0] + dz * 0.1, mid[1] - dx * 0.1])).toBe(true) // left, seen from above
+          expect(covered(surfaces, [mid[0] - dz * 0.1, mid[1] + dx * 0.1])).toBe(false)
+        })
+      })
+    }
+  })
+
   it('joins the four road halves at one graph node, with lanes and one-way from the tags', () => {
     const { nodes, edges } = roads.graph
     expect(edges).toHaveLength(4)

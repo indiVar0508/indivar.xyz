@@ -160,3 +160,38 @@ export function coverage(polygons: Polygon[], cell = 32): (p: Point) => boolean 
       return p[0] >= x0 && p[0] <= x1 && p[1] >= z0 && p[1] <= z1 && contains(polygons[i], p)
     })
 }
+
+// Join polylines where one ends where another starts (to the millimetre), keeping each one's direction. Each
+// chain is grown forwards and backwards until nothing joins on, so no result ends where another starts (a
+// cycle comes back to its own start).
+export function joinPolylines(lines: Polyline[]): Polyline[] {
+  const key = (p: Point) => `${Math.round(p[0] * 1000)},${Math.round(p[1] * 1000)}`
+  const starting = new Map<string, number[]>()
+  const ending = new Map<string, number[]>()
+  const file = (map: Map<string, number[]>, k: string, i: number) => {
+    const list = map.get(k)
+    if (list) list.push(i)
+    else map.set(k, [i])
+  }
+  lines.forEach((l, i) => {
+    file(starting, key(l[0]), i)
+    file(ending, key(l[l.length - 1]), i)
+  })
+  const used = new Set<number>()
+  const take = (candidates: number[] | undefined) => {
+    const i = candidates?.find((j) => !used.has(j))
+    if (i !== undefined) used.add(i)
+    return i
+  }
+  const out: Polyline[] = []
+  lines.forEach((line, i) => {
+    if (used.has(i)) return
+    used.add(i)
+    const after = [line]
+    for (let next; (next = take(starting.get(key(after[after.length - 1].at(-1)!)))) !== undefined; ) after.push(lines[next])
+    const before: Polyline[] = []
+    for (let prev; (prev = take(ending.get(key((before[before.length - 1] ?? line)[0])))) !== undefined; ) before.push(lines[prev])
+    out.push([...before.reverse(), ...after].flatMap((l, k) => (k ? l.slice(1) : l)))
+  })
+  return out
+}

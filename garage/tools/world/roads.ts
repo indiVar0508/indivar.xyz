@@ -22,7 +22,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { initSync, JsStreetNetwork } from 'osm2streets-js/osm2streets_js.js'
 import type { Osm, Tags } from './osm.ts'
-import { coverage, untangle, type Point, type Polygon, type Polyline } from './polygon.ts'
+import { coverage, joinPolylines, untangle, type Point, type Polygon, type Polyline } from './polygon.ts'
 import { AREA, type Area, type Projection } from './project.ts'
 
 export type { Point, Polygon, Polyline }
@@ -191,9 +191,7 @@ function runOsm2streets(xml: string, area: Area): { plain: FeatureCollection; ma
 function kerbsOf(surfaces: Polygon[], onRoad: (p: Point) => boolean, inArea: (p: Point) => boolean): Polyline[] {
   const lines: Polyline[] = []
   for (const ring of surfaces) {
-    const own: Polyline[] = []
     let line: Polyline | null = null
-    let first = false
     for (let i = 0; i < ring.length; i++) {
       const [a, b] = [ring[i], ring[(i + 1) % ring.length]]
       const [dx, dz] = [b[0] - a[0], b[1] - a[1]]
@@ -205,50 +203,18 @@ function kerbsOf(surfaces: Polygon[], onRoad: (p: Point) => boolean, inArea: (p:
         const probe: Point = [x - (dz / length) * PROBE, z + (dx / length) * PROBE]
         return inArea(probe) && !onRoad(probe)
       })
-      if (i === 0) first = kerb[0]
       for (let k = 0; k < steps; k++) {
         if (!kerb[k]) {
           line = null
           continue
         }
-        if (!line) own.push((line = [k ? at(k / steps) : a]))
+        if (!line) lines.push((line = [k ? at(k / steps) : a]))
         if (k === steps - 1) line.push(b)
         else if (!kerb[k + 1]) line.push(at((k + 1) / steps))
       }
     }
-    // The kerb running into the ring's first vertex carries on into the ring's first kerb.
-    if (first && line && line !== own[0]) {
-      own[0] = [...line, ...own[0].slice(1)]
-      own.pop()
-    }
-    lines.push(...own)
   }
-  return joinEnds(lines)
-}
-
-// Join polylines where one ends exactly where another starts.
-function joinEnds(lines: Polyline[]): Polyline[] {
-  const key = (p: Point) => `${Math.round(p[0] * 1000)},${Math.round(p[1] * 1000)}`
-  const starting = new Map<string, number[]>()
-  lines.forEach((l, i) => {
-    const k = key(l[0])
-    starting.set(k, [...(starting.get(k) ?? []), i])
-  })
-  const used = new Set<number>()
-  const out: Polyline[] = []
-  lines.forEach((l, i) => {
-    if (used.has(i)) return
-    used.add(i)
-    const joined = [...l]
-    for (;;) {
-      const next = starting.get(key(joined[joined.length - 1]))?.find((j) => !used.has(j))
-      if (next === undefined) break
-      used.add(next)
-      joined.push(...lines[next].slice(1))
-    }
-    out.push(joined)
-  })
-  return out
+  return joinPolylines(lines)
 }
 
 // One-way and lane count as a driver reads them. `lanes` is a minimum (research §5), and a two-way road has at
