@@ -21,6 +21,7 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { initSync, JsStreetNetwork } from 'osm2streets-js/osm2streets_js.js'
+import { clipLine, clipRing, type Vertex } from './clip.ts'
 import type { Osm, Tags } from './osm.ts'
 import { coverage, joinPolylines, untangle, type Point, type Polygon, type Polyline } from './polygon.ts'
 import { AREA, type Area, type Projection } from './project.ts'
@@ -73,28 +74,6 @@ export function buildRoads(osm: Osm, proj: Projection, area: Area = AREA): Roads
     kerbs: kerbsOf(surfaces, onRoad, inArea),
     graph: graphOf(ways, osm, proj, area, onRoad),
   }
-}
-
-// A [lon, lat] ring cut to the area (Sutherland-Hodgman). Where it leaves and comes back, the result runs along
-// the area's edge and back; untangle() then splits it there and drops the zero-width parts.
-function clipRing(ring: number[][], area: Area): number[][] {
-  const sides: [axis: 0 | 1, bound: number, keep: 1 | -1][] = [[0, area.west, 1], [0, area.east, -1], [1, area.south, 1], [1, area.north, -1]]
-  let out = ring
-  for (const [axis, bound, keep] of sides) {
-    const before = out
-    const isIn = (p: number[]) => (p[axis] - bound) * keep >= 0
-    out = []
-    before.forEach((p, i) => {
-      const q = before[(i + 1) % before.length]
-      if (isIn(p)) out.push(p)
-      if (isIn(p) === isIn(q)) return
-      const t = (bound - p[axis]) / (q[axis] - p[axis])
-      const cut = [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]
-      cut[axis] = bound
-      out.push(cut)
-    })
-  }
-  return out
 }
 
 interface Way {
@@ -228,52 +207,6 @@ function traffic(tags: Tags): { oneway: boolean; reverse: boolean; lanes: number
   return { oneway, reverse, lanes: tagged > 0 ? Math.max(tagged, least) : least }
 }
 
-interface Vertex {
-  lat: number
-  lon: number
-  id?: number // the OSM node, unless the area's edge cut the way here
-}
-
-// The part of segment p-q inside the area, as fractions along it (Liang-Barsky), or null.
-function inside(p: Vertex, q: Vertex, area: Area): [number, number] | null {
-  let [t0, t1] = [0, 1]
-  for (const [from, delta, lo, hi] of [[p.lon, q.lon - p.lon, area.west, area.east], [p.lat, q.lat - p.lat, area.south, area.north]]) {
-    if (delta === 0) {
-      if (from < lo || from > hi) return null
-      continue
-    }
-    const [ta, tb] = [(lo - from) / delta, (hi - from) / delta]
-    t0 = Math.max(t0, Math.min(ta, tb))
-    t1 = Math.min(t1, Math.max(ta, tb))
-    if (t0 >= t1) return null
-  }
-  return [t0, t1]
-}
-
-// A polyline cut to the area: the runs of it inside, each ending at a vertex or at the area's edge.
-function clip(line: Vertex[], area: Area): Vertex[][] {
-  const runs: Vertex[][] = []
-  let run: Vertex[] = []
-  for (let i = 0; i + 1 < line.length; i++) {
-    const [p, q] = [line[i], line[i + 1]]
-    const span = inside(p, q, area)
-    const at = (t: number): Vertex => ({ lat: p.lat + (q.lat - p.lat) * t, lon: p.lon + (q.lon - p.lon) * t })
-    if (!span) {
-      if (run.length) runs.push(run)
-      run = []
-      continue
-    }
-    if (!run.length) run.push(span[0] > 0 ? at(span[0]) : p)
-    run.push(span[1] < 1 ? at(span[1]) : q)
-    if (span[1] < 1) {
-      runs.push(run)
-      run = []
-    }
-  }
-  if (run.length) runs.push(run)
-  return runs
-}
-
 // Ways split at every node they share and cut to the area; an edge is kept if at least half of its centreline,
 // sampled every metre, is on the surfaces.
 function graphOf(ways: Way[], osm: Osm, proj: Projection, area: Area, onRoad: (p: Point) => boolean): Roads['graph'] {
@@ -297,7 +230,7 @@ function graphOf(ways: Way[], osm: Osm, proj: Projection, area: Area, onRoad: (p
       const { lat, lon } = osm.nodes.get(id)!
       stretch.push({ lat, lon, id })
       if (i === 0 || (i < way.nodes.length - 1 && uses.get(id)! < 2)) return
-      for (const run of clip(stretch, area)) {
+      for (const run of clipLine(stretch, area)) {
         if (reverse) run.reverse()
         const [from, to] = [node(run[0]), node(run[run.length - 1])]
         const inner = run.slice(1, -1).map((v) => proj.toLocal(v.lat, v.lon))
