@@ -42,9 +42,20 @@ const parser = new XMLParser({
 interface RawTag { k: string; v: string }
 interface RawElement { id: string; lat?: string; lon?: string; tag?: RawTag[]; nd?: { ref: string }[]; member?: { type: string; ref: string; role: string }[] }
 
+// With entity processing off, the predefined entities and numeric references arrive verbatim, so decode
+// exactly those, in one pass (no double decoding). Anything else, a custom entity included, stays as written.
+const PREDEFINED: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
+function decode(value: string): string {
+  return value.replace(/&(?:(amp|lt|gt|quot|apos)|#(\d{1,7})|#x([0-9a-fA-F]{1,6}));/g, (whole, name?: string, dec?: string, hex?: string) => {
+    if (name) return PREDEFINED[name]
+    const code = dec !== undefined ? Number(dec) : parseInt(hex as string, 16)
+    return code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : whole
+  })
+}
+
 function tagsOf(el: RawElement): Tags {
   const tags: Tags = {}
-  for (const t of el.tag ?? []) tags[t.k] = t.v
+  for (const t of el.tag ?? []) tags[decode(t.k)] = decode(t.v)
   return tags
 }
 

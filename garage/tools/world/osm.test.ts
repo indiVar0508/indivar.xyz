@@ -32,9 +32,19 @@ describe('readOsm', () => {
     ])
   })
 
-  it('does not expand entities or DOCTYPEs', () => {
+  it('decodes the predefined entities and numeric references in tag values', () => {
+    const xml = `<osm><node id="1" lat="1" lon="2"><tag k="name" v="A &amp; B &quot;q&quot; &apos;s&apos; &lt;t&gt; &#233; &#xE9; &#x1F600;"/></node></osm>`
+    expect(readOsm(xml).nodes.get(1)?.tags.name).toBe('A & B "q" \'s\' <t> \u00e9 \u00e9 \u{1F600}')
+  })
+
+  it('decodes once: an escaped ampersand is not decoded again', () => {
+    const xml = `<osm><node id="1" lat="1" lon="2"><tag k="name" v="&amp;lt; &amp;#233;"/></node></osm>`
+    expect(readOsm(xml).nodes.get(1)?.tags.name).toBe('&lt; &#233;')
+  })
+
+  it('does not expand custom entities or DOCTYPE definitions', () => {
     const evil = `<?xml version="1.0"?><!DOCTYPE osm [<!ENTITY x "BOOM">]><osm><node id="1" lat="1" lon="2"><tag k="name" v="&x;"/></node></osm>`
-    expect(readOsm(evil).nodes.get(1)?.tags.name).not.toBe('BOOM')
+    expect(readOsm(evil).nodes.get(1)?.tags.name).toBe('&x;')
   })
 
   it('reads an empty document', () => {
