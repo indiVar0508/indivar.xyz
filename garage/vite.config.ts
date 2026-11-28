@@ -21,5 +21,5 @@ export default defineConfig({
     ],
   },
   build: { target: 'es2022', manifest: true, chunkSizeWarningLimit: 1600 },
-  test: { environment: 'node', include: ['src/**/*.test.ts', 'build/**/*.test.ts'] },
+  test: { environment: 'node', include: ['src/**/*.test.ts', 'build/**/*.test.ts', 'tools/**/*.test.ts'] },
 });
