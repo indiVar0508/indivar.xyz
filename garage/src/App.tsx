@@ -1,14 +1,30 @@
 import { Canvas } from '@react-three/fiber';
-import { Suspense } from 'react';
+import { lazy, Suspense } from 'react';
 import { CAMERA_FOV } from './car/shots';
-import { QA } from './qa';
+import { DRIVE, QA } from './qa';
 import { Scene } from './scene/Scene';
 import { useGarage } from './state/store';
 import { Hud } from './ui/Hud';
 import { Loader } from './ui/Loader';
 
+// The drive world and its physics load only from here, in their own chunk.
+const DriveWorld = lazy(() => import('./world').then((world) => ({ default: world.DriveWorld })));
+
+function backToGarage() {
+  const url = new URL(location.href);
+  url.searchParams.delete('drive');
+  location.assign(url);
+}
+
 export function App() {
   const quality = useGarage((state) => state.quality);
+  if (DRIVE) {
+    return (
+      <Suspense fallback={null}>
+        <DriveWorld time="night" onExit={backToGarage} />
+      </Suspense>
+    );
+  }
   return (
     <>
       <div className="stage">

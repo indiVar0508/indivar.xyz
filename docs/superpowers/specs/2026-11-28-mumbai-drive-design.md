@@ -216,13 +216,36 @@ revs fall, using the existing sequential gearbox and its clutch. Manual is a set
 - **Runek's core** (`@runek/core` 0.18.0, pinned) declares `three ^0.184`; the garage uses three 0.186. An npm
   `overrides` entry lets it share our three. If it breaks on 0.186, copy core's source in as well (MIT), which is
   allowed and keeps us in control.
+  *Spike (2026-11-28):* it runs on three 0.186 and fiber 9.8 without copying core in, with three small fixes:
+  - core lazily imports three's tiled lighting for `WebGPURenderer`, which 0.186 renamed to clustered lighting. A
+    Vite alias points both modules at `src/world/noTiledLighting.ts`, which refuses to load. We render with WebGL,
+    where core never asks for them.
+  - fiber 9.8 copies a `<shaderMaterial uniforms>` prop into records of its own. Runek's `Ocean` writes its time and
+    fog into its records, so its waves stood still and the fog never reached it. Our copy builds the material around
+    them.
+  - one copied file used a TypeScript parameter property, which the garage's `erasableSyntaxOnly` rejects.
+  Components come in with `npx @runek/cli add <name> --no-install` (`runek.config.json` points it at
+  `garage/src/world/runek/`). Without `--no-install`, the CLI would `npm install three@^0.184` over our three.
 - **Size of Rapier.** `@react-three/rapier` uses the build with WebAssembly inlined as text, about 1.65 MB of compressed
   JavaScript. A one-day spike tries to point it at Rapier's normal build instead (a separate `.wasm` file, about
   1.17 MB, which loads and compiles faster). Whichever works goes in the budget.
+  *Chosen: the normal build* (spike, 2026-11-28; Rapier 0.19.2, the version `@react-three/rapier` 2.2.0 pins). A Vite
+  alias points `@dimforge/rapier3d-compat` at `src/world/rapierShim.ts`, which re-exports `@dimforge/rapier3d`. Vite 8
+  instantiates the `.wasm` as the module loads. Measured, gzip:
+  - **Compat build:** 847 KB of JavaScript in the world chunk.
+  - **Normal build:** about 70 KB of JavaScript fetched when the world opens (the world, runek core,
+    `@react-three/rapier` and Rapier's bindings), plus `rapier_wasm3d_bg.wasm` as its own file: 1.57 MB raw, 592 KB
+    gzip.
 - **Budgets** (`tools/check-bundle.ts` is split in two):
   - the garage: the entry chunk and everything it imports without a dynamic import, **450 KB** as today;
   - the drive world: everything loaded from Drive out, **2.0 MB** of JavaScript at most, fixed once the Rapier spike is
     measured. WebAssembly and model files are reported separately but not capped.
+  - *Measured in the spike (normal Rapier build):*
+    - **Drive:** 165 KB of 2048. Of that, 92 KB is three's TSL build, which runek imports only under WebGPU, so WebGL
+      never fetches it. With the compat build the figure was 944 KB.
+    - **Garage:** 443 KB of 450, up from 436 before the world existed and 438 with the compat build. The normal
+      build has Rolldown split the garage's shared code (three, React, fiber) into a few chunks (likely because of the
+      `.wasm` module's top-level await). Split, they compress a little worse: the minified code grows only 6 KB.
 - **World data** per tile is fetched when the world opens. If the whole area is small enough (the bake reports it),
   all tiles load at once. Otherwise the tiles near the car load first and the rest stream in. Collision is added for
   tiles near the car only.
