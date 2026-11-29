@@ -20,7 +20,8 @@
     "build:wasm": "node tools/build-wasm.ts",
     "build:internals": "node tools/build-internals.ts",
     "build:turbo": "node tools/build-turbo.ts",
-    "build:drivetrain": "node tools/build-drivetrain.ts"
+    "build:drivetrain": "node tools/build-drivetrain.ts",
+    "bake:world": "node tools/bake-world.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d": "0.19.2",
@@ -41,6 +42,7 @@
     "@gltf-transform/cli": "^4.5.1",
     "@gltf-transform/core": "^4.5.1",
     "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
     "@playwright/test": "^1.64.0",
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",

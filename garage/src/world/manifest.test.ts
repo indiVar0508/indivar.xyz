@@ -1,0 +1,69 @@
+import { describe, expect, it } from 'vitest';
+import type { Area } from './format';
+import { WORLD_MESHES, worldAssetErrors, type WorldTileFacts } from './manifest';
+
+const tiles: WorldTileFacts[] = [
+  { name: '0_0', bytes: 400_000, meshes: { road: 2_000, marking: 3_000, pavement: 4_000, ground: 50, building: 900, roof: 300 }, ground: 1_200 },
+  { name: '-1_0', bytes: 90_000, meshes: { ground: 20, seawall: 80 }, ground: 20 },
+];
+const area: Area = {
+  version: 1,
+  tile: 256,
+  bounds: { minX: -1200, maxX: 1200, minZ: -2050, maxZ: 2050 },
+  tiles: [
+    { i: 0, j: 0, triangles: 10_250, bytes: 400_000 },
+    { i: -1, j: 0, triangles: 100, bytes: 90_000 },
+  ],
+  spawn: { position: [100, 0.5, 200], heading: 1.5 },
+  roads: [[[0, 0], [10, 0]]],
+  credit: '© OpenStreetMap contributors',
+};
+const tile = (name: string, change: Partial<WorldTileFacts>) => tiles.map((t) => (t.name === name ? { ...t, ...change } : t));
+const listed = (name: string, change: Partial<Area['tiles'][number]>) => area.tiles.map((t) => (`${t.i}_${t.j}` === name ? { ...t, ...change } : t));
+
+describe('world asset contract', () => {
+  it('names the materials each tile merges its geometry by', () => {
+    expect(WORLD_MESHES).toEqual(['road', 'marking', 'pavement', 'ground', 'building', 'roof', 'seawall']);
+  });
+
+  it('accepts an area whose tiles are inside their budget', () => {
+    expect(worldAssetErrors({ area, tiles })).toEqual([]);
+  });
+
+  it('refuses a tile over 1.5 MB', () => {
+    const big = { area: { ...area, tiles: listed('0_0', { bytes: 1_600_000 }) }, tiles: tile('0_0', { bytes: 1_600_000 }) };
+    expect(worldAssetErrors(big)).toEqual(['tile 0_0 is 1.53 MB; budget is 1.5 MB']);
+  });
+
+  it('refuses a tile over 120,000 triangles', () => {
+    const meshes = { ...tiles[0].meshes, pavement: 115_000 };
+    const dense = { area: { ...area, tiles: listed('0_0', { triangles: 121_250 }) }, tiles: tile('0_0', { meshes }) };
+    expect(worldAssetErrors(dense)).toEqual(['tile 0_0 has 121250 triangles; budget is 120000']);
+  });
+
+  it('refuses a tile with roads but no ground to drive on', () => {
+    expect(worldAssetErrors({ area, tiles: tile('0_0', { ground: 0 }) })).toEqual(['tile 0_0 has roads but no ground triangles']);
+    expect(worldAssetErrors({ area, tiles: tile('0_0', { ground: null }) })).toEqual(['tile 0_0 has no collision file']);
+  });
+
+  it('refuses an area without its credit', () => {
+    const { credit: _, ...uncredited } = area;
+    expect(worldAssetErrors({ area: uncredited, tiles })).toEqual(["area.json has no credit; it must read '© OpenStreetMap contributors'"]);
+  });
+
+  it('refuses tiles the area does not list, listed tiles without files, and stale counts', () => {
+    expect(worldAssetErrors({ area: { ...area, tiles: [area.tiles[0], { i: 2, j: 2, triangles: 1, bytes: 1 }] }, tiles })).toEqual([
+      'area.json lists tile 2_2, which has no files',
+      'tile -1_0 is not listed in area.json',
+    ]);
+    expect(worldAssetErrors({ area: { ...area, tiles: listed('-1_0', { triangles: 99 }) }, tiles })).toEqual([
+      'area.json says tile -1_0 has 99 triangles in 90000 bytes; its files have 100 in 90000',
+    ]);
+  });
+
+  it('refuses a mesh it does not know, a spawn outside the area and an area without roads', () => {
+    expect(worldAssetErrors({ area, tiles: tile('-1_0', { meshes: { ground: 20, sea: 80 } }) })).toEqual(['tile -1_0 has a mesh named sea']);
+    expect(worldAssetErrors({ area: { ...area, spawn: { position: [5000, 0.5, 0], heading: 0 } }, tiles })).toEqual(['the spawn is outside the area']);
+    expect(worldAssetErrors({ area: { ...area, roads: [] }, tiles })).toEqual(['area.json has no roads']);
+  });
+});

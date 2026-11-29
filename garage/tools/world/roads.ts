@@ -47,7 +47,7 @@ export interface Roads {
   graph: { nodes: Point[]; edges: RoadEdge[] }
 }
 
-const DRIVABLE = new Set([
+export const DRIVABLE = new Set([
   'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'service', 'living_street',
   'motorway_link', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link',
 ])

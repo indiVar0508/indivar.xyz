@@ -33,7 +33,7 @@ export function contains(p: Polygon, [x, z]: Point): boolean {
 const cross = (o: Point, a: Point, b: Point) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
 const same = (a: Point, b: Point) => Math.abs(a[0] - b[0]) <= SAME && Math.abs(a[1] - b[1]) <= SAME
 
-function distanceToSegment(p: Point, a: Point, b: Point): number {
+export function distanceToSegment(p: Point, a: Point, b: Point): number {
   const [dx, dz] = [b[0] - a[0], b[1] - a[1]]
   const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz || 1)))
   return Math.hypot(p[0] - (a[0] + dx * t), p[1] - (a[1] + dz * t))

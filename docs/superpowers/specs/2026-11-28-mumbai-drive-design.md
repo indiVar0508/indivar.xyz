@@ -249,6 +249,14 @@ revs fall, using the existing sequential gearbox and its clutch. Manual is a set
 - **World data** per tile is fetched when the world opens. If the whole area is small enough (the bake reports it),
   all tiles load at once. Otherwise the tiles near the car load first and the rest stream in. Collision is added for
   tiles near the car only.
+  *Measured (first bake, 2026-11-29):* 105 tiles, **8.0 MB in all**:
+  - the GLBs are 3.5 MB (1.7 MB gzip), with 285,217 triangles drawn;
+  - the collision files are 4.4 MB (1.1 MB gzip), with 126,808 triangles;
+  - `area.json` is 153 KB.
+
+  The largest tile is 0.18 MB and the densest has 7,335 triangles, against a budget of 1.5 MB and 120,000.
+  **Decision:** the area is under 15 MB, so in M1 the world loads every tile, with its collision, when it opens.
+  Streaming waits until the area grows.
 
 ## 10. Phones
 
