@@ -1,6 +1,7 @@
 /**
- * p60.wasm, the engine's own Rust crate (crates/p60): the P60B40's timing and kinematics, and its synthesized sound.
- * The same bytes run twice: in an AudioWorklet for the sound (audio/engineSound.ts) and here for the moving parts.
+ * p60.wasm, the engine's own Rust crate (crates/p60): the P60B40's timing and kinematics, its synthesized sound, and
+ * the car on the road. The same bytes run twice: in an AudioWorklet for the sound (audio/engineSound.ts) and here for
+ * the moving parts and, while driving, the car.
  */
 
 import type { Gearbox } from '../drive/gears';
@@ -17,10 +18,15 @@ export type P60Exports = {
   p60_pin_phase(cylinder: number): number;
   p60_constant(id: number): number;
   p60_gearbox(id: number): number;
+  drive_init(): void;
+  drive_io(): number;
+  drive_io_len(): number;
+  drive_prepare(dt: number): void;
+  drive_step(dt: number): void;
 };
 
 /** Indexes for `p60_constant`. */
-export const P60_CONSTANT = { crankRadius: 0, rodLength: 1, compressionHeight: 2, valveLift: 3, valveDuration: 4, camBaseRadius: 5, idleRpm: 6, limitRpm: 7, tyreRadius: 8, shiftSeconds: 9, efficiency: 10 } as const;
+export const P60_CONSTANT = { crankRadius: 0, rodLength: 1, compressionHeight: 2, valveLift: 3, valveDuration: 4, camBaseRadius: 5, idleRpm: 6, limitRpm: 7, tyreRadius: 8, shiftSeconds: 9, efficiency: 10, suspensionRest: 11, mass: 12 } as const;
 
 /** Where each value sits in a kinematics frame. Cylinder indexes are 0–7 for cylinders 1–8. */
 export const FRAME = {
@@ -38,6 +44,46 @@ export const FRAME = {
   /** How far the exhaust pulse has run down the header (0 to 1), or -1. */
   exhaustPulse: (i: number) => 74 + i,
   length: 82,
+} as const;
+
+/**
+ * Where each value sits in the array the page shares with its car (`drive_io`; crates/p60/src/lib.rs and car.rs).
+ * Wheels are 0–3: front left, front right, rear left, rear right. In the chassis' frame (y up, z forward, x the car's
+ * left), a wheel's forward axis is +z turned by its steering angle about +y, and its side axis +x turned the same way;
+ * positive steering turns the front wheels toward +x.
+ * - Inputs, written before `drive_prepare`: pedals 0 to 1, steer −1 to 1, shift −1, 0 or 1 (each move away from 0 is
+ *   one change, used without the automatic box), auto 0 or 1.
+ * - Contacts, written before `drive_step`: hit 0 or 1; compression, metres shortened from the suspension's rest length
+ *   (never negative); compressionSpeed, m/s, positive while compressing; forwardSpeed and sideSpeed, the wheel's
+ *   velocity over the ground at its contact along its axes (forward at v gives +v), filled even when it doesn't hit.
+ * - Forces, read after `drive_step` (N): suspension along the contact normal, away from the ground; forward and side
+ *   along the wheel's axes, at the contact.
+ * - State: steering angle (rad), rpm, load (what the engine gets, 0 to 1), gear (−1 reverse, 0 neutral, 1–6), wheel
+ *   spins (rad/s, positive rolling forward), speed over the ground (m/s), and the accelerator as the engine has it.
+ */
+export const DRIVE_IO = {
+  throttle: 0,
+  brake: 1,
+  steer: 2,
+  handbrake: 3,
+  shift: 4,
+  auto: 5,
+  hit: (wheel: number) => 6 + wheel * 5,
+  compression: (wheel: number) => 7 + wheel * 5,
+  compressionSpeed: (wheel: number) => 8 + wheel * 5,
+  forwardSpeed: (wheel: number) => 9 + wheel * 5,
+  sideSpeed: (wheel: number) => 10 + wheel * 5,
+  suspension: (wheel: number) => 26 + wheel * 3,
+  forward: (wheel: number) => 27 + wheel * 3,
+  side: (wheel: number) => 28 + wheel * 3,
+  steerAngle: 38,
+  rpm: 39,
+  load: 40,
+  gear: 41,
+  spin: (wheel: number) => 42 + wheel,
+  speed: 46,
+  engineThrottle: 47,
+  length: 48,
 } as const;
 
 /** The gearbox behind the engine, from the crate (crates/p60/src/drivetrain.rs). */

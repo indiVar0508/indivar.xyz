@@ -1,8 +1,8 @@
 //! Engine speed: throttle, starter, idle control, the rev limiter, and the losses that slow it down, with the
-//! drivetrain it turns on the rolling road. Rates are in rpm per second. The numbers are tuned to feel like a light
-//! race V8, not taken from a source.
+//! drivetrain it turns on the rolling road (or, for the page's car, on the road). Rates are in rpm per second. The
+//! numbers are tuned to feel like a light race V8, not taken from a source.
 
-use crate::drivetrain::Drivetrain;
+use crate::drivetrain::{Axle, Drivetrain};
 use crate::timing::wrap720;
 
 /// Illustrative: race engines idle high. No source gives the P60B40's idle.
@@ -141,7 +141,34 @@ impl Engine {
         (1.0 - (self.rpm - IDLE_RPM) / 2500.0).clamp(0.0, 1.0)
     }
 
+    /// Steps the engine with its drivetrain on the rolling road.
     pub fn step(&mut self, dt: f32) {
+        self.advance(dt, None);
+    }
+
+    /// Steps the engine with its drivetrain turning the car's rear axle on the road instead of the rollers: `axle` is
+    /// what the wheels carry and the tyres' push back on them (car.rs).
+    pub fn step_road(&mut self, dt: f32, axle: Axle) {
+        self.advance(dt, Some(axle));
+    }
+
+    /// The drivetrain's step: on the rollers, or on the road turning `road`.
+    fn turn(&mut self, rpm: f32, net: f32, running: bool, dt: f32, road: Option<Axle>) -> f32 {
+        match road {
+            None => self.drive.step(rpm, net, running, dt),
+            Some(axle) => self.drive.step_axle(rpm, net, running, dt, axle),
+        }
+    }
+
+    /// The wheels roll on with the engine stopped: braked by the rollers, or on the road against the axle's load.
+    fn coast(&mut self, dt: f32, road: Option<Axle>) {
+        match road {
+            None => self.drive.coast(dt, true),
+            Some(axle) => self.drive.roll(dt, axle),
+        }
+    }
+
+    fn advance(&mut self, dt: f32, road: Option<Axle>) {
         let tau = if self.pedal > self.throttle { 0.035 } else { 0.07 };
         self.throttle += (self.pedal - self.throttle) * (dt / tau).min(1.0);
         self.elapsed += dt;
@@ -151,14 +178,14 @@ impl Engine {
                 self.rpm = 0.0;
                 self.effective = 0.0;
                 speed = 0.0;
-                self.drive.coast(dt, true);
+                self.coast(dt, road);
             }
             Status::Cranking => {
                 self.effective = 0.0;
                 self.rpm += (CRANKING_RPM - self.rpm) * (dt / 0.12).min(1.0);
                 // Each compression stroke slows the starter: four per turn.
                 speed = self.rpm * (1.0 + 0.35 * (4.0 * self.angle.to_radians()).sin());
-                self.drive.coast(dt, true);
+                self.coast(dt, road);
                 if self.elapsed >= self.catch_at {
                     self.status = Status::Running;
                     self.elapsed = 0.0;
@@ -177,7 +204,7 @@ impl Engine {
                 }
                 let boosted = 1.0 + BOOST_TORQUE * self.boost;
                 let drive = if self.cut || self.drive.cutting() { 0.0 } else { TORQUE_GAIN * torque(self.rpm) * self.effective * boosted };
-                self.rpm = self.drive.step(self.rpm, drive - losses(self.rpm, self.effective), true, dt);
+                self.rpm = self.turn(self.rpm, drive - losses(self.rpm, self.effective), true, dt, road);
                 // Each firing kicks the crank a little: four per turn, most noticeable at idle.
                 speed = self.rpm * (1.0 + 0.015 * self.idleness() * (4.0 * self.angle.to_radians()).sin());
                 if self.throttle < 0.05 {
@@ -193,7 +220,7 @@ impl Engine {
             Status::Stopping => {
                 self.effective = 0.0;
                 self.cut = false;
-                self.rpm = self.drive.step(self.rpm, -losses(self.rpm, 0.0), false, dt);
+                self.rpm = self.turn(self.rpm, -losses(self.rpm, 0.0), false, dt, road);
                 speed = self.rpm;
                 if self.rpm < 40.0 {
                     self.status = Status::Off;

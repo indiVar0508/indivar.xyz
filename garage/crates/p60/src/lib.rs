@@ -1,14 +1,17 @@
 //! The BMW P60B40 for the garage: its timing and kinematics, and a synthesized engine sound.
 //!
 //! Built for `wasm32-unknown-unknown` with plain C exports, so the same binary runs in an AudioWorklet (the sound)
-//! and on the page (the moving parts) with no glue code. Each instance keeps one engine and one kinematics frame in
-//! static memory; JavaScript reads them through the pointers these functions return.
+//! and on the page (the moving parts, and the car while driving) with no glue code. Each instance keeps one engine,
+//! one kinematics frame and one car in static memory; JavaScript reads them through the pointers these functions
+//! return.
 
+pub mod car;
 pub mod drivetrain;
 pub mod engine;
 pub mod synth;
 pub mod timing;
 
+use car::{Car, Contact, Inputs};
 use core::cell::UnsafeCell;
 use engine::{IDLE_RPM, LIMIT_RPM};
 use synth::{Synth, MAX_FRAMES};
@@ -20,9 +23,90 @@ unsafe impl<T> Sync for Slot<T> {}
 
 static SYNTH: Slot<Synth> = Slot(UnsafeCell::new(None));
 static FRAME: Slot<[f32; KIN_LEN]> = Slot(UnsafeCell::new(None));
+static DRIVE: Slot<Drive> = Slot(UnsafeCell::new(None));
 
 fn synth() -> &'static mut Synth {
     unsafe { (*SYNTH.0.get()).get_or_insert_with(|| Synth::new(48_000.0, 1)) }
+}
+
+fn drive() -> &'static mut Drive {
+    unsafe { (*DRIVE.0.get()).get_or_insert_with(Drive::new) }
+}
+
+/// Where each part of `drive_io` starts, and its length.
+const IO_INPUTS: usize = 0;
+const IO_CONTACTS: usize = 6;
+const IO_FORCES: usize = 26;
+const IO_STATE: usize = 38;
+const IO_LEN: usize = 48;
+
+/// The page's car (car.rs) and the array it shares with the page. Wheels go front left, front right, rear left, rear
+/// right; car.rs gives the axes and signs.
+///
+/// | Slots | Contents |
+/// | --- | --- |
+/// | 0–5 | inputs: throttle, brake, steer (−1…1), handbrake, shift (−1, 0, 1), auto (0/1) |
+/// | 6–25 | contacts ×4: hit (0/1), compression, compression_speed, forward_speed, side_speed |
+/// | 26–37 | forces ×4: suspension, forward, side |
+/// | 38–47 | state: steer angle, rpm, load, gear (−1 R, 0 N, 1–6), wheel spin ×4 (rad/s), speed (m/s), throttle |
+///
+/// The state's load is what the engine gets from the throttle and idle control (as `synth_load`), and its throttle is
+/// the accelerator as the engine has it: smoothed, and the brake pedal while the automatic box reverses.
+struct Drive {
+    car: Car,
+    io: [f32; IO_LEN],
+}
+
+/// A number from the page, with anything that isn't finite taken as 0 so that it can't poison the car.
+fn finite(x: f32) -> f32 {
+    if x.is_finite() {
+        x
+    } else {
+        0.0
+    }
+}
+
+impl Drive {
+    fn new() -> Self {
+        let mut io = [0.0; IO_LEN];
+        io[IO_INPUTS + 5] = 1.0;
+        let mut drive = Self { car: Car::new(), io };
+        drive.publish();
+        drive
+    }
+
+    fn prepare(&mut self, dt: f32) {
+        let input = |k: usize| finite(self.io[IO_INPUTS + k]);
+        let inputs = Inputs {
+            throttle: input(0),
+            brake: input(1),
+            steer: input(2),
+            handbrake: input(3),
+            shift: input(4).round().clamp(-1.0, 1.0) as i32,
+            auto: input(5) != 0.0,
+        };
+        self.car.prepare(finite(dt), inputs);
+        self.publish();
+    }
+
+    fn step(&mut self, dt: f32) {
+        let contacts = core::array::from_fn(|wheel| {
+            let value = |k: usize| finite(self.io[IO_CONTACTS + 5 * wheel + k]);
+            Contact { hit: value(0) != 0.0, compression: value(1), compression_speed: value(2), forward_speed: value(3), side_speed: value(4) }
+        });
+        let forces = self.car.step(finite(dt), &contacts);
+        for (wheel, force) in forces.iter().enumerate() {
+            self.io[IO_FORCES + 3 * wheel..][..3].copy_from_slice(&[force.suspension, force.forward, force.side]);
+        }
+        self.publish();
+    }
+
+    fn publish(&mut self) {
+        let car = &self.car;
+        let spin = car.wheels.map(|wheel| wheel.spin);
+        let state = [car.steer, car.engine.rpm, car.engine.effective, car.gear() as f32, spin[0], spin[1], spin[2], spin[3], car.speed, car.engine.throttle];
+        self.io[IO_STATE..].copy_from_slice(&state);
+    }
 }
 
 fn cylinder(cyl: u32) -> Option<usize> {
@@ -181,9 +265,40 @@ pub extern "C" fn p60_pin_phase(cyl: u32) -> f32 {
     cylinder(cyl).map_or(f32::NAN, timing::pin_phase)
 }
 
+/// Starts the page's car afresh: standing in neutral with the engine idling, the automatic box on.
+#[no_mangle]
+pub extern "C" fn drive_init() {
+    unsafe { *DRIVE.0.get() = Some(Drive::new()) }
+}
+
+/// The array the page shares with its car; see `Drive` for the layout.
+#[no_mangle]
+pub extern "C" fn drive_io() -> *mut f32 {
+    drive().io.as_mut_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn drive_io_len() -> u32 {
+    IO_LEN as u32
+}
+
+/// Takes the inputs before a physics step of `dt` seconds: steering, gears and pedals. The page can then read the
+/// steering angle to aim the front wheels' rays.
+#[no_mangle]
+pub extern "C" fn drive_prepare(dt: f32) {
+    drive().prepare(dt);
+}
+
+/// Runs a physics step of `dt` seconds on the contacts, and writes the wheels' forces and the car's state.
+#[no_mangle]
+pub extern "C" fn drive_step(dt: f32) {
+    drive().step(dt);
+}
+
 /// Named constants, by index: crank radius, rod length, compression height, valve lift, valve duration, cam base
 /// radius (metres and crank degrees), idle and limiter rpm, the rear tyres' rolling radius (m), the seconds a gear
-/// change takes, and the share of the clutch's torque that reaches the wheels.
+/// change takes, the share of the clutch's torque that reaches the wheels, the suspension's rest length (m) and the
+/// car's mass (kg).
 #[no_mangle]
 pub extern "C" fn p60_constant(id: u32) -> f32 {
     match id {
@@ -198,6 +313,8 @@ pub extern "C" fn p60_constant(id: u32) -> f32 {
         8 => drivetrain::TYRE_RADIUS,
         9 => drivetrain::SHIFT_SECONDS,
         10 => drivetrain::EFFICIENCY,
+        11 => car::SUSPENSION_REST,
+        12 => drivetrain::MASS,
         _ => f32::NAN,
     }
 }

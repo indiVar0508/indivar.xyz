@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { HASH_FILE, wasmSourceHash } from '../../tools/wasm-source';
 import { cylinderLayout, P60 } from './geometry';
 import { BELT_FULL_RPM } from './motion';
-import { FRAME, instantiateP60, Kinematics, P60_CONSTANT, type P60Exports } from './p60';
+import { DRIVE_IO, FRAME, instantiateP60, Kinematics, P60_CONSTANT, type P60Exports } from './p60';
 
 const WASM = resolve(import.meta.dirname, '../../public/wasm/p60.wasm');
 let wasm: P60Exports;
@@ -67,6 +67,74 @@ describe('p60.wasm', () => {
       expect(kinematics.frame(angle, 0, 0)[FRAME.exhaustPulse(i)]).toBe(-1);
       expect(kinematics.frame(angle + 200, 0, 0)[FRAME.exhaustPulse(i)]).toBeGreaterThan(0);
     });
+  });
+
+  it("lays out the car's shared array as DRIVE_IO says", () => {
+    expect(wasm.drive_io_len()).toBe(DRIVE_IO.length);
+    expect(wasm.p60_constant(P60_CONSTANT.suspensionRest)).toBeCloseTo(0.3, 6);
+    expect(wasm.p60_constant(P60_CONSTANT.mass)).toBe(1120);
+    wasm.drive_init();
+    const io = () => new Float32Array(wasm.memory.buffer, wasm.drive_io(), DRIVE_IO.length);
+    const step = (seconds: number) => {
+      for (let i = 0; i < Math.round(seconds * 120); i++) {
+        wasm.drive_prepare(1 / 120);
+        wasm.drive_step(1 / 120);
+      }
+    };
+    expect(io()[DRIVE_IO.auto]).toBe(1);
+    expect(io()[DRIVE_IO.rpm]).toBe(wasm.p60_constant(P60_CONSTANT.idleRpm));
+    expect(io()[DRIVE_IO.gear]).toBe(0);
+
+    // Full lock at rest is 0.6 rad; meanwhile the idle control holds the throttle open a little.
+    io()[DRIVE_IO.steer] = 1;
+    step(1);
+    expect(io()[DRIVE_IO.steerAngle]).toBeCloseTo(0.6, 3);
+    expect(io()[DRIVE_IO.load]).toBeGreaterThan(0);
+    io()[DRIVE_IO.steer] = 0;
+
+    // Each wheel's contact and force slots are its own: only the wheel that touches pushes, its spring 60 kN/m × 0.05 m,
+    // and its tyre drags it up to the ground's speed while pushing back against the slide.
+    const radius = wasm.p60_constant(P60_CONSTANT.tyreRadius);
+    for (let wheel = 0; wheel < 4; wheel++) {
+      wasm.drive_init();
+      const view = io();
+      view[DRIVE_IO.hit(wheel)] = 1;
+      view[DRIVE_IO.compression(wheel)] = 0.05;
+      view[DRIVE_IO.forwardSpeed(wheel)] = 5;
+      view[DRIVE_IO.sideSpeed(wheel)] = 0.5;
+      wasm.drive_step(1 / 120);
+      for (let w = 0; w < 4; w++) {
+        const touching = w === wheel;
+        expect(view[DRIVE_IO.suspension(w)]).toBeCloseTo(touching ? 3000 : 0, 1);
+        expect(Math.sign(view[DRIVE_IO.forward(w)])).toBe(touching ? -1 : 0);
+        expect(Math.sign(view[DRIVE_IO.side(w)])).toBe(touching ? -1 : 0);
+      }
+      step(0.5);
+      expect(view[DRIVE_IO.spin(wheel)]).toBeCloseTo(5 / radius, 0);
+      expect(view[DRIVE_IO.speed]).toBeCloseTo(wheel >= 2 ? 2.5 : 0, 5);
+    }
+
+    // Standing on its tyres, the gear lever by hand: into 1st, back to neutral, and below that reverse (which waits
+    // for the wheels to stop); then the accelerator reaches the engine.
+    wasm.drive_init();
+    const view = io();
+    for (let wheel = 0; wheel < 4; wheel++) {
+      view[DRIVE_IO.hit(wheel)] = 1;
+      view[DRIVE_IO.compression(wheel)] = 0.05;
+    }
+    view[DRIVE_IO.auto] = 0;
+    const lever = (shift: number) => {
+      view[DRIVE_IO.shift] = shift;
+      step(0.25);
+      view[DRIVE_IO.shift] = 0;
+      step(0.25);
+      return view[DRIVE_IO.gear];
+    };
+    expect([lever(1), lever(-1), lever(-1)]).toEqual([1, 0, -1]);
+    view[DRIVE_IO.throttle] = 1;
+    step(0.5);
+    expect(view[DRIVE_IO.engineThrottle]).toBeGreaterThan(0.99);
+    expect(view[DRIVE_IO.rpm]).toBeGreaterThan(wasm.p60_constant(P60_CONSTANT.idleRpm) + 200);
   });
 
   it('answers out-of-range cylinders with NaN instead of trapping', () => {
