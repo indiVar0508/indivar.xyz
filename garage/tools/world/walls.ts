@@ -1,6 +1,10 @@
 // The walls that stop the car, in local metres (x east, y up, z = -north): building walls, the sea wall along the
 // shore, walls where the map ends on land, and walls across tunnel portals.
 //
+// The sea wall, the edge walls and the portal walls are drawn as slabs (R21): the sea wall 0.5 m thick out over the
+// sea, the others 0.3 m thick (the `barrier`) on the side away from the car, the land's side at the edge and the
+// tunnel's at a portal. Each slab's face towards the car is where its collision face is.
+//
 // Portals (R18): a tunnel isn't built (roads.ts), so a road that goes on into one would end in nothing. Where a
 // drivable `tunnel=*` way meets the end of a built road, a wall spans the road there, across its direction: as wide
 // as the road's own surface polygon and a margin either side, the margin cut short where another road's surface
@@ -21,7 +25,8 @@ export const WALL_HEIGHT = {
   edge: 1.2,
   portal: 1.2,
 } as const
-const SEA_WALL_THICKNESS = 0.5 // m, out over the sea, off the land
+export const SEA_WALL_THICKNESS = 0.5 // m, out over the sea, off the land
+export const BARRIER_THICKNESS = 0.3 // m: the edge and portal walls
 const PORTAL_BACK = 0.3 // m: the road's width is found this far back from its end
 const PORTAL_STEP = 0.1 // m
 const PORTAL_MARGIN = 0.5 // m past the road's surface on each side
@@ -34,12 +39,13 @@ export function faces(lines: Polyline[], height: number): Mesh {
   return toMesh(b)
 }
 
-// The sea wall as it is drawn: a slab along the shore, which keeps the land on its left, out over the sea on its
-// right, with a face towards the land, a top and a face towards the sea. Its land face is where the car meets it.
-export function seaWallSlab(lines: Polyline[], height: number = WALL_HEIGHT.sea): Mesh {
+// A wall as it is drawn: a slab `thickness` thick on the right of each line, with a face along the line (facing its
+// left), a top, and a face along its far side (facing its right). The sea wall stands on the right of the shore,
+// which keeps the land on its left.
+export function slab(lines: Polyline[], height: number, thickness: number): Mesh {
   const b = builder()
   for (const line of lines) {
-    const out = offset(line, SEA_WALL_THICKNESS)
+    const out = offset(line, thickness)
     for (let i = 0; i + 1 < line.length; i++) {
       const [a, c, a1, c1] = [line[i], line[i + 1], out[i], out[i + 1]]
       face(b, c, a, 0, height)
@@ -53,7 +59,7 @@ export function seaWallSlab(lines: Polyline[], height: number = WALL_HEIGHT.sea)
 
 // A line moved `distance` to its right, its corners mitred (to at most twice the distance); a closed line stays
 // closed.
-function offset(line: Polyline, distance: number): Polyline {
+export function offset(line: Polyline, distance: number): Polyline {
   const closed = line.length > 2 && line[0][0] === line[line.length - 1][0] && line[0][1] === line[line.length - 1][1]
   const normals = line.slice(1).map((b, i) => {
     const a = line[i]

@@ -3,7 +3,9 @@
 // A footprint is a `building` way, the outer ring of a building multipolygon (its inner rings are courtyards), or a
 // `building:part`. A multipolygon's outer way that is tagged as a building itself is left to the way, so it is not
 // built twice. Footprints are cut to the area (R8) and untangled (polygon.ts), which leaves every outer ring simple
-// and counter-clockwise seen from above; courtyards are then turned clockwise.
+// and counter-clockwise seen from above; courtyards are then turned clockwise. Each ring is checked for that as it is
+// made, before anything is triangulated: one that isn't simple, or turns the other way, stops the bake, naming its
+// way and where it is.
 //
 // Where parts lie inside a building's outline and cover at least 90% of it, the parts are built and the outline is
 // not (Simple 3D Buildings, research §5). Where they cover less, the mapper has drawn only some of the building as
@@ -24,8 +26,8 @@
 import earcut from 'earcut'
 import { clipRing } from './clip.ts'
 import type { Osm, OsmWay, Tags } from './osm.ts'
-import { area as signedArea, contains, lengthInside, untangle, type Point, type Polygon, type Polyline } from './polygon.ts'
-import { AREA, type Area, type Projection } from './project.ts'
+import { area as signedArea, checkRing, contains, lengthInside, untangle, type Point, type Polygon, type Polyline } from './polygon.ts'
+import { AREA, placeOf, type Area, type Projection } from './project.ts'
 
 export interface Mesh {
   positions: Float32Array // x, y, z per vertex
@@ -112,20 +114,26 @@ function footprints(osm: Osm, proj: Projection, roads: Polyline[], area: Area): 
     shapes.push({ outers, inners: members('inner'), tags: relation.tags })
   }
 
-  // Each ring cut to the area, projected and untangled into simple counter-clockwise pieces.
-  const pieces = (way: OsmWay) => {
+  // Each ring cut to the area, projected and untangled into simple pieces: counter-clockwise outlines, and
+  // courtyards turned clockwise. Each is checked before anything triangulates it.
+  const where = placeOf(proj)
+  const pieces = (courtyard: boolean) => (way: OsmWay) => {
     const ring = way.nodes.slice(0, -1).flatMap((id) => {
       const node = osm.nodes.get(id)
       return node ? [[node.lon, node.lat]] : []
     })
-    return untangle(clipRing(ring, area).map(([lon, lat]) => proj.toLocal(lat, lon)))
+    return untangle(clipRing(ring, area).map(([lon, lat]) => proj.toLocal(lat, lon))).map((piece) => {
+      const turned = courtyard ? [...piece].reverse() : piece
+      checkRing(turned, `the ${courtyard ? 'courtyard' : 'outline'} of way ${way.id}`, where, courtyard)
+      return turned
+    })
   }
   const built = shapes.flatMap(({ outers, inners, tags }) => {
-    const holes = inners.flatMap(pieces)
+    const holes = inners.flatMap(pieces(true))
     const part = isPart(tags)
-    return outers.flatMap(pieces).map((outer) => ({
+    return outers.flatMap(pieces(false)).map((outer) => ({
       outer,
-      holes: holes.filter((h) => contains(outer, inside(h))).map((h) => [...h].reverse()),
+      holes: holes.filter((h) => contains(outer, inside(h))),
       height: buildingHeight(tags),
       part,
     }))

@@ -73,6 +73,7 @@ const LOOK: Record<WorldMesh, [r: number, g: number, b: number, roughness: numbe
   building: [0.55, 0.47, 0.36, 0.9],
   roof: [0.22, 0.21, 0.2, 0.95],
   seawall: [0.32, 0.3, 0.27, 0.9],
+  barrier: [0.4, 0.39, 0.37, 0.9], // plain concrete
 }
 
 let io: NodeIO | undefined

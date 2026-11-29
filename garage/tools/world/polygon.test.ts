@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { area, contains, isSimple, joinPolylines, lengthInside, untangle, type Polygon, type Polyline } from './polygon.ts'
+import { area, checkRing, contains, isSimple, joinPolylines, lengthInside, untangle, type Polygon, type Polyline } from './polygon.ts'
 
 // x east, z = -north: this square runs east, then north, then west, so it is counter-clockwise from above.
 const square: Polygon = [[0, 0], [2, 0], [2, -2], [0, -2]]
@@ -63,5 +63,17 @@ describe('polygon helpers', () => {
     // Lines that meet end to end, or start to start, are not turned round to join.
     expect(joinPolylines([[[0, 0], [1, 0]], [[2, 0], [1, 0]]])).toHaveLength(2)
     expect(joinPolylines([[[1, 0], [0, 0]], [[1, 0], [2, 0]]])).toHaveLength(2)
+  })
+
+  it('refuses a ring to triangulate that is not simple or turns the wrong way, saying what and where', () => {
+    const where = ([x, z]: [number, number]) => `x ${x}, z ${z}`
+    const bowtie: Polygon = [[0, 0], [2, -2], [2, 0], [0, -2]]
+    expect(() => checkRing(square, 'a roof', where)).not.toThrow()
+    expect(() => checkRing(bowtie, 'a roof', where)).toThrow('a roof at x 0, z 0 is not simple (4 points)')
+    expect(() => checkRing([...square].reverse(), 'a roof', where)).toThrow('a roof at x 0, z -2 runs clockwise or has no area (-4 m²)')
+    expect(() => checkRing([[0, 0], [1, 0], [2, 0]], 'a roof', where)).toThrow(/not simple|no area/)
+    // A hole turns the other way.
+    expect(() => checkRing([...square].reverse(), 'a courtyard', where, true)).not.toThrow()
+    expect(() => checkRing(square, 'a courtyard', where, true)).toThrow('a courtyard at x 0, z 0 runs anticlockwise or has no area (4 m²)')
   })
 })

@@ -6,7 +6,7 @@
 
 import earcut from 'earcut'
 import type { Mesh } from './buildings.ts'
-import { area, isSimple, type Point, type Polygon, type Polyline } from './polygon.ts'
+import { checkRing, type Point, type Polygon, type Polyline } from './polygon.ts'
 
 export interface Builder {
   positions: number[]
@@ -48,8 +48,7 @@ export function merge(meshes: Mesh[]): Mesh {
 export function flat(polygons: Polygon[], y: number, what: string, where: (p: Point) => string): Mesh {
   const b = builder()
   for (const polygon of polygons) {
-    if (!isSimple(polygon)) throw new Error(`${what} at ${where(polygon[0])} is not simple (${polygon.length} points)`)
-    if (!(area(polygon) > 0)) throw new Error(`${what} at ${where(polygon[0])} runs clockwise or has no area (${area(polygon)} m²)`)
+    checkRing(polygon, what, where)
     const base = b.positions.length / 3
     for (const p of polygon) vertex(b, p, y)
     // Earcut's triangles are counter-clockwise with its y up, so it is given (east, north) = (x, -z).

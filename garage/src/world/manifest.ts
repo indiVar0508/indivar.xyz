@@ -3,7 +3,7 @@
 import { CREDIT, TILE, tileName, type Area } from './format.ts';
 
 /** The materials a tile's geometry is merged by; each is one mesh (and node) of that name in the tile's GLB. */
-export const WORLD_MESHES = ['road', 'marking', 'pavement', 'ground', 'building', 'roof', 'seawall'] as const;
+export const WORLD_MESHES = ['road', 'marking', 'pavement', 'ground', 'building', 'roof', 'seawall', 'barrier'] as const;
 export type WorldMesh = (typeof WORLD_MESHES)[number];
 
 export const TILE_BUDGET = { maxBytes: 1.5 * 1024 * 1024, maxTriangles: 120_000 } as const;

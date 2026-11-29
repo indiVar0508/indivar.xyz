@@ -6,8 +6,9 @@
 // Heights (R17). Collision: the ground (the land) and the road surfaces at y = 0, pavements' tops at 0.15 m with
 // their kerb faces, and walls: building walls, the sea wall (1 m) along the shore, walls where the map ends on land
 // (1.2 m) and across tunnel portals (1.2 m, R18). Render: the ground at 0, roads at 0.02, markings at 0.03, so each
-// draws over the one below; the sea is not baked (the world draws runek's Ocean). Edge and portal walls are not
-// drawn.
+// draws over the one below; the sea is not baked (the world draws runek's Ocean). The sea wall is drawn as a slab
+// out over the sea, the edge and portal walls as a 0.3 m `barrier` (R21): at the edge on the land's side, its
+// collision face moved onto the slab's land face, and at a portal behind its collision face, on the tunnel's side.
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -19,12 +20,12 @@ import { edgeWalls, landPolygon, seaWall } from './world/coast.ts'
 import { closeRing, flat, level, merge, triangleList } from './world/mesh.ts'
 import { readOsm } from './world/osm.ts'
 import { pavements } from './world/pavements.ts'
-import { area, coverage, isSimple, type Point, type Polyline } from './world/polygon.ts'
-import { AREA, projection } from './world/project.ts'
+import { coverage, type Point, type Polyline } from './world/polygon.ts'
+import { AREA, placeOf, projection } from './world/project.ts'
 import { buildRoads } from './world/roads.ts'
 import { findSpawn } from './world/spawn.ts'
 import { clipToTiles, splitByTile, tileGlb } from './world/tiles.ts'
-import { faces, portalWalls, seaWallSlab, WALL_HEIGHT } from './world/walls.ts'
+import { BARRIER_THICKNESS, faces, offset, portalWalls, SEA_WALL_THICKNESS, slab, WALL_HEIGHT } from './world/walls.ts'
 
 const root = resolve(import.meta.dirname, '..')
 const SNAPSHOT = join(root, 'world/mumbai/osm/marine-drive-2026-11-28.osm.gz')
@@ -38,10 +39,7 @@ const HALF_CAR = 2.25 // m: the spawn must have road this far ahead of it and be
 const started = performance.now()
 const osm = readOsm(gunzipSync(readFileSync(SNAPSHOT)).toString('utf8'))
 const proj = projection(AREA)
-const where = ([x, z]: Point) => {
-  const [lat, lon] = proj.toLatLon(x, z)
-  return `${lat.toFixed(6)}, ${lon.toFixed(6)} (x ${x.toFixed(1)}, z ${z.toFixed(1)})`
-}
+const where = placeOf(proj)
 const local = (id: number) => {
   const node = osm.nodes.get(id)
   if (!node) throw new Error(`node ${id} is not in the snapshot`)
@@ -71,25 +69,28 @@ for (const d of [-HALF_CAR, 0, HALF_CAR]) {
   if (!onRoad([sx + fx * d, sz + fz * d])) throw new Error(`the spawn on way ${spawn.way} is not on its road's surface ${d} m along it, at ${where([sx + fx * d, sz + fz * d])}`)
 }
 
-// Footprints are triangulated in buildings.ts, so they are checked here; flat() checks the rest.
-for (const ring of footprints) {
-  if (!isSimple(ring) || !(area(ring) > 0)) throw new Error(`a building footprint at ${where(ring[0])} is not simple and counter-clockwise`)
-}
-const reversed = (line: Polyline) => [...line].reverse() // the shore and the edge walls keep the land on their left
+// Every ring is checked to be simple and to turn its way before it is triangulated: buildings.ts checks the
+// buildings' outlines and courtyards as it makes them, and flat() the roads, markings and land.
+const reversed = (line: Polyline) => [...line].reverse()
+const inland = edges.map(reversed) // the edge walls keep the land on their left; these have it on their right
+const behind = portals.map(reversed) // portal walls face the road on their right; these have the tunnel there
+const edgeFaces = inland.map((line) => offset(line, BARRIER_THICKNESS)) // the edge barrier's land face
 const roadMesh = flat(roads.surfaces, ROAD_Y, 'a road surface', where)
-const pavement = pavements(roads.kerbs, { roads: roads.surfaces, buildings: footprints, shore: [...shore, ...edges] })
+// Pavements stop at the shore, at the barrier's land face, and at the area's edge (for a kerb that ends under the barrier).
+const pavement = pavements(roads.kerbs, { roads: roads.surfaces, buildings: footprints, shore: [...shore, ...edgeFaces, ...edges] })
 const render: [WorldMesh, Mesh][] = [
   ['road', roadMesh],
   ['marking', flat(roads.markings, MARKING_Y, 'a lane marking', where)],
   ['pavement', pavement.render],
   ['building', buildings.walls],
   ['roof', buildings.roofs],
-  ['seawall', seaWallSlab(shore)],
+  ['seawall', slab(shore, WALL_HEIGHT.sea, SEA_WALL_THICKNESS)],
+  ['barrier', merge([slab(inland, WALL_HEIGHT.edge, BARRIER_THICKNESS), slab(behind, WALL_HEIGHT.portal, BARRIER_THICKNESS)])],
 ]
 const walls = merge([
   faces(footprints.map(closeRing), WALL_HEIGHT.building),
   faces(shore.map(reversed), WALL_HEIGHT.sea),
-  faces(edges.map(reversed), WALL_HEIGHT.edge),
+  faces(edgeFaces, WALL_HEIGHT.edge),
   faces(portals, WALL_HEIGHT.portal),
 ])
 
@@ -119,6 +120,7 @@ rmSync(join(OUT, 'tiles'), { recursive: true, force: true })
 mkdirSync(join(OUT, 'tiles'), { recursive: true })
 const entries: Area['tiles'] = []
 let collisionTriangles = 0
+const byMaterial: Partial<Record<WorldMesh, number>> = {}
 const keys = [...tiles.keys()].map((key) => key.split('_').map(Number) as [number, number]).sort((a, b) => a[1] - b[1] || a[0] - b[0])
 for (const [i, j] of keys) {
   const { render: meshes, ground, kerbs, walls: sides } = tiles.get(`${i}_${j}`)!
@@ -128,6 +130,7 @@ for (const [i, j] of keys) {
   const col = encodeCollision(collision)
   writeFileSync(join(OUT, 'tiles', `${i}_${j}.glb`), glb)
   writeFileSync(join(OUT, 'tiles', `${i}_${j}.col`), new Uint8Array(col))
+  for (const [name, mesh] of Object.entries(merged) as [WorldMesh, Mesh][]) byMaterial[name] = (byMaterial[name] ?? 0) + mesh.indices.length / 3
   const triangles = Object.values(merged).reduce((sum, mesh) => sum + mesh.indices.length / 3, 0)
   entries.push({ i, j, triangles, bytes: glb.byteLength + col.byteLength })
   collisionTriangles += (collision.ground.length + collision.kerbs.length + collision.walls.length) / 9
@@ -166,6 +169,7 @@ const densest = entries.reduce((a, b) => (b.triangles > a.triangles ? b : a))
 const [lat, lon] = proj.toLatLon(sx, sz)
 console.log(`${entries.length} tiles, ${(total / MB).toFixed(2)} MB in all (area.json ${(Buffer.byteLength(json) / 1024).toFixed(0)} KB)`)
 console.log(`${triangles} triangles drawn, ${collisionTriangles} for collision`)
+console.log(`drawn by material: ${Object.entries(byMaterial).map(([name, n]) => `${name} ${n}`).join(', ')}`)
 console.log(`largest tile ${biggest.i}_${biggest.j}: ${(biggest.bytes / MB).toFixed(2)} MB; most triangles ${densest.i}_${densest.j}: ${densest.triangles}`)
 console.log(`${roads.graph.edges.length} roads, ${portals.length} tunnel portals walled off`)
 console.log(`spawn: way ${spawn.way} (service, ${spawn.length.toFixed(0)} m), at x ${sx.toFixed(2)}, z ${sz.toFixed(2)} (${lat.toFixed(6)}, ${lon.toFixed(6)}), heading ${((spawn.heading * 180) / Math.PI).toFixed(1)}° anticlockwise from north`)

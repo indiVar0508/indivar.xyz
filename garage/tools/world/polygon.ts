@@ -66,6 +66,14 @@ export function isSimple(p: Polygon): boolean {
   return true
 }
 
+// A ring about to be triangulated must be simple and turn the expected way: anticlockwise seen from above for an
+// outline, clockwise for a hole. Anything else stops the bake, saying what the ring is and where.
+export function checkRing(ring: Polygon, what: string, where: (p: Point) => string, hole = false): void {
+  const at = `${what} at ${where(ring[0] ?? [NaN, NaN])}`
+  if (!isSimple(ring)) throw new Error(`${at} is not simple (${ring.length} points)`)
+  if (!((hole ? -1 : 1) * area(ring) > 0)) throw new Error(`${at} runs ${hole ? 'anticlockwise' : 'clockwise'} or has no area (${area(ring)} m²)`)
+}
+
 // Drop repeated points and zero-width spikes (a vertex the ring turns straight back from).
 function clean(ring: Polygon): Polygon {
   let r = ring

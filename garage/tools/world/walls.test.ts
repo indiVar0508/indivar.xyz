@@ -3,7 +3,7 @@ import type { Osm, OsmNode, Tags } from './osm.ts'
 import { area, type Point, type Polygon } from './polygon.ts'
 import { AREA, projection } from './project.ts'
 import type { RoadEdge } from './roads.ts'
-import { faces, portalWalls } from './walls.ts'
+import { faces, portalWalls, slab } from './walls.ts'
 
 const proj = projection(AREA)
 const LON = 72.82
@@ -71,5 +71,26 @@ describe('faces', () => {
     const [i0, i1, i2] = [...mesh.indices.slice(0, 3)].map((i) => [...mesh.positions.slice(i * 3, i * 3 + 3)])
     const [u, v] = [i1.map((x, k) => x - i0[k]), i2.map((x, k) => x - i0[k])]
     expect(u[0] * v[1] - u[1] * v[0]).toBeGreaterThan(0)
+  })
+})
+
+describe('slab', () => {
+  it('stands a wall of the given height and thickness on the right of a line: a face each side and a top', () => {
+    const mesh = slab([[[0, 0], [10, 0]]], 1.2, 0.3) // east, so its right is south (+z)
+    const triangles = Array.from({ length: mesh.indices.length / 3 }, (_, t) =>
+      [0, 1, 2].map((k) => [...mesh.positions.slice(mesh.indices[t * 3 + k] * 3, mesh.indices[t * 3 + k] * 3 + 3)]),
+    )
+    expect(triangles).toHaveLength(6)
+    const facing = triangles.map(([a, b, c]) => {
+      const [u, v] = [b.map((x, k) => x - a[k]), c.map((x, k) => x - a[k])]
+      const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+      return n.map((x) => Math.sign(Math.round(x * 1e6)))
+    })
+    // Two triangles face north (back over the line), two face up (the top), two face south (the far side).
+    expect(facing.map((n) => n.join(',')).sort()).toEqual(['0,0,-1', '0,0,-1', '0,0,1', '0,0,1', '0,1,0', '0,1,0'])
+    const zs = [...mesh.positions].filter((_, k) => k % 3 === 2)
+    expect([Math.min(...zs), Math.max(...zs)]).toEqual([0, expect.closeTo(0.3, 6)])
+    const ys = [...mesh.positions].filter((_, k) => k % 3 === 1)
+    expect(Math.max(...ys)).toBeCloseTo(1.2, 6)
   })
 })

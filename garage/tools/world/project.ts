@@ -63,3 +63,11 @@ export function projection(area: Area): Projection {
     },
   }
 }
+
+// Where a local point is, for the bake's errors: its latitude and longitude, then its local metres.
+export function placeOf(proj: Projection): (p: [x: number, z: number]) => string {
+  return ([x, z]) => {
+    const [lat, lon] = proj.toLatLon(x, z)
+    return `${lat.toFixed(6)}, ${lon.toFixed(6)} (x ${x.toFixed(1)}, z ${z.toFixed(1)})`
+  }
+}
