@@ -130,12 +130,27 @@ describe('buildRoads', () => {
   it.each([
     ['a tunnel', '<tag k="highway" v="residential"/>', '<tag k="highway" v="residential"/><tag k="tunnel" v="yes"/>'],
     ['a footway', '<tag k="highway" v="residential"/>', '<tag k="highway" v="footway"/>'],
-    ['a road below ground', '<tag k="highway" v="residential"/>', '<tag k="highway" v="residential"/><tag k="layer" v="-1"/>'],
-    ['a covered road', '<tag k="highway" v="residential"/>', '<tag k="highway" v="residential"/><tag k="covered" v="yes"/>'],
   ])('leaves out %s', (_, from, to) => {
     const without = buildRoads(readOsm(xml.replace(from, to)), proj)
     expect(covered(without.surfaces, lerp(crossing, at(5), 0.5))).toBe(false)
     expect(without.graph.edges).toHaveLength(1)
+  })
+
+  it.each([
+    ['below ground (layer=-1)', '<tag k="layer" v="-1"/>'],
+    ['covered', '<tag k="covered" v="yes"/>'],
+  ])('builds a road %s unless part of it runs under a building', (_, tag) => {
+    const tagged = readOsm(xml.replace('<tag k="highway" v="residential"/>', `<tag k="highway" v="residential"/>${tag}`))
+    const p = lerp(crossing, at(5), 0.5)
+    const square = (x: number, z: number): Polygon => [[x - 5, z + 5], [x + 5, z + 5], [x + 5, z - 5], [x - 5, z - 5]]
+
+    for (const open of [buildRoads(tagged, proj), buildRoads(tagged, proj, AREA, [square(p[0], p[1] - 30)])]) {
+      expect(covered(open.surfaces, p)).toBe(true)
+      expect(open.graph.edges).toHaveLength(4)
+    }
+    const under = buildRoads(tagged, proj, AREA, [square(p[0], p[1] - 30), square(p[0], p[1])]) // 10 m of it inside
+    expect(covered(under.surfaces, p)).toBe(false)
+    expect(under.graph.edges).toHaveLength(1)
   })
 
   it('keeps a road on a bridge (layer=1) or tagged covered=no', () => {

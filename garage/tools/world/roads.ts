@@ -2,10 +2,13 @@
 //
 // The surfaces and markings come from osm2streets (osm2streets-js 0.1.4, Apache-2.0, run as WASM in Node at bake
 // time only), which trims each road where it meets others and fills the junctions with polygons. It gets only the
-// drivable ways. Tunnels are left out (Task 6 walls off their portals), and so are roads below ground (layer < 0)
-// and covered roads, which run under buildings (R15). Footways, paths and railways are left out too, so they make
-// no junctions on the roads. Sidewalk tags are dropped, so a road's polygon is its carriageway alone; pavements are
-// built along the kerbs later. Its output is cut to the area: roads end at its edge.
+// drivable ways. Tunnels are left out (Task 6 walls off their portals). So is a way below ground (layer < 0) or
+// covered, the whole of it, when any of it runs under a building footprint, since the car can't drive through the
+// building's walls (R15b); a way like that under no building is an ordinary street. The footprints come from the
+// bake (buildings.ts's, before the roads clear any), so this file needs nothing of buildings. Footways, paths and
+// railways are left out too, so they make no junctions on the roads. Sidewalk tags are dropped, so a road's polygon
+// is its carriageway alone; pavements are built along the kerbs later. Its output is cut to the area: roads end at
+// its edge.
 //
 // The graph is ours, from the same ways, so its centrelines are exactly OSM's. It keeps only the edges that lie on
 // the surfaces, because osm2streets leaves some ways out by itself: driveways, customers-only service roads,
@@ -24,7 +27,7 @@ import { createRequire } from 'node:module'
 import { initSync, JsStreetNetwork } from 'osm2streets-js/osm2streets_js.js'
 import { clipLine, clipRing, type Vertex } from './clip.ts'
 import type { Osm, Tags } from './osm.ts'
-import { coverage, joinPolylines, untangle, type Point, type Polygon, type Polyline } from './polygon.ts'
+import { coverage, joinPolylines, lengthInside, untangle, type Point, type Polygon, type Polyline } from './polygon.ts'
 import { AREA, type Area, type Projection } from './project.ts'
 
 export type { Point, Polygon, Polyline }
@@ -52,15 +55,16 @@ const MARKINGS = new Set(['center line', 'lane separator'])
 const KERB_STEP = 0.5 // metres: kerbs are found along each polygon edge at this spacing
 const PROBE = 0.05 // metres: how far outside an edge we look for more road
 
-const isDrivable = (tags: Tags) =>
-  DRIVABLE.has(tags.highway) &&
-  (tags.tunnel === undefined || tags.tunnel === 'no') &&
-  !(Number(tags.layer) < 0) &&
-  tags.covered !== 'yes' &&
-  tags.area !== 'yes'
+const UNDER = 0.01 // metres of a road inside a building footprint that put it under the building
 
-export function buildRoads(osm: Osm, proj: Projection, area: Area = AREA): Roads {
-  const ways = drivableWays(osm)
+const isDrivable = (tags: Tags) =>
+  DRIVABLE.has(tags.highway) && (tags.tunnel === undefined || tags.tunnel === 'no') && tags.area !== 'yes'
+const isHidden = (tags: Tags) => Number(tags.layer) < 0 || tags.covered === 'yes'
+
+export function buildRoads(osm: Osm, proj: Projection, area: Area = AREA, buildings: Polygon[] = []): Roads {
+  const under = underAny(buildings)
+  const line = (way: Way) => way.nodes.flatMap((id) => osm.nodes.get(id) ?? []).map((n) => proj.toLocal(n.lat, n.lon))
+  const ways = drivableWays(osm, (way) => isHidden(way.tags) && under(line(way)))
   const { plain, markings } = runOsm2streets(toXml(ways, osm), area)
   const polygons = (fc: FeatureCollection, keep: (f: Feature) => boolean) =>
     fc.features
@@ -89,11 +93,11 @@ interface Way {
 
 // The drivable ways, split where a way comes back to a node it has already passed (osm2streets skips such a
 // road outright). Pieces after the first get negative ids, which OSM files use for new objects.
-function drivableWays(osm: Osm): Way[] {
+function drivableWays(osm: Osm, leaveOut: (way: Way) => boolean): Way[] {
   const ways: Way[] = []
   let fresh = 0
   for (const way of osm.ways) {
-    if (!isDrivable(way.tags)) continue
+    if (!isDrivable(way.tags) || leaveOut(way)) continue
     let piece: number[] = []
     const pieces = [piece]
     for (const id of way.nodes) {
@@ -199,6 +203,26 @@ function kerbsOf(surfaces: Polygon[], onRoad: (p: Point) => boolean, inArea: (p:
     }
   }
   return joinPolylines(lines)
+}
+
+// Whether any of a line runs under one of the buildings: more than 1 cm of it inside their footprints.
+function underAny(buildings: Polygon[]): (line: Point[]) => boolean {
+  const boxes = buildings.map((ring) => {
+    const [xs, zs] = [ring.map((p) => p[0]), ring.map((p) => p[1])]
+    return [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)]
+  })
+  return (line) => {
+    let inside = 0
+    for (let i = 0; i + 1 < line.length; i++) {
+      const [a, b] = [line[i], line[i + 1]]
+      buildings.forEach((ring, k) => {
+        const [x0, z0, x1, z1] = boxes[k]
+        if (Math.max(a[0], b[0]) < x0 || Math.min(a[0], b[0]) > x1 || Math.max(a[1], b[1]) < z0 || Math.min(a[1], b[1]) > z1) return
+        inside += lengthInside(ring, a, b)
+      })
+    }
+    return inside > UNDER
+  }
 }
 
 // One-way and lane count as a driver reads them. `lanes` is a minimum (research §5), and a two-way road has at

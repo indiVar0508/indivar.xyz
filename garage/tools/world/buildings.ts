@@ -24,7 +24,7 @@
 import earcut from 'earcut'
 import { clipRing } from './clip.ts'
 import type { Osm, OsmWay, Tags } from './osm.ts'
-import { area as signedArea, contains, untangle, type Point, type Polygon, type Polyline } from './polygon.ts'
+import { area as signedArea, contains, lengthInside, untangle, type Point, type Polygon, type Polyline } from './polygon.ts'
 import { AREA, type Area, type Projection } from './project.ts'
 
 export interface Mesh {
@@ -167,28 +167,6 @@ function roadLength(roads: Polyline[]): (ring: Polygon) => number {
     cells(ring, (key) => grid.get(key)?.forEach((i) => near.add(i)))
     return [...near].reduce((sum, i) => sum + lengthInside(ring, ...segments[i]), 0)
   }
-}
-
-// Metres of segment a-b inside a ring: it is split where it crosses the ring's edges, and each piece is in or out by
-// its midpoint.
-function lengthInside(ring: Polygon, a: Point, b: Point): number {
-  const [dx, dz] = [b[0] - a[0], b[1] - a[1]]
-  const cuts = [0, 1]
-  ring.forEach((p, i) => {
-    const q = ring[(i + 1) % ring.length]
-    const [ex, ez, rx, rz] = [q[0] - p[0], q[1] - p[1], p[0] - a[0], p[1] - a[1]]
-    const det = dx * ez - dz * ex
-    if (det === 0) return
-    const [t, u] = [(rx * ez - rz * ex) / det, (rx * dz - rz * dx) / det]
-    if (t > 0 && t < 1 && u >= 0 && u <= 1) cuts.push(t)
-  })
-  cuts.sort((x, y) => x - y)
-  let inside = 0
-  for (let k = 0; k + 1 < cuts.length; k++) {
-    const t = (cuts[k] + cuts[k + 1]) / 2
-    if (contains(ring, [a[0] + dx * t, a[1] + dz * t])) inside += cuts[k + 1] - cuts[k]
-  }
-  return inside * Math.hypot(dx, dz)
 }
 
 // The share of a ring that the parts cover, sampled on a grid (parts may overlap each other or poke out of it).

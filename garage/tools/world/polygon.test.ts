@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { area, contains, isSimple, joinPolylines, untangle, type Polygon, type Polyline } from './polygon.ts'
+import { area, contains, isSimple, joinPolylines, lengthInside, untangle, type Polygon, type Polyline } from './polygon.ts'
 
 // x east, z = -north: this square runs east, then north, then west, so it is counter-clockwise from above.
 const square: Polygon = [[0, 0], [2, 0], [2, -2], [0, -2]]
@@ -13,6 +13,14 @@ describe('polygon helpers', () => {
   it('tests points against a ring', () => {
     expect(contains(square, [1, -1])).toBe(true)
     expect(contains(square, [3, -1])).toBe(false)
+  })
+
+  it('measures how much of a segment lies inside a ring', () => {
+    expect(lengthInside(square, [-1, -1], [3, -1])).toBeCloseTo(2) // straight through
+    expect(lengthInside(square, [1, -1], [5, -1])).toBeCloseTo(1) // from inside, out
+    expect(lengthInside(square, [3, 0], [3, -2])).toBe(0) // beside it
+    const u: Polygon = [[0, 0], [3, 0], [3, -3], [2, -3], [2, -1], [1, -1], [1, -3], [0, -3]]
+    expect(lengthInside(u, [-1, -2], [4, -2])).toBeCloseTo(2) // in, out across the gap, in again
   })
 
   it('splits a bow tie into two simple counter-clockwise triangles', () => {
