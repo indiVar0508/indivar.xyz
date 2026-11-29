@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { edgeWalls, landPolygon, seaWall } from './coast.ts'
 import { readOsm, type Osm, type OsmNode, type OsmWay } from './osm.ts'
-import { area, contains, isSimple, type Point, type Polygon } from './polygon.ts'
+import { area, contains, isSimple, type Point, type Polygon, type Polyline } from './polygon.ts'
 import { AREA, projection } from './project.ts'
 
 // The fixture's coastline (way 103) runs south along lon 72.815 from beyond the area's north edge to beyond its south
@@ -169,8 +169,10 @@ describe('seaWall', () => {
 })
 
 describe('edgeWalls', () => {
-  it('rings the area counter-clockwise along its true edges, in steps of at most 100 m', () => {
-    const walls = edgeWalls(AREA, proj)
+  const length = (line: Polyline) => line.slice(1).reduce((sum, b, i) => sum + Math.hypot(b[0] - line[i][0], b[1] - line[i][1]), 0)
+
+  it('rings the whole area when it is all land, along its true edges, in steps of at most 100 m', () => {
+    const walls = edgeWalls(coastOf(), proj, AREA)
     expect(walls).toHaveLength(1)
     const [ring] = walls
     expect(ring[0]).toEqual(ring[ring.length - 1])
@@ -185,5 +187,34 @@ describe('edgeWalls', () => {
       expect(ring.some(([x, z]) => Math.hypot(x - cx, z - cz) < 1e-3)).toBe(true)
     }
     ring.slice(1).forEach((b, i) => expect(Math.hypot(b[0] - ring[i][0], b[1] - ring[i][1])).toBeLessThanOrEqual(100))
+  })
+
+  it("runs only along the land's stretch of the edge, not across the sea", () => {
+    // The coastline runs south down the middle meridian, so the land is the east half and so is the edge's.
+    const middle = (west + east) / 2
+    const osm = coastOf([[18.96, middle], [18.919, middle]])
+    const walls = edgeWalls(osm, proj, AREA)
+    expect(walls).toHaveLength(1)
+    const [wall] = walls
+    const [start, end] = [wall[0], wall[wall.length - 1]].map(([x, z]) => proj.toLatLon(x, z))
+    expect(start[0]).toBeCloseTo(south, 8)
+    expect(start[1]).toBeCloseTo(middle, 8)
+    expect(end[0]).toBeCloseTo(north, 8)
+    expect(end[1]).toBeCloseTo(middle, 8)
+    for (const [x, z] of wall) expect(proj.toLatLon(x, z)[1]).toBeGreaterThan(middle - 1e-8)
+    expect(length(wall) / (length(edgeWalls(coastOf(), proj, AREA)[0]) / 2)).toBeCloseTo(1, 3)
+
+    const land = landPolygon(osm, proj, AREA)
+    wall.slice(1).forEach((b, i) => {
+      const a = wall[i]
+      const [dx, dz] = [b[0] - a[0], b[1] - a[1]].map((d) => d / Math.hypot(b[0] - a[0], b[1] - a[1]))
+      const mid: Point = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+      expect(land.some((p) => contains(p, [mid[0] + dz, mid[1] - dx]))).toBe(true) // 1 m to its left: the land
+    })
+  })
+
+  it('has no walls where the edge is all sea', () => {
+    const island: LatLon[] = [[18.93, 72.811], [18.93, 72.813], [18.932, 72.813], [18.932, 72.811], [18.93, 72.811]]
+    expect(edgeWalls(coastOf(island), proj, AREA)).toEqual([])
   })
 })

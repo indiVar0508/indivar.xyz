@@ -1,19 +1,20 @@
 // Marine Drive's ground and edges, in local metres (x east, z = -north): the land, the sea wall along the shore and
-// the walls where the map ends.
+// the walls where the map ends on land.
 //
 // OSM draws `natural=coastline` with the land on its left, in the way's direction. The snapshot holds all of
 // Salsette Island's coastline (56 ways, out to lat 19.3), so the ways are cut to the area and then joined end to
 // start. Each piece of shore that is left either closes on itself (an island) or comes in through the area's edge
 // and goes out through it. Such pieces are closed along the edge into the land: from where one goes out, the edge
 // is followed counter-clockwise, which keeps the land on the left, to where the next comes in, and so on round
-// until the ring closes. An area with no coastline in it is all land.
+// until the ring closes. An area with no coastline in it is all land. The stretches of edge walked are the edge
+// walls (R14), so they run only where the land meets the edge, never across the sea.
 //
 // The edge is walked in steps of at most 100 m, along the area's parallels and meridians, so the land's boundary
 // and the edge walls follow the true edge, where the roads are cut, to under 0.1 mm. A straight line between the
 // corners would be up to 4 cm off it, since a parallel bows on the tangent plane.
 //
-// Polygons are outer rings, simple and counter-clockwise seen from above; polylines keep the land (or, for the edge
-// walls, the area) on their left. See polygon.ts.
+// Polygons are outer rings, simple and counter-clockwise seen from above; polylines keep the land on their left. See
+// polygon.ts.
 
 import { clipLine } from './clip.ts'
 import type { Osm } from './osm.ts'
@@ -25,6 +26,24 @@ const ON_EDGE = 0.01 // metres: how close to the edge a piece of shore must end
 
 // The land inside the area, as simple counter-clockwise polygons.
 export function landPolygon(osm: Osm, proj: Projection, area: Area = AREA): Polygon[] {
+  return land(osm, proj, area).polygons
+}
+
+// The coastline inside the area: where the car meets the sea. The ways carry no tag that tells Marine Drive's
+// promenade from the rest of the shore (Chowpatty's beach, Nariman Point), so this is all of it; each line keeps
+// the land on its left, and an island's comes back to its start.
+export function seaWall(osm: Osm, proj: Projection, area: Area = AREA): Polyline[] {
+  return shore(osm, proj, area)
+}
+
+// The stretches of the area's edge where the land meets it, each counter-clockwise with the land on its left: one
+// closed ring from the south-west corner where the area is all land, none where it is all sea.
+export function edgeWalls(osm: Osm, proj: Projection, area: Area = AREA): Polyline[] {
+  return land(osm, proj, area).edges
+}
+
+// The land, and the stretches of the area's edge it runs along.
+function land(osm: Osm, proj: Projection, area: Area): { polygons: Polygon[]; edges: Polyline[] } {
   const edge = perimeter(area, proj)
   const pieces = shore(osm, proj, area)
   const where = ([x, z]: Point) => proj.toLatLon(x, z).map((d) => d.toFixed(6)).join(', ')
@@ -41,11 +60,12 @@ export function landPolygon(osm: Osm, proj: Projection, area: Area = AREA): Poly
     })
     return { line, from, to }
   })
-  if (!open.length && !islands.length) return [edge.ring.slice(0, -1)]
+  if (!open.length && !islands.length) return { polygons: [edge.ring.slice(0, -1)], edges: [edge.ring] }
 
   // From where a piece goes out, the next place the shore meets the edge counter-clockwise must be where a piece
   // comes in; anywhere else, the shore's directions disagree about which side is land.
   const rings: Polygon[] = []
+  const edges: Polyline[] = []
   const used = new Set<number>()
   open.forEach((_, first) => {
     if (used.has(first)) return
@@ -53,35 +73,25 @@ export function landPolygon(osm: Osm, proj: Projection, area: Area = AREA): Poly
     for (let i = first; ; ) {
       used.add(i)
       ring.push(...open[i].line)
-      const out = open[i].to
+      const [out, exit] = [open[i].to, open[i].line[open[i].line.length - 1]]
       const ahead = (s: number) => (((s - out) % edge.length) + edge.length) % edge.length
       let next = 0
       open.forEach((piece, j) => {
         if (ahead(piece.from) < ahead(open[next].from)) next = j
       })
       if (open.some((piece, j) => j !== i && ahead(piece.to) < ahead(open[next].from))) {
-        throw new Error(`the coastline's directions disagree about which side is land near ${where(open[i].line[open[i].line.length - 1])}`)
+        throw new Error(`the coastline's directions disagree about which side is land near ${where(exit)}`)
       }
-      ring.push(...edge.between(out, open[next].from))
+      const stretch = [exit, ...edge.between(out, open[next].from), open[next].line[0]]
+      ring.push(...stretch.slice(1, -1))
+      if (stretch.length > 2 || Math.hypot(stretch[0][0] - stretch[1][0], stretch[0][1] - stretch[1][1]) > 1e-3) edges.push(stretch)
       if (next === first) break
       if (used.has(next)) throw new Error(`the coastline meets itself at the area's edge near ${where(open[next].line[0])}`)
       i = next
     }
     rings.push(ring)
   })
-  return [...rings, ...islands].flatMap(untangle)
-}
-
-// The coastline inside the area: where the car meets the sea. The ways carry no tag that tells Marine Drive's
-// promenade from the rest of the shore (Chowpatty's beach, Nariman Point), so this is all of it; each line keeps
-// the land on its left, and an island's comes back to its start.
-export function seaWall(osm: Osm, proj: Projection, area: Area = AREA): Polyline[] {
-  return shore(osm, proj, area)
-}
-
-// The area's edge, as one closed line counter-clockwise from its south-west corner (the area on its left).
-export function edgeWalls(area: Area, proj: Projection): Polyline[] {
-  return [perimeter(area, proj).ring]
+  return { polygons: [...rings, ...islands].flatMap(untangle), edges }
 }
 
 // The coastline ways cut to the area, projected, and joined end to start.
