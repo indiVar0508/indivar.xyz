@@ -130,10 +130,20 @@ describe('buildRoads', () => {
   it.each([
     ['a tunnel', '<tag k="highway" v="residential"/>', '<tag k="highway" v="residential"/><tag k="tunnel" v="yes"/>'],
     ['a footway', '<tag k="highway" v="residential"/>', '<tag k="highway" v="footway"/>'],
+    ['a road below ground', '<tag k="highway" v="residential"/>', '<tag k="highway" v="residential"/><tag k="layer" v="-1"/>'],
+    ['a covered road', '<tag k="highway" v="residential"/>', '<tag k="highway" v="residential"/><tag k="covered" v="yes"/>'],
   ])('leaves out %s', (_, from, to) => {
     const without = buildRoads(readOsm(xml.replace(from, to)), proj)
     expect(covered(without.surfaces, lerp(crossing, at(5), 0.5))).toBe(false)
     expect(without.graph.edges).toHaveLength(1)
+  })
+
+  it('keeps a road on a bridge (layer=1) or tagged covered=no', () => {
+    for (const tags of ['<tag k="layer" v="1"/>', '<tag k="covered" v="no"/>']) {
+      const kept = buildRoads(readOsm(xml.replace('<tag k="highway" v="residential"/>', `<tag k="highway" v="residential"/>${tags}`)), proj)
+      expect(covered(kept.surfaces, lerp(crossing, at(5), 0.5))).toBe(true)
+      expect(kept.graph.edges).toHaveLength(4)
+    }
   })
 
   it('keeps no graph edge where osm2streets made no surface (a 20 m dead-end service road)', () => {

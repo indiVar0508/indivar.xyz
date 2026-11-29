@@ -122,6 +122,19 @@ describe('extrudeBuildings', () => {
     expect(buildingWalls(osm, proj, []).map((p) => Math.round(area(p))).sort((a, b) => a - b)).toEqual([800, 1600])
   })
 
+  it.each<[Tags, number]>([
+    [{ 'building:levels': '4' }, 12],
+    [{ height: '12.05' }, 12.05],
+    [{ height: '11.95' }, 11.95],
+  ])("lowers a kept outline's roof and walls by 0.1 m under a part's roof at %o", (tags, part) => {
+    const { osm, way } = extract()
+    way(square(0, 0, 40), { building: 'yes', 'building:levels': '4' })
+    way(rect(0, 0, 20, 40), { 'building:part': 'yes', ...tags })
+    const { walls, roofs } = extrudeBuildings(osm, proj, [])
+    expect(heights(roofs)).toEqual(new Set([11.9, part]))
+    expect(heights(walls)).toEqual(new Set([0, 11.9, part]))
+  })
+
   it('builds only the parts of an outline they cover, and other buildings as they are', () => {
     const { osm, way } = extract()
     way(square(0, 0, 40), { building: 'yes', 'building:levels': '4' })

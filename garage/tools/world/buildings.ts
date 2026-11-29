@@ -7,8 +7,9 @@
 //
 // Where parts lie inside a building's outline and cover at least 90% of it, the parts are built and the outline is
 // not (Simple 3D Buildings, research §5). Where they cover less, the mapper has drawn only some of the building as
-// parts (here, towers on podiums), so the outline is built too, at its own height, and the parts stand in it (R12);
-// where both reach the same height their roofs coincide.
+// parts (here, towers on podiums), so the outline is built too, at its own height, and the parts stand in it (R12).
+// Where its roof would be within 0.1 m of a part's, it is lowered by 0.1 m, walls and all, so the two roofs don't
+// flicker against each other (R16).
 //
 // A footprint that drivable roads run through for more than 5 m in all is left out (R13): OSM draws a few streets
 // through buildings (a covered market street), and a wall across one would stop the car. The bake passes in the
@@ -51,6 +52,7 @@ const OTHER = 12
 const REPLACED = 0.9 // the share of an outline its parts must cover to be built instead of it
 const SAMPLES = 2000 // points an outline is sampled at to find how much of it the parts cover
 const CROSSED = 5 // metres of road inside a footprint that leave it out
+const ROOF_GAP = 0.1 // metres: a kept outline's roof this close to a part's is lowered by as much
 const CELL = 50 // metres: the grid the roads are indexed on
 const METRES = /^\s*(\d+(?:\.\d+)?)\s*m?\s*$/ // "40", "12.5", "40 m"; feet and the rest are not understood
 const COUNT = /^\s*(\d+(?:\.\d+)?)\s*$/
@@ -129,13 +131,15 @@ function footprints(osm: Osm, proj: Projection, roads: Polyline[], area: Area): 
     }))
   })
 
-  const parts = built.filter((f) => f.part).map((f) => ({ ring: f.outer, point: inside(f.outer) }))
+  const parts = built.filter((f) => f.part).map((f) => ({ ring: f.outer, point: inside(f.outer), height: f.height }))
   const roadInside = roadLength(roads)
   return built
-    .filter((f) => {
-      if (f.part) return true
-      const own = parts.filter((p) => contains(f.outer, p.point)).map((p) => p.ring)
-      return !own.length || covered(f.outer, own) < REPLACED
+    .flatMap((f) => {
+      if (f.part) return [f]
+      const own = parts.filter((p) => contains(f.outer, p.point))
+      if (own.length && covered(f.outer, own.map((p) => p.ring)) >= REPLACED) return []
+      const level = own.some((p) => Math.abs(p.height - f.height) <= ROOF_GAP)
+      return [level ? { ...f, height: f.height - ROOF_GAP } : f]
     })
     .filter((f) => roadInside(f.outer) - f.holes.reduce((sum, h) => sum + roadInside(h), 0) <= CROSSED)
     .map(({ outer, holes, height }) => ({ outer, holes, height }))

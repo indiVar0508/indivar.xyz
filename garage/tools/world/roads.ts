@@ -2,9 +2,10 @@
 //
 // The surfaces and markings come from osm2streets (osm2streets-js 0.1.4, Apache-2.0, run as WASM in Node at bake
 // time only), which trims each road where it meets others and fills the junctions with polygons. It gets only the
-// drivable ways: tunnels are left out (Task 6 walls off their portals), and so are footways, paths and railways, so
-// they make no junctions on the roads. Sidewalk tags are dropped too, so a road's polygon is its carriageway alone;
-// pavements are built along the kerbs later. Its output is cut to the area: roads end at its edge.
+// drivable ways. Tunnels are left out (Task 6 walls off their portals), and so are roads below ground (layer < 0)
+// and covered roads, which run under buildings (R15). Footways, paths and railways are left out too, so they make
+// no junctions on the roads. Sidewalk tags are dropped, so a road's polygon is its carriageway alone; pavements are
+// built along the kerbs later. Its output is cut to the area: roads end at its edge.
 //
 // The graph is ours, from the same ways, so its centrelines are exactly OSM's. It keeps only the edges that lie on
 // the surfaces, because osm2streets leaves some ways out by itself: driveways, customers-only service roads,
@@ -52,7 +53,11 @@ const KERB_STEP = 0.5 // metres: kerbs are found along each polygon edge at this
 const PROBE = 0.05 // metres: how far outside an edge we look for more road
 
 const isDrivable = (tags: Tags) =>
-  DRIVABLE.has(tags.highway) && (tags.tunnel === undefined || tags.tunnel === 'no') && tags.area !== 'yes'
+  DRIVABLE.has(tags.highway) &&
+  (tags.tunnel === undefined || tags.tunnel === 'no') &&
+  !(Number(tags.layer) < 0) &&
+  tags.covered !== 'yes' &&
+  tags.area !== 'yes'
 
 export function buildRoads(osm: Osm, proj: Projection, area: Area = AREA): Roads {
   const ways = drivableWays(osm)
