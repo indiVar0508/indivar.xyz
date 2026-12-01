@@ -33,6 +33,8 @@ const EXHAUST_SOUND_SPEED: f32 = 480.0;
 /// bounds (s), so that one glide ends as the next frame arrives.
 const GLIDE_MIN: f32 = 0.004;
 const GLIDE_MAX: f32 = 0.05;
+/// After this long without a frame from the page (s), the follower's engine drops back to idle on its own.
+const STALE: f32 = 0.25;
 
 const EXHAUST_GAIN: f32 = 2.4;
 const INTAKE_GAIN: f32 = 0.5;
@@ -167,6 +169,8 @@ struct Follow {
     to: [f32; 3],
     step: [f32; 3],
     left: u32,
+    /// No frame has come for `STALE`: the engine runs on its own until one does.
+    stale: bool,
 }
 
 impl Follow {
@@ -303,7 +307,8 @@ impl Synth {
     /// sends it every frame. The revs, load and clutch torque glide from where they are to the latest over as long as
     /// the gap since the frame before, so the pitch glides rather than steps. The gear, the pedal (which opens the
     /// throttle body as in the garage) and the spark cut take effect at once. The drivetrain here stands still in
-    /// that gear: the page's is the one that turns.
+    /// that gear: the page's is the one that turns. If the frames stop for `STALE`, the engine drops back to idle on
+    /// its own until they resume; `unfollow`, `stop` and `reset` hand it back for good.
     pub fn follow(&mut self, page: PageEngine) {
         let drive = &mut self.engine.drive;
         if self.follow.is_none() {
@@ -320,21 +325,49 @@ impl Synth {
         let now = [self.engine.rpm, self.engine.effective, self.engine.drive.clutch];
         let samples = ((self.since as f32 * self.dt).clamp(GLIDE_MIN, GLIDE_MAX) / self.dt).round();
         self.since = 0;
-        self.follow = Some(Follow { to, step: core::array::from_fn(|k| (to[k] - now[k]) / samples), left: samples as u32 });
+        self.follow = Some(Follow { to, step: core::array::from_fn(|k| (to[k] - now[k]) / samples), left: samples as u32, stale: false });
     }
 
     /// Hands the engine back to its own dynamics after `follow`: it runs on from the page's last revs, in neutral,
     /// with the foot off.
     pub fn unfollow(&mut self) {
         if self.follow.take().is_some() {
-            self.engine.drive = Drivetrain::default();
-            self.engine.set_pedal(0.0);
+            self.release();
         }
+    }
+
+    /// The engine runs on by its own dynamics from where the page left it: in neutral, with the foot off and the
+    /// spark back.
+    fn release(&mut self) {
+        self.engine.drive = Drivetrain::default();
+        self.engine.set_pedal(0.0);
+        self.engine.cut = false;
+    }
+
+    /// Cuts ignition and fuel and lets the engine spin down, handing it back from the page first if it has it.
+    pub fn stop(&mut self) {
+        self.unfollow();
+        self.engine.stop();
+    }
+
+    /// Stops dead, in neutral, for when sound is switched off, handing the engine back from the page first.
+    pub fn reset(&mut self) {
+        self.unfollow();
+        self.engine.reset();
     }
 
     pub fn render(&mut self, frames: usize) {
         let frames = frames.min(MAX_FRAMES);
         self.since = self.since.saturating_add(frames as u32);
+        let stale = self.since as f32 * self.dt > STALE;
+        if let Some(follow) = self.follow.as_mut().filter(|follow| stale && !follow.stale) {
+            // The page has stopped sending (a hidden tab, a stall). Rather than drone on at its last revs, its engine
+            // drops back to idle on its own, as if the driver had lifted with the clutch in, until frames resume and
+            // glide on from there. The throttle shuts at once, so that it doesn't flare in neutral as it closes.
+            follow.stale = true;
+            self.release();
+            self.engine.throttle = 0.0;
+        }
         if self.follow.is_none() && self.engine.status == Status::Off && self.engine.drive.wheel <= 0.0 && self.level < 1e-4 {
             self.level = 0.0;
             self.out[..frames].fill(0.0);
@@ -351,12 +384,12 @@ impl Synth {
     fn sample(&mut self) -> (f32, f32) {
         let from = self.engine.angle;
         match &mut self.follow {
-            Some(follow) => {
+            Some(follow) if !follow.stale => {
                 let [rpm, load, clutch] = follow.glide([self.engine.rpm, self.engine.effective, self.engine.drive.clutch]);
                 self.engine.drive.clutch = clutch;
                 self.engine.follow(self.dt, rpm, load);
             }
-            None => self.engine.step(self.dt),
+            _ => self.engine.step(self.dt),
         }
         let to = self.engine.angle;
         let moved = (to - from).rem_euclid(720.0);
@@ -878,6 +911,76 @@ mod tests {
         render_seconds(&mut synth, 4.0, &mut out);
         assert!((synth.engine.rpm - crate::engine::IDLE_RPM).abs() < 60.0, "idles at {}", synth.engine.rpm);
         assert!(out.iter().all(|v| v.is_finite() && v.abs() < 1.0));
+    }
+
+    #[test]
+    fn stopping_or_resetting_while_following_hands_the_engine_back_first() {
+        // Starting while following leaves the page in charge.
+        let mut synth = Synth::new(RATE, 47);
+        synth.start();
+        render_seconds(&mut synth, 3.0, &mut Vec::new());
+        let cruising = PageEngine { clutch: 250.0, ..page(6000.0, 4, 0.3) };
+        follow_seconds(&mut synth, 0.3, cruising);
+        synth.start();
+        render_blocks(&mut synth, 6);
+        assert_eq!((synth.engine.status, synth.engine.rpm, synth.engine.drive.gear), (Status::Running, 6000.0, 4));
+        // Stopping spins it down from the page's revs in neutral, as a garage stop from there does, to silence.
+        synth.stop();
+        let mut garage = Synth::new(RATE, 47);
+        garage.start();
+        render_seconds(&mut garage, 3.0, &mut Vec::new());
+        garage.engine.rpm = synth.engine.rpm;
+        garage.engine.stop();
+        let off = |synth: &mut Synth| {
+            let mut blocks = 0usize;
+            while synth.engine.status != Status::Off && blocks < 1000 {
+                synth.render(128);
+                blocks += 1;
+            }
+            blocks
+        };
+        let (following, own) = (off(&mut synth), off(&mut garage));
+        assert!(following.abs_diff(own) <= 2, "off after {following} blocks, a garage stop {own}");
+        assert_eq!(synth.engine.drive.gear, 0);
+        let mut out = Vec::new();
+        render_seconds(&mut synth, 1.0, &mut out);
+        assert!(out[out.len() - 4800..].iter().all(|&v| v == 0.0), "silent");
+        // Resetting stops it dead, and it falls silent.
+        let mut synth = Synth::new(RATE, 47);
+        synth.start();
+        render_seconds(&mut synth, 3.0, &mut Vec::new());
+        follow_seconds(&mut synth, 0.3, cruising);
+        synth.reset();
+        assert_eq!((synth.engine.status, synth.engine.rpm, synth.engine.drive.gear), (Status::Off, 0.0, 0));
+        let mut out = Vec::new();
+        render_seconds(&mut synth, 1.0, &mut out);
+        assert!(out[out.len() - 4800..].iter().all(|&v| v == 0.0), "silent");
+    }
+
+    #[test]
+    fn when_the_page_s_frames_stop_the_engine_drops_to_idle_until_they_resume() {
+        let mut synth = Synth::new(RATE, 53);
+        synth.start();
+        render_seconds(&mut synth, 3.0, &mut Vec::new());
+        // Flat out at 7,000 rpm in 3rd with the page cutting the spark, then no frames for half a second (a hidden tab).
+        follow_seconds(&mut synth, 0.3, PageEngine { cut: true, clutch: 300.0, ..page(7000.0, 3, 1.0) });
+        // For a quarter of a second it holds what the page last sent,
+        render_seconds(&mut synth, 0.2, &mut Vec::new());
+        assert!(synth.engine.cut && synth.engine.rpm == 7000.0 && synth.engine.drive.gear == 3);
+        // then drops back toward idle on its own, in neutral with the throttle shut and the spark back.
+        render_seconds(&mut synth, 0.3, &mut Vec::new());
+        let fallen = synth.engine.rpm;
+        assert!(!synth.engine.cut && synth.engine.drive.gear == 0 && synth.engine.pedal() == 0.0 && synth.engine.throttle == 0.0);
+        assert!(fallen < 6000.0, "{fallen} rpm");
+        render_seconds(&mut synth, 0.1, &mut Vec::new());
+        assert!(synth.engine.rpm < fallen - 200.0, "heading to idle: {fallen} → {} rpm", synth.engine.rpm);
+        // Frames resume: the revs glide from where they fell to the page's, over the longest glide (50 ms).
+        let from = synth.engine.rpm;
+        synth.follow(page(5000.0, 3, 0.4));
+        render_blocks(&mut synth, 9);
+        assert!((synth.engine.rpm - (from + (5000.0 - from) * 1152.0 / 2400.0)).abs() < 1.0, "{} rpm", synth.engine.rpm);
+        render_blocks(&mut synth, 10);
+        assert_eq!((synth.engine.rpm, synth.engine.drive.gear), (5000.0, 3));
     }
 
     #[test]

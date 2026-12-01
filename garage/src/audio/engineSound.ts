@@ -122,7 +122,8 @@ export class EngineSound {
   /**
    * While driving, send the page's engine every frame and the sound follows it in place of its own engine and
    * drivetrain: the revs, load and clutch torque glide from one frame to the next, and the throttle body follows the
-   * pedal as in the garage. Null hands the engine back: running in neutral from the last revs sent.
+   * pedal as in the garage. Null hands the engine back: running in neutral from the last revs sent. A stop or reset
+   * hands it back too, and if the frames stop for a quarter of a second it drops back to idle until they resume.
    */
   follow(engine: FollowedEngine | null): void {
     this.node.port.postMessage({ type: 'follow', value: engine });

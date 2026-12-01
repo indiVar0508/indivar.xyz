@@ -141,14 +141,16 @@ pub extern "C" fn synth_start() {
     synth().start();
 }
 
+/// Lets the engine spin down; if it is following the page's, it is handed back first.
 #[no_mangle]
 pub extern "C" fn synth_stop() {
-    synth().engine.stop();
+    synth().stop();
 }
 
+/// Stops dead; if it is following the page's engine, it is handed back first.
 #[no_mangle]
 pub extern "C" fn synth_reset() {
-    synth().engine.reset();
+    synth().reset();
 }
 
 /// The accelerator, 0 to 1.
@@ -207,7 +209,8 @@ pub extern "C" fn synth_gear() -> i32 {
 
 /// While driving, the sound follows the page's engine instead of its own: every frame the page sends its rpm, load,
 /// gear (−1 reverse, 0 neutral, 1 to 6), pedal, spark cut (0/1) and clutch torque (N·m), from the car's state in
-/// `drive_io`. The drivetrain here stands still, as the page's is the one that turns. See `Synth::follow`.
+/// `drive_io`. The drivetrain here stands still, as the page's is the one that turns. After a quarter of a second
+/// without a frame the engine drops back to idle on its own, until frames resume. See `Synth::follow`.
 #[no_mangle]
 pub extern "C" fn synth_follow(rpm: f32, load: f32, gear: i32, pedal: f32, cut: u32, clutch: f32) {
     synth().follow(PageEngine { rpm: finite(rpm), load: finite(load), gear, pedal: finite(pedal), cut: cut != 0, clutch: finite(clutch) });

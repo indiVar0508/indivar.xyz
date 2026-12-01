@@ -187,6 +187,33 @@ describe('p60-worklet.js', () => {
     expect(Math.abs(last().rpm - 1500)).toBeLessThan(100);
   });
 
+  it('rides out a gap in the page’s frames, and stops when told even while following', () => {
+    type Report = { rpm: number; status: number; gear: number };
+    const processor = loadProcessor();
+    const send = (type: string, value?: unknown) => processor.port.onmessage!({ data: { type, value } });
+    const last = () => processor.port.posted.at(-1) as Report;
+    const record = recorder(processor);
+    send('start');
+    record(3);
+    // Cruising at 3,000 rpm in 4th, then the page stalls for 0.3 s: past a quarter of a second the engine drops back
+    // toward idle on its own, in neutral.
+    const page = { rpm: 3000, load: 0.3, gear: 4, throttle: 0.3, cut: false, clutch: 150 };
+    record(0.5, () => send('follow', page));
+    record(0.2);
+    const before = record(0.1).step;
+    expect(last().gear).toBe(0);
+    expect(last().rpm).toBeLessThan(3000);
+    // Frames resume and the revs glide back up without a click (R3).
+    const after = record(0.1, () => send('follow', page)).step;
+    expect(after).toBeLessThanOrEqual(2 * before);
+    expect(last()).toMatchObject({ rpm: 3000, gear: 4, status: 2 });
+    // A stop while following hands the engine back and spins it down to silence, as a garage stop does.
+    send('stop');
+    const { left } = record(3);
+    expect(last()).toMatchObject({ status: 0, gear: 0 });
+    expect(left.slice(-4800).every((v) => v === 0)).toBe(true);
+  });
+
   it('renders a render quantum larger than the crate block in pieces', () => {
     const processor = loadProcessor();
     processor.port.onmessage!({ data: { type: 'start' } });
