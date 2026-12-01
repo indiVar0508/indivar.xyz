@@ -16,7 +16,8 @@ const COMMANDS = {
   shift: (wasm, up, processor) => {
     if (!wasm.synth_shift(up ? 1 : 0)) processor.report({ refused: true });
   },
-  follow: (wasm, page) => (page ? wasm.synth_follow(page.rpm, page.load, page.gear, page.throttle) : wasm.synth_unfollow()),
+  follow: (wasm, page) =>
+    page ? wasm.synth_follow(page.rpm, page.load, page.gear, page.throttle, page.cut ? 1 : 0, page.clutch) : wasm.synth_unfollow(),
 };
 
 class P60Processor extends AudioWorkletProcessor {

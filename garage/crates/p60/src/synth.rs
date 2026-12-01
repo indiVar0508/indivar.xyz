@@ -29,6 +29,11 @@ const SUCTION_WIDTH: f32 = 200.0;
 /// Hot exhaust gas, m/s.
 const EXHAUST_SOUND_SPEED: f32 = 480.0;
 
+/// Following the page, the glide toward each of its frames lasts as long as the gap since the one before, within these
+/// bounds (s), so that one glide ends as the next frame arrives.
+const GLIDE_MIN: f32 = 0.004;
+const GLIDE_MAX: f32 = 0.05;
+
 const EXHAUST_GAIN: f32 = 2.4;
 const INTAKE_GAIN: f32 = 0.5;
 const OUTPUT_GAIN: f32 = 1.1;
@@ -139,20 +144,54 @@ struct Events {
     intake_closes: f32,
 }
 
-/// The page's engine as it last sent it: the revs and load to ease toward, its throttle, and how far each sample of
-/// the block being rendered moves the revs and load.
-#[derive(Clone, Copy)]
+/// The page's engine while driving (car.rs), as it sends it every frame for the sound to follow: its state in
+/// `drive_io`.
+#[derive(Clone, Copy, Debug)]
+pub struct PageEngine {
+    pub rpm: f32,
+    /// What the engine gets from the throttle and idle control, 0 to 1 (`Engine::effective`).
+    pub load: f32,
+    /// −1 reverse, 0 neutral, 1 to 6.
+    pub gear: i32,
+    /// The accelerator as the engine takes it, 0 to 1, before its throttle body follows it (`Engine::pedal`).
+    pub pedal: f32,
+    /// The limiter or an upshift is cutting the spark.
+    pub cut: bool,
+    /// Torque through the clutch (N·m), which loads the gears' whine.
+    pub clutch: f32,
+}
+
+/// Following the page: the revs, load and clutch torque it last sent, and the glide toward them, as how far each
+/// sample moves them and for how many samples more.
 struct Follow {
-    rpm: f32,
-    load: f32,
-    throttle: f32,
-    step: (f32, f32),
+    to: [f32; 3],
+    step: [f32; 3],
+    left: u32,
+}
+
+impl Follow {
+    /// One sample further along the glide from `now` (revs, load, clutch torque): exactly there on its last.
+    fn glide(&mut self, now: [f32; 3]) -> [f32; 3] {
+        match self.left {
+            0 => now,
+            1 => {
+                self.left = 0;
+                self.to
+            }
+            _ => {
+                self.left -= 1;
+                core::array::from_fn(|k| now[k] + self.step[k])
+            }
+        }
+    }
 }
 
 pub struct Synth {
     dt: f32,
     pub engine: Engine,
     follow: Option<Follow>,
+    /// Samples rendered since the page's last frame.
+    since: u32,
     rng: Rng,
     events: [Events; CYLINDERS],
     /// Each cylinder's own small difference in how hard it burns.
@@ -212,6 +251,7 @@ impl Synth {
             dt: 1.0 / sample_rate,
             engine: Engine::new(),
             follow: None,
+            since: u32::MAX,
             rng,
             events,
             bias,
@@ -260,16 +300,27 @@ impl Synth {
     }
 
     /// While driving, the page's engine (car.rs) sets the pace, and the sound follows it rather than its own: the page
-    /// sends its rpm, load (as `Engine::effective`), gear (−1 reverse, 0 neutral, 1 to 6) and throttle (as
-    /// `Engine::throttle`) every frame. Each block eases the revs and load from where they are to the latest, so they
-    /// never jump. The drivetrain here stands still in that gear: the page's is the one that turns.
-    pub fn follow(&mut self, rpm: f32, load: f32, gear: i32, throttle: f32) {
+    /// sends it every frame. The revs, load and clutch torque glide from where they are to the latest over as long as
+    /// the gap since the frame before, so the pitch glides rather than steps. The gear, the pedal (which opens the
+    /// throttle body as in the garage) and the spark cut take effect at once. The drivetrain here stands still in
+    /// that gear: the page's is the one that turns.
+    pub fn follow(&mut self, page: PageEngine) {
+        let drive = &mut self.engine.drive;
+        if self.follow.is_none() {
+            // The rollers stop, but the gears' whine glides on from the clutch's torque.
+            let clutch = drive.clutch;
+            *drive = Drivetrain::default();
+            drive.clutch = clutch;
+        }
         // Reverse runs through 1st's gears.
-        let (gear, reverse) = if gear < 0 { (1, true) } else { (gear.min(GEARS as i32) as usize, false) };
-        self.engine.drive = Drivetrain::default();
-        self.engine.drive.gear = gear;
-        self.engine.drive.reverse = reverse;
-        self.follow = Some(Follow { rpm: rpm.max(0.0), load: load.clamp(0.0, 1.0), throttle: throttle.clamp(0.0, 1.0), step: (0.0, 0.0) });
+        (drive.gear, drive.reverse) = if page.gear < 0 { (1, true) } else { (page.gear.min(GEARS as i32) as usize, false) };
+        self.engine.set_pedal(page.pedal);
+        self.engine.cut = page.cut;
+        let to = [page.rpm.max(0.0), page.load.clamp(0.0, 1.0), page.clutch];
+        let now = [self.engine.rpm, self.engine.effective, self.engine.drive.clutch];
+        let samples = ((self.since as f32 * self.dt).clamp(GLIDE_MIN, GLIDE_MAX) / self.dt).round();
+        self.since = 0;
+        self.follow = Some(Follow { to, step: core::array::from_fn(|k| (to[k] - now[k]) / samples), left: samples as u32 });
     }
 
     /// Hands the engine back to its own dynamics after `follow`: it runs on from the page's last revs, in neutral,
@@ -283,15 +334,12 @@ impl Synth {
 
     pub fn render(&mut self, frames: usize) {
         let frames = frames.min(MAX_FRAMES);
+        self.since = self.since.saturating_add(frames as u32);
         if self.follow.is_none() && self.engine.status == Status::Off && self.engine.drive.wheel <= 0.0 && self.level < 1e-4 {
             self.level = 0.0;
             self.out[..frames].fill(0.0);
             self.out[MAX_FRAMES..MAX_FRAMES + frames].fill(0.0);
             return;
-        }
-        if let Some(follow) = &mut self.follow {
-            let n = frames as f32;
-            follow.step = ((follow.rpm - self.engine.rpm) / n, (follow.load - self.engine.effective) / n);
         }
         for n in 0..frames {
             let (l, r) = self.sample();
@@ -302,8 +350,12 @@ impl Synth {
 
     fn sample(&mut self) -> (f32, f32) {
         let from = self.engine.angle;
-        match self.follow {
-            Some(page) => self.engine.follow(self.dt, self.engine.rpm + page.step.0, self.engine.effective + page.step.1, page.throttle),
+        match &mut self.follow {
+            Some(follow) => {
+                let [rpm, load, clutch] = follow.glide([self.engine.rpm, self.engine.effective, self.engine.drive.clutch]);
+                self.engine.drive.clutch = clutch;
+                self.engine.follow(self.dt, rpm, load);
+            }
             None => self.engine.step(self.dt),
         }
         let to = self.engine.angle;
@@ -652,71 +704,160 @@ mod tests {
         assert!(out.iter().all(|v| v.is_finite() && v.abs() < 1.0));
     }
 
-    /// Renders `seconds` in blocks while the page sends its engine about 60 times a second: `page(t)` gives its rpm,
-    /// load, gear and throttle `t` seconds in.
-    fn follow_seconds(synth: &mut Synth, seconds: f32, page: impl Fn(f32) -> (f32, f32, i32, f32)) {
+    /// The page's engine at `rpm` in `gear`, with its pedal and load at `pedal`, no cut and no clutch torque.
+    fn page(rpm: f32, gear: i32, pedal: f32) -> PageEngine {
+        PageEngine { rpm, load: pedal, gear, pedal, cut: false, clutch: 0.0 }
+    }
+
+    /// Renders `seconds` in blocks while the page sends its engine every 6 blocks (16 ms, about 60 Hz).
+    fn follow_seconds(synth: &mut Synth, seconds: f32, page: PageEngine) {
         for k in 0..(seconds * RATE / 128.0) as usize {
             if k % 6 == 0 {
-                let (rpm, load, gear, throttle) = page(k as f32 * 128.0 / RATE);
-                synth.follow(rpm, load, gear, throttle);
+                synth.follow(page);
             }
             synth.render(128);
         }
     }
 
+    fn render_blocks(synth: &mut Synth, blocks: usize) {
+        for _ in 0..blocks {
+            synth.render(128);
+        }
+    }
+
     #[test]
-    fn following_the_page_eases_the_revs_across_each_block_and_leaves_the_rollers_alone() {
+    fn following_the_page_glides_from_one_frame_to_the_next_and_leaves_the_rollers_alone() {
         let mut synth = Synth::new(RATE, 23);
         synth.start();
         render_seconds(&mut synth, 3.0, &mut Vec::new());
-        let (from, angle) = (synth.engine.rpm, synth.engine.angle);
-        synth.follow(5000.0, 0.4, 3, 0.4);
-        synth.render(128);
-        // No jump: the revs ramp from the engine's own to the page's across the block, so the crank turns at their
-        // average speed and arrives at the page's by the end of it.
-        let turned = (synth.engine.angle - angle).rem_euclid(720.0);
-        let average = (from + 5000.0) / 2.0 * 6.0 * 128.0 / RATE;
-        assert!((turned - average).abs() < 0.03 * average, "turned {turned}° against {average}°");
-        assert!((synth.engine.rpm - 5000.0).abs() < 0.1 && (synth.engine.effective - 0.4).abs() < 1e-4);
+        let idle = synth.engine.rpm;
+        let frame = |rpm: f32| PageEngine { rpm, load: 0.4, gear: 3, pedal: 0.4, cut: false, clutch: 300.0 };
+        // The first frame after a long gap glides over the longest time, 50 ms (2,400 samples): 16 ms (768 samples)
+        // later the revs are 32% of the way there.
+        synth.follow(frame(3000.0));
+        render_blocks(&mut synth, 6);
+        let from = synth.engine.rpm;
+        assert!((from - (idle + 0.32 * (3000.0 - idle))).abs() < 1.0, "{from} rpm");
+        // The next frame came 16 ms later, so the glide to it takes 16 ms: halfway after 8 ms, there as the next one
+        // is due. The load and the clutch's torque glide with the revs.
+        synth.follow(frame(4000.0));
+        render_blocks(&mut synth, 3);
+        assert!((synth.engine.rpm - (from + 4000.0) / 2.0).abs() < 1.0, "{} rpm", synth.engine.rpm);
+        render_blocks(&mut synth, 3);
+        assert_eq!((synth.engine.rpm, synth.engine.effective, synth.engine.drive.clutch), (4000.0, 0.4, 300.0));
+        // A frame hard on the heels of the last one (one block, 2.7 ms) still glides, over at least 4 ms (192 samples).
+        synth.follow(frame(4000.0));
+        render_blocks(&mut synth, 1);
+        synth.follow(frame(5000.0));
+        render_blocks(&mut synth, 1);
+        assert!((synth.engine.rpm - (4000.0 + 1000.0 * 128.0 / 192.0)).abs() < 1.0, "{} rpm", synth.engine.rpm);
+        render_blocks(&mut synth, 1);
+        assert_eq!(synth.engine.rpm, 5000.0);
         // The page owns the drivetrain: in 3rd under load the rollers stay still and the revs stay where they're put.
-        follow_seconds(&mut synth, 1.0, |_| (5000.0, 0.4, 3, 0.4));
+        follow_seconds(&mut synth, 1.0, frame(5000.0));
         let drive = &synth.engine.drive;
-        assert_eq!((drive.gear, drive.wheel, drive.clutch), (3, 0.0, 0.0));
-        assert!((synth.engine.rpm - 5000.0).abs() < 0.1, "{} rpm", synth.engine.rpm);
+        assert_eq!((drive.gear, drive.wheel, synth.engine.rpm), (3, 0.0, 5000.0));
         assert_eq!(synth.engine.status, Status::Running);
     }
 
     #[test]
-    fn following_the_page_keeps_the_limiter_the_turbo_kit_and_the_overrun() {
+    fn a_followed_cut_silences_the_firing_at_the_page_s_rate() {
         let mut synth = Synth::new(RATE, 29);
-        synth.engine.turbo = true;
         synth.start();
         render_seconds(&mut synth, 3.0, &mut Vec::new());
-        // Flat out: boost builds from the page's revs and throttle.
-        follow_seconds(&mut synth, 2.0, |_| (7000.0, 1.0, 3, 1.0));
-        assert!(synth.engine.boost > 0.7, "boost {}", synth.engine.boost);
-        // Past the limit the spark is cut, and it comes back once the revs fall below where the limiter lets go.
-        follow_seconds(&mut synth, 0.1, |_| (8600.0, 1.0, 3, 1.0));
-        assert!(synth.engine.cut && synth.combustion.iter().all(|&burn| burn == 0.0), "cut");
-        follow_seconds(&mut synth, 0.1, |_| (8200.0, 1.0, 3, 1.0));
-        assert!(!synth.engine.cut && synth.combustion.iter().any(|&burn| burn > 0.0), "firing again");
-        // Snapping the throttle shut: the page's throttle falls away as a throttle body closes, and the blow-off
-        // valve dumps.
-        let mut dumped = 0.0f32;
-        for k in 0..(0.3 * RATE / 128.0) as usize {
-            let t = k as f32 * 128.0 / RATE;
-            if k % 6 == 0 {
-                let shut = (-t / 0.07).exp();
-                synth.follow(8200.0 - 3000.0 * t, shut, 3, shut);
+        // On the limiter at 8,400 rpm, inside the limiter's own band, so only the page's cut can cut the spark.
+        let on_the_limiter = |cut: bool| PageEngine { rpm: 8400.0, load: 1.0, gear: 3, pedal: 1.0, cut, clutch: 300.0 };
+        follow_seconds(&mut synth, 0.2, on_the_limiter(false));
+        // The page cuts the spark for 40 ms of every 80: frames every 5 blocks (13.3 ms), the cut flipping every third.
+        // At 8,400 rpm a cylinder fires every 1.8 ms, so each block either burns or is cut.
+        let mut burned = Vec::new();
+        for k in 0..120 {
+            if k % 5 == 0 {
+                synth.follow(on_the_limiter((k / 15) % 2 == 1));
             }
+            let before = synth.combustion;
             synth.render(128);
-            dumped = dumped.max(synth.blowoff);
+            burned.push(synth.combustion.iter().zip(before).any(|(&now, was)| now > 0.0 && now != was));
         }
-        assert!(dumped > 0.4, "blow-off {dumped}");
-        // On the overrun the fuel is cut and the exhaust pops.
+        // 320 ms: four gaps, two in every 160 ms, each as long as the page's cut.
+        let gaps = burned.windows(2).filter(|w| w[0] && !w[1]).count();
+        let cut = burned.iter().filter(|&&b| !b).count();
+        assert_eq!(gaps, 4, "{burned:?}");
+        assert!((58..=62).contains(&cut), "{cut} of 120 blocks cut");
+    }
+
+    #[test]
+    fn a_followed_clutch_torque_whines_as_on_the_rolling_road() {
+        // The rolling road in 3rd at 5,000 rpm with 400 N·m through the clutch, against the page's car the same.
+        let whine = |synth: &mut Synth| (0..RATE as usize).map(|_| synth.gear_sound()).collect::<Vec<_>>();
+        let mut road = Synth::new(RATE, 17);
+        road.engine.rpm = 5000.0;
+        road.engine.drive.gear = 3;
+        road.engine.drive.clutch = 400.0;
+        road.engine.drive.wheel = 5000.0 * core::f32::consts::PI / 30.0 / crate::drivetrain::overall_ratio(3);
+        let mut follower = Synth::new(RATE, 17);
+        follow_seconds(&mut follower, 0.1, PageEngine { rpm: 5000.0, load: 0.8, gear: 3, pedal: 0.8, cut: false, clutch: 400.0 });
+        let (on_road, following) = (whine(&mut road), whine(&mut follower));
+        // Both pairs' whines, the constant-mesh pair's and 3rd's, within 5% in power over a second. The rollers' hum
+        // is the road's alone, and its noise in these bins puts them up to 1.8% apart (39 seeds); without the clutch's
+        // torque the follower's would be under 1% of the road's.
+        let input = 5000.0 / 60.0;
+        let mesh = input * CONSTANT_MESH.0 as f32;
+        let third = input * CONSTANT_MESH.0 as f32 / CONSTANT_MESH.1 as f32 * GEAR_TEETH[2].0 as f32;
+        for freq in [mesh, third] {
+            let ratio = power(&following, freq) / power(&on_road, freq);
+            assert!((ratio - 1.0).abs() < 0.05, "{freq} Hz: {ratio}");
+        }
+    }
+
+    #[test]
+    fn following_the_pedal_the_blow_off_dumps_as_on_the_rolling_road() {
+        // The rolling road's own engine stands in for the page's: in 4th from 5,000 rpm at 0.6 throttle, then a snap
+        // lift on a frame. The follower hears it every 6 blocks, as the page would send it.
+        let mut road = Synth::new(RATE, 37);
+        let mut follower = Synth::new(RATE, 41);
+        for synth in [&mut road, &mut follower] {
+            synth.engine.turbo = true;
+            synth.start();
+            render_seconds(synth, 3.0, &mut Vec::new());
+        }
+        let drive = &mut road.engine.drive;
+        drive.gear = 4;
+        drive.wheel = 5000.0 * core::f32::consts::PI / 30.0 / crate::drivetrain::overall_ratio(4);
+        drive.locked = true;
+        road.engine.rpm = 5000.0;
+        road.engine.set_pedal(0.6);
+        let lift = 6 * 94; // 1.5 s
+        let (mut onset, mut dumped) = ([usize::MAX; 2], [0.0f32; 2]);
+        for k in 0..lift + 60 {
+            if k == lift {
+                road.engine.set_pedal(0.0);
+            }
+            if k % 6 == 0 {
+                let e = &road.engine;
+                follower.follow(PageEngine { rpm: e.rpm, load: e.effective, gear: e.drive.gear as i32, pedal: e.pedal(), cut: e.cut, clutch: e.drive.clutch });
+            }
+            road.render(128);
+            follower.render(128);
+            for (i, synth) in [&road, &follower].into_iter().enumerate() {
+                if onset[i] == usize::MAX && synth.blowoff > 0.0 {
+                    (onset[i], dumped[i]) = (k, synth.blowoff);
+                }
+            }
+        }
+        // Both dump in the block of the lift, within 3% of each other.
+        assert_eq!(onset, [lift, lift]);
+        assert!(dumped[0] > 0.4 && (dumped[1] / dumped[0] - 1.0).abs() < 0.03, "{dumped:?}");
+    }
+
+    #[test]
+    fn following_the_page_s_overrun_cuts_the_fuel_and_pops() {
+        let mut synth = Synth::new(RATE, 43);
+        synth.start();
+        render_seconds(&mut synth, 3.0, &mut Vec::new());
         let mut popped = false;
         for _ in 0..30 {
-            follow_seconds(&mut synth, 0.02, |_| (6000.0, 0.0, 3, 0.0));
+            follow_seconds(&mut synth, 0.02, page(6000.0, 3, 0.0));
             popped |= synth.pops.iter().any(|pop| pop.amp > 1e-4);
         }
         assert!(synth.engine.overrun > 0.0 && synth.combustion.iter().all(|&burn| burn == 0.0) && popped);
@@ -728,11 +869,11 @@ mod tests {
         let mut out = Vec::new();
         synth.start();
         render_seconds(&mut synth, 3.0, &mut out);
-        follow_seconds(&mut synth, 0.5, |_| (6000.0, 0.3, 4, 0.3));
+        follow_seconds(&mut synth, 0.5, PageEngine { clutch: 250.0, ..page(6000.0, 4, 0.3) });
         synth.unfollow();
         synth.render(128);
         // Its own engine again, running in neutral from the page's revs; with the foot off, it falls back to idle.
-        assert_eq!((synth.engine.status, synth.engine.drive.gear), (Status::Running, 0));
+        assert_eq!((synth.engine.status, synth.engine.drive.gear, synth.engine.drive.clutch), (Status::Running, 0, 0.0));
         assert!((synth.engine.rpm - 6000.0).abs() < 50.0, "{} rpm", synth.engine.rpm);
         render_seconds(&mut synth, 4.0, &mut out);
         assert!((synth.engine.rpm - crate::engine::IDLE_RPM).abs() < 60.0, "idles at {}", synth.engine.rpm);

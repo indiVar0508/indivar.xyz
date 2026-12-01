@@ -125,7 +125,7 @@ describe('p60-worklet.js', () => {
   });
 
   it('follows the page’s engine while driving', () => {
-    type Report = { rpm: number; load: number; status: number; gear: number; wheel: number };
+    type Report = { rpm: number; load: number; status: number; gear: number; wheel: number; clutch: number };
     const processor = loadProcessor();
     const send = (type: string, value?: unknown) => processor.port.onmessage!({ data: { type, value } });
     const last = () => processor.port.posted.at(-1) as Report;
@@ -138,8 +138,8 @@ describe('p60-worklet.js', () => {
     for (let k = 0; k < 100 && last().rpm < 4900; k++) before = record(0.1).step;
     expect(last().rpm).toBeGreaterThan(4900);
     expect(last().rpm).toBeLessThan(5000);
-    // The page sends its engine every frame: in 3rd, at the same revs and load.
-    const page = { rpm: 5000, load: 0.22, gear: 3, throttle: 0.22 };
+    // The page sends its engine every frame: in 3rd, at the same revs, load and pedal, with nothing through the clutch.
+    const page = { rpm: 5000, load: 0.22, gear: 3, throttle: 0.22, cut: false, clutch: 0 };
     const after = record(0.1, () => send('follow', page)).step;
     expect(Math.abs(last().rpm - 5000)).toBeLessThan(50);
     expect(last()).toMatchObject({ gear: 3, status: 2, wheel: 0 });
@@ -151,9 +151,15 @@ describe('p60-worklet.js', () => {
     const tone = record(1, () => send('follow', { ...page, rpm: 3000 })).left;
     expect(last().rpm).toBeCloseTo(3000, 0);
     expect(power(tone, 200)).toBeGreaterThan(10 * power(tone, 212.5));
-    // Reverse reads −1, as the page's gear does.
-    record(0.05, () => send('follow', { ...page, gear: -1 }));
-    expect(last().gear).toBe(-1);
+    // The page's spark cut silences the firing: its tone falls under a quarter (to about 6%; the pops keep it loud).
+    const pulling = { ...page, load: 0.5, throttle: 0.5 };
+    record(0.1, () => send('follow', pulling));
+    const firing = power(record(0.3, () => send('follow', pulling)).left, 4 * (5000 / 60));
+    const cut = power(record(0.3, () => send('follow', { ...pulling, cut: true })).left, 4 * (5000 / 60));
+    expect(cut).toBeLessThan(0.25 * firing);
+    // The clutch's torque reaches the sound (and the report), and reverse reads −1, as the page's gear does.
+    record(0.05, () => send('follow', { ...page, gear: -1, clutch: 300 }));
+    expect(last()).toMatchObject({ gear: -1, clutch: 300 });
   });
 
   it('hands the engine back where the page left it: running, in neutral, without a jump', () => {
@@ -164,7 +170,7 @@ describe('p60-worklet.js', () => {
     const record = recorder(processor);
     send('start');
     record(3);
-    const page = { rpm: 6000, load: 0.3, gear: 4, throttle: 0.3 };
+    const page = { rpm: 6000, load: 0.3, gear: 4, throttle: 0.3, cut: false, clutch: 250 };
     record(0.5, () => send('follow', page));
     const before = record(0.1, () => send('follow', page)).step;
     send('follow', null);

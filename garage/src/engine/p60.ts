@@ -59,7 +59,10 @@ export const FRAME = {
  * - Forces, read after `drive_step` (N): suspension along the contact normal, away from the ground; forward and side
  *   along the wheel's axes, at the contact.
  * - State: steering angle (rad), rpm, load (what the engine gets, 0 to 1), gear (−1 reverse, 0 neutral, 1–6), wheel
- *   spins (rad/s, positive rolling forward), speed over the ground (m/s), and the accelerator as the engine has it.
+ *   spins (rad/s, positive rolling forward), speed over the ground (m/s), the accelerator as the engine takes it (0 to
+ *   1, before the throttle body follows it: the brake pedal while the automatic box reverses), the spark cut (1 while
+ *   the limiter or an upshift cuts it) and the torque through the clutch (N·m). While driving, the engine sound
+ *   follows rpm, load, gear, pedal, cut and clutch (`audio.follow`).
  */
 export const DRIVE_IO = {
   throttle: 0,
@@ -82,8 +85,10 @@ export const DRIVE_IO = {
   gear: 41,
   spin: (wheel: number) => 42 + wheel,
   speed: 46,
-  engineThrottle: 47,
-  length: 48,
+  pedal: 47,
+  cut: 48,
+  clutch: 49,
+  length: 50,
 } as const;
 
 /** The gearbox behind the engine, from the crate (crates/p60/src/drivetrain.rs). */

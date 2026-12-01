@@ -132,9 +132,28 @@ describe('p60.wasm', () => {
     };
     expect([lever(1), lever(-1), lever(-1)]).toEqual([1, 0, -1]);
     view[DRIVE_IO.throttle] = 1;
+    step(1 / 120);
+    // The pedal as the engine takes it, before its throttle body follows (which would still be about 0.2 open).
+    expect(view[DRIVE_IO.pedal]).toBe(1);
     step(0.5);
-    expect(view[DRIVE_IO.engineThrottle]).toBeGreaterThan(0.99);
     expect(view[DRIVE_IO.rpm]).toBeGreaterThan(wasm.p60_constant(P60_CONSTANT.idleRpm) + 200);
+    // Driving the tyres backwards against the ground (the car can't move here), the clutch carries torque.
+    expect(view[DRIVE_IO.clutch]).toBeGreaterThan(100);
+
+    // Flat out in neutral the limiter cuts the spark on and off; changing up into 1st cuts it too.
+    expect(lever(1)).toBe(0);
+    view[DRIVE_IO.throttle] = 1;
+    const cuts = new Set<number>();
+    for (let i = 0; i < 120; i++) {
+      step(1 / 120);
+      cuts.add(view[DRIVE_IO.cut]!);
+    }
+    expect([...cuts].sort()).toEqual([0, 1]);
+    expect(view[DRIVE_IO.clutch]).toBe(0);
+    view[DRIVE_IO.shift] = 1;
+    step(1 / 120);
+    expect(view[DRIVE_IO.gear]).toBe(1);
+    expect(view[DRIVE_IO.cut]).toBe(1);
   });
 
   it('answers out-of-range cylinders with NaN instead of trapping', () => {

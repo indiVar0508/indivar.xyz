@@ -13,16 +13,17 @@ export const WORKLET_URL = `${import.meta.env.BASE_URL}wasm/p60-worklet.js`;
  * The engine as the audio thread last reported it, for the tach and the animation, which read it every frame: speed,
  * load (what the throttle and idle control give it, 0 to 1), turbo boost (0 to 1), the gear (0 is neutral), the rear
  * wheels' speed on the rollers (rad/s), the torque through the clutch and the torque on the engine's mounts (N·m).
- * While the sound follows the page's engine, these echo what the page sent: its gear can be −1, for reverse, and the
- * rollers, clutch and mounts read 0.
+ * While the sound follows the page's engine, these echo what the page sent, gliding from one frame to the next: its
+ * gear can be −1, for reverse, and the rollers and mounts read 0.
  */
 export const engineLive = { rpm: 0, load: 0, boost: 0, status: 'off' as EngineStatus, gear: 0, wheel: 0, clutch: 0, mount: 0 };
 
 /**
  * The page's own engine while driving, from the car's state (`DRIVE_IO` in engine/p60.ts): rpm, load (0 to 1), gear (−1
- * reverse, 0 neutral, 1 to 6) and the throttle as the engine has it (0 to 1).
+ * reverse, 0 neutral, 1 to 6), the accelerator as the engine takes it (`DRIVE_IO.pedal`, 0 to 1: the brake pedal while
+ * the automatic box reverses), whether the limiter or an upshift is cutting the spark, and the clutch's torque (N·m).
  */
-export type FollowedEngine = { rpm: number; load: number; gear: number; throttle: number };
+export type FollowedEngine = { rpm: number; load: number; gear: number; throttle: number; cut: boolean; clutch: number };
 
 type Report = { rpm: number; load: number; boost: number; status: number; gear: number; wheel: number; clutch: number; mount: number; refused?: boolean };
 
@@ -120,8 +121,8 @@ export class EngineSound {
 
   /**
    * While driving, send the page's engine every frame and the sound follows it in place of its own engine and
-   * drivetrain, easing into each frame's revs and load over one block. Null hands the engine back: running in neutral
-   * from the last revs sent.
+   * drivetrain: the revs, load and clutch torque glide from one frame to the next, and the throttle body follows the
+   * pedal as in the garage. Null hands the engine back: running in neutral from the last revs sent.
    */
   follow(engine: FollowedEngine | null): void {
     this.node.port.postMessage({ type: 'follow', value: engine });

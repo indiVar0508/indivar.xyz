@@ -169,8 +169,7 @@ impl Engine {
     }
 
     fn advance(&mut self, dt: f32, road: Option<Axle>) {
-        let tau = if self.pedal > self.throttle { 0.035 } else { 0.07 };
-        self.throttle += (self.pedal - self.throttle) * (dt / tau).min(1.0);
+        self.open_throttle(dt);
         self.elapsed += dt;
         let speed;
         match self.status {
@@ -197,7 +196,11 @@ impl Engine {
                 let target = IDLE_RPM + FLARE_RPM * self.flare;
                 let idle = (self.idle_throttle + IDLE_GAIN * (target - self.rpm)).clamp(0.0, 0.6);
                 self.effective = self.throttle.max(idle).max(self.drive.blip(self.rpm));
-                self.limit();
+                if self.rpm > LIMIT_RPM {
+                    self.cut = true;
+                } else if self.rpm < LIMIT_RESUME {
+                    self.cut = false;
+                }
                 let boosted = 1.0 + BOOST_TORQUE * self.boost;
                 let drive = if self.cut || self.drive.cutting() { 0.0 } else { TORQUE_GAIN * torque(self.rpm) * self.effective * boosted };
                 self.rpm = self.turn(self.rpm, drive - losses(self.rpm, self.effective), true, dt, road);
@@ -221,33 +224,33 @@ impl Engine {
     }
 
     /// Runs for `dt` seconds as the page's engine does while driving (car.rs), so that the sound can follow it: at
-    /// `rpm`, getting `load` from the throttle and idle control, with the accelerator at `throttle`. Its own dynamics
-    /// and drivetrain stand still. The limiter, the overrun and the turbo kit work from these as they do in the garage,
-    /// so the sound keeps their cuts, pops, boost and blow-off.
-    pub fn follow(&mut self, dt: f32, rpm: f32, load: f32, throttle: f32) {
+    /// `rpm`, getting `load` from its throttle and idle control. Its own dynamics and drivetrain stand still, and the
+    /// page sets `cut`. The pedal (`set_pedal`) opens the throttle body as in the garage, and the overrun and the turbo
+    /// kit work from these as they do there, so the sound keeps its pops, boost and blow-off.
+    pub fn follow(&mut self, dt: f32, rpm: f32, load: f32) {
+        self.open_throttle(dt);
         self.elapsed += dt;
         if self.status != Status::Running {
             self.status = Status::Running;
             self.elapsed = 0.0;
         }
-        self.pedal = throttle;
-        self.throttle = throttle;
         self.effective = load;
         self.rpm = rpm;
-        self.limit();
         let speed = self.firing_speed();
         self.time_overrun(dt);
         self.spool(dt);
         self.angle = wrap720(self.angle + speed * 6.0 * dt);
     }
 
-    /// The rev limiter cuts the spark past `LIMIT_RPM`, until the revs fall below `LIMIT_RESUME`.
-    fn limit(&mut self) {
-        if self.rpm > LIMIT_RPM {
-            self.cut = true;
-        } else if self.rpm < LIMIT_RESUME {
-            self.cut = false;
-        }
+    /// The accelerator, 0 to 1, before the throttle body follows it.
+    pub fn pedal(&self) -> f32 {
+        self.pedal
+    }
+
+    /// The throttle body follows the pedal, opening a little faster than it closes.
+    fn open_throttle(&mut self, dt: f32) {
+        let tau = if self.pedal > self.throttle { 0.035 } else { 0.07 };
+        self.throttle += (self.pedal - self.throttle) * (dt / tau).min(1.0);
     }
 
     /// How fast the crank turns while running: each firing kicks it a little, four per turn, most noticeable at idle.

@@ -14,7 +14,7 @@ pub mod timing;
 use car::{Car, Contact, Inputs};
 use core::cell::UnsafeCell;
 use engine::{IDLE_RPM, LIMIT_RPM};
-use synth::{Synth, MAX_FRAMES};
+use synth::{PageEngine, Synth, MAX_FRAMES};
 use timing::{KIN_LEN, CYLINDERS};
 
 /// A wasm instance runs on one thread, so a plain cell is enough.
@@ -38,7 +38,7 @@ const IO_INPUTS: usize = 0;
 const IO_CONTACTS: usize = 6;
 const IO_FORCES: usize = 26;
 const IO_STATE: usize = 38;
-const IO_LEN: usize = 48;
+const IO_LEN: usize = 50;
 
 /// The page's car (car.rs) and the array it shares with the page. Wheels go front left, front right, rear left, rear
 /// right; car.rs gives the axes and signs.
@@ -48,10 +48,12 @@ const IO_LEN: usize = 48;
 /// | 0–5 | inputs: throttle, brake, steer (−1…1), handbrake, shift (−1, 0, 1), auto (0/1) |
 /// | 6–25 | contacts ×4: hit (0/1), compression, compression_speed, forward_speed, side_speed |
 /// | 26–37 | forces ×4: suspension, forward, side |
-/// | 38–47 | state: steer angle, rpm, load, gear (−1 R, 0 N, 1–6), wheel spin ×4 (rad/s), speed (m/s), throttle |
+/// | 38–49 | state: steer angle, rpm, load, gear (−1 R, 0 N, 1–6), wheel spin ×4 (rad/s), speed (m/s), pedal, cut (0/1), clutch (N·m) |
 ///
-/// The state's load is what the engine gets from the throttle and idle control (as `synth_load`), and its throttle is
-/// the accelerator as the engine has it: smoothed, and the brake pedal while the automatic box reverses.
+/// The state's load is what the engine gets from the throttle and idle control (as `synth_load`). Its pedal is the
+/// accelerator as the engine takes it, before the throttle body follows it: the brake pedal while the automatic box
+/// reverses. Cut is 1 while the limiter or an upshift cuts the spark, and clutch is the torque through the clutch. The
+/// sound follows the engine from these (`synth_follow`).
 struct Drive {
     car: Car,
     io: [f32; IO_LEN],
@@ -104,7 +106,9 @@ impl Drive {
     fn publish(&mut self) {
         let car = &self.car;
         let spin = car.wheels.map(|wheel| wheel.spin);
-        let state = [car.steer, car.engine.rpm, car.engine.effective, car.gear() as f32, spin[0], spin[1], spin[2], spin[3], car.speed, car.engine.throttle];
+        let engine = &car.engine;
+        let cut = engine.cut || engine.drive.cutting();
+        let state = [car.steer, engine.rpm, engine.effective, car.gear() as f32, spin[0], spin[1], spin[2], spin[3], car.speed, engine.pedal(), cut as u32 as f32, engine.drive.clutch];
         self.io[IO_STATE..].copy_from_slice(&state);
     }
 }
@@ -201,12 +205,12 @@ pub extern "C" fn synth_gear() -> i32 {
     }
 }
 
-/// While driving, the sound follows the page's engine instead of its own: the page sends its rpm, load, gear (−1
-/// reverse, 0 neutral, 1 to 6) and throttle every frame, from the car's state in `drive_io`. Each block eases to them,
-/// and the drivetrain here stands still, as the page's is the one that turns. See `Synth::follow`.
+/// While driving, the sound follows the page's engine instead of its own: every frame the page sends its rpm, load,
+/// gear (−1 reverse, 0 neutral, 1 to 6), pedal, spark cut (0/1) and clutch torque (N·m), from the car's state in
+/// `drive_io`. The drivetrain here stands still, as the page's is the one that turns. See `Synth::follow`.
 #[no_mangle]
-pub extern "C" fn synth_follow(rpm: f32, load: f32, gear: i32, throttle: f32) {
-    synth().follow(finite(rpm), finite(load), gear, finite(throttle));
+pub extern "C" fn synth_follow(rpm: f32, load: f32, gear: i32, pedal: f32, cut: u32, clutch: f32) {
+    synth().follow(PageEngine { rpm: finite(rpm), load: finite(load), gear, pedal: finite(pedal), cut: cut != 0, clutch: finite(clutch) });
 }
 
 /// Hands the engine back to its own dynamics after `synth_follow`: running in neutral from the page's last revs.
