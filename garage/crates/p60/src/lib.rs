@@ -190,10 +190,29 @@ pub extern "C" fn synth_shift(up: u32) -> u32 {
     (if up != 0 { drive.shift_up() } else { drive.shift_down() }) as u32
 }
 
-/// 0 neutral, 1 to 6 the gears.
+/// −1 reverse (only while following the page's car), 0 neutral, 1 to 6 the gears.
 #[no_mangle]
-pub extern "C" fn synth_gear() -> u32 {
-    synth().engine.drive.gear as u32
+pub extern "C" fn synth_gear() -> i32 {
+    let drive = &synth().engine.drive;
+    if drive.reverse {
+        -1
+    } else {
+        drive.gear as i32
+    }
+}
+
+/// While driving, the sound follows the page's engine instead of its own: the page sends its rpm, load, gear (−1
+/// reverse, 0 neutral, 1 to 6) and throttle every frame, from the car's state in `drive_io`. Each block eases to them,
+/// and the drivetrain here stands still, as the page's is the one that turns. See `Synth::follow`.
+#[no_mangle]
+pub extern "C" fn synth_follow(rpm: f32, load: f32, gear: i32, throttle: f32) {
+    synth().follow(finite(rpm), finite(load), gear, finite(throttle));
+}
+
+/// Hands the engine back to its own dynamics after `synth_follow`: running in neutral from the page's last revs.
+#[no_mangle]
+pub extern "C" fn synth_unfollow() {
+    synth().unfollow();
 }
 
 /// The rear wheels' speed on the rollers, rad/s.

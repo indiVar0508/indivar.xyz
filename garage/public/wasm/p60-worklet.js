@@ -1,6 +1,8 @@
 // The P60B40's sound, on the audio thread. The page passes in p60.wasm's bytes and sends commands; each block is
 // rendered into wasm memory and copied out. Engine speed, load, boost, the gear, the wheels' speed on the rollers, the
 // clutch's torque and the mounts' are reported back about 45 times a second, while anything turns.
+// While driving, the page steps its own engine with the car and sends it every frame (`follow`); the sound follows it,
+// and the reports echo it, until `follow` with null hands the engine back.
 // Plain JavaScript: an AudioWorklet module is loaded by URL, outside the app's bundle.
 
 const REPORT_EVERY = 8; // blocks of 128 frames
@@ -14,6 +16,7 @@ const COMMANDS = {
   shift: (wasm, up, processor) => {
     if (!wasm.synth_shift(up ? 1 : 0)) processor.report({ refused: true });
   },
+  follow: (wasm, page) => (page ? wasm.synth_follow(page.rpm, page.load, page.gear, page.throttle) : wasm.synth_unfollow()),
 };
 
 class P60Processor extends AudioWorkletProcessor {

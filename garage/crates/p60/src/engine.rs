@@ -197,25 +197,12 @@ impl Engine {
                 let target = IDLE_RPM + FLARE_RPM * self.flare;
                 let idle = (self.idle_throttle + IDLE_GAIN * (target - self.rpm)).clamp(0.0, 0.6);
                 self.effective = self.throttle.max(idle).max(self.drive.blip(self.rpm));
-                if self.rpm > LIMIT_RPM {
-                    self.cut = true;
-                } else if self.rpm < LIMIT_RESUME {
-                    self.cut = false;
-                }
+                self.limit();
                 let boosted = 1.0 + BOOST_TORQUE * self.boost;
                 let drive = if self.cut || self.drive.cutting() { 0.0 } else { TORQUE_GAIN * torque(self.rpm) * self.effective * boosted };
                 self.rpm = self.turn(self.rpm, drive - losses(self.rpm, self.effective), true, dt, road);
-                // Each firing kicks the crank a little: four per turn, most noticeable at idle.
-                speed = self.rpm * (1.0 + 0.015 * self.idleness() * (4.0 * self.angle.to_radians()).sin());
-                if self.throttle < 0.05 {
-                    if self.overrun < 0.0 && self.rpm > 3500.0 {
-                        self.overrun = 0.0;
-                    } else if self.overrun >= 0.0 {
-                        self.overrun += dt;
-                    }
-                } else {
-                    self.overrun = -1.0;
-                }
+                speed = self.firing_speed();
+                self.time_overrun(dt);
             }
             Status::Stopping => {
                 self.effective = 0.0;
@@ -231,6 +218,54 @@ impl Engine {
         }
         self.spool(dt);
         self.angle = wrap720(self.angle + speed * 6.0 * dt);
+    }
+
+    /// Runs for `dt` seconds as the page's engine does while driving (car.rs), so that the sound can follow it: at
+    /// `rpm`, getting `load` from the throttle and idle control, with the accelerator at `throttle`. Its own dynamics
+    /// and drivetrain stand still. The limiter, the overrun and the turbo kit work from these as they do in the garage,
+    /// so the sound keeps their cuts, pops, boost and blow-off.
+    pub fn follow(&mut self, dt: f32, rpm: f32, load: f32, throttle: f32) {
+        self.elapsed += dt;
+        if self.status != Status::Running {
+            self.status = Status::Running;
+            self.elapsed = 0.0;
+        }
+        self.pedal = throttle;
+        self.throttle = throttle;
+        self.effective = load;
+        self.rpm = rpm;
+        self.limit();
+        let speed = self.firing_speed();
+        self.time_overrun(dt);
+        self.spool(dt);
+        self.angle = wrap720(self.angle + speed * 6.0 * dt);
+    }
+
+    /// The rev limiter cuts the spark past `LIMIT_RPM`, until the revs fall below `LIMIT_RESUME`.
+    fn limit(&mut self) {
+        if self.rpm > LIMIT_RPM {
+            self.cut = true;
+        } else if self.rpm < LIMIT_RESUME {
+            self.cut = false;
+        }
+    }
+
+    /// How fast the crank turns while running: each firing kicks it a little, four per turn, most noticeable at idle.
+    fn firing_speed(&self) -> f32 {
+        self.rpm * (1.0 + 0.015 * self.idleness() * (4.0 * self.angle.to_radians()).sin())
+    }
+
+    /// Times the overrun: from when the throttle shuts above 3,500 rpm, for as long as it stays shut.
+    fn time_overrun(&mut self, dt: f32) {
+        if self.throttle < 0.05 {
+            if self.overrun < 0.0 && self.rpm > 3500.0 {
+                self.overrun = 0.0;
+            } else if self.overrun >= 0.0 {
+                self.overrun += dt;
+            }
+        } else {
+            self.overrun = -1.0;
+        }
     }
 
     /// Boost follows exhaust flow, with lag. Snapping the throttle shut under boost opens the blow-off valve.

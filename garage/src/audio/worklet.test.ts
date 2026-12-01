@@ -32,6 +32,40 @@ function render(processor: Processor, seconds: number): { peak: number; outputs:
   return { peak, outputs };
 }
 
+/**
+ * Renders the processor in 128-frame blocks. Each call renders `seconds` more, calling `everyFrame` about every 1/60 s
+ * (as the page would), and returns the left channel and `step`: the largest change from one sample to the next on
+ * either channel, counting from the last sample of the call before.
+ */
+function recorder(processor: Processor) {
+  const outputs = [new Float32Array(128), new Float32Array(128)];
+  let previous: number[] | null = null;
+  return (seconds: number, everyFrame?: () => void) => {
+    const blocks = Math.round((seconds * 48_000) / 128);
+    const left = new Float32Array(blocks * 128);
+    let step = 0;
+    for (let block = 0; block < blocks; block++) {
+      if (block % 6 === 0) everyFrame?.();
+      expect(processor.process([], [outputs])).toBe(true);
+      left.set(outputs[0]!, block * 128);
+      for (let n = 0; n < 128; n++) {
+        const now = [outputs[0]![n]!, outputs[1]![n]!];
+        if (previous) step = Math.max(step, Math.abs(now[0]! - previous[0]!), Math.abs(now[1]! - previous[1]!));
+        previous = now;
+      }
+    }
+    return { left, step };
+  };
+}
+
+/** Power at one frequency (Goertzel), at 48 kHz. */
+function power(x: Float32Array, freq: number): number {
+  const c = 2 * Math.cos((2 * Math.PI * freq) / 48_000);
+  let [s1, s2] = [0, 0];
+  for (const v of x) [s1, s2] = [v + c * s1 - s2, s1];
+  return (s1 * s1 + s2 * s2 - c * s1 * s2) / x.length;
+}
+
 describe('p60-worklet.js', () => {
   it('is silent and quiet on the port until started', () => {
     const processor = loadProcessor();
@@ -88,6 +122,63 @@ describe('p60-worklet.js', () => {
     // The reports carry on while the rollers brake to a stop after the engine, and end with them still.
     expect(reports.some((report) => report.status === 0 && report.wheel > 0)).toBe(true);
     expect(last()).toMatchObject({ status: 0, wheel: 0 });
+  });
+
+  it('follows the page’s engine while driving', () => {
+    type Report = { rpm: number; load: number; status: number; gear: number; wheel: number };
+    const processor = loadProcessor();
+    const send = (type: string, value?: unknown) => processor.port.onmessage!({ data: { type, value } });
+    const last = () => processor.port.posted.at(-1) as Report;
+    const record = recorder(processor);
+    send('start');
+    record(3);
+    // A little throttle brings the garage's own engine up toward 5,000 rpm in neutral, slowly near the top.
+    send('throttle', 0.22);
+    let before = 0;
+    for (let k = 0; k < 100 && last().rpm < 4900; k++) before = record(0.1).step;
+    expect(last().rpm).toBeGreaterThan(4900);
+    expect(last().rpm).toBeLessThan(5000);
+    // The page sends its engine every frame: in 3rd, at the same revs and load.
+    const page = { rpm: 5000, load: 0.22, gear: 3, throttle: 0.22 };
+    const after = record(0.1, () => send('follow', page)).step;
+    expect(Math.abs(last().rpm - 5000)).toBeLessThan(50);
+    expect(last()).toMatchObject({ gear: 3, status: 2, wheel: 0 });
+    expect(last().load).toBeCloseTo(0.22, 3);
+    // R3: taking over makes no click. The largest step from one sample to the next stays within twice what it was.
+    expect(before).toBeGreaterThan(0);
+    expect(after).toBeLessThanOrEqual(2 * before);
+    // The sound turns with the page's engine: down to 3,000 rpm, it fires at 200 Hz (four times a turn).
+    const tone = record(1, () => send('follow', { ...page, rpm: 3000 })).left;
+    expect(last().rpm).toBeCloseTo(3000, 0);
+    expect(power(tone, 200)).toBeGreaterThan(10 * power(tone, 212.5));
+    // Reverse reads −1, as the page's gear does.
+    record(0.05, () => send('follow', { ...page, gear: -1 }));
+    expect(last().gear).toBe(-1);
+  });
+
+  it('hands the engine back where the page left it: running, in neutral, without a jump', () => {
+    type Report = { rpm: number; status: number; gear: number };
+    const processor = loadProcessor();
+    const send = (type: string, value?: unknown) => processor.port.onmessage!({ data: { type, value } });
+    const last = () => processor.port.posted.at(-1) as Report;
+    const record = recorder(processor);
+    send('start');
+    record(3);
+    const page = { rpm: 6000, load: 0.3, gear: 4, throttle: 0.3 };
+    record(0.5, () => send('follow', page));
+    const before = record(0.1, () => send('follow', page)).step;
+    send('follow', null);
+    const after = record(0.1).step;
+    // The change to neutral is reported at once, at the revs the page left.
+    const reports = processor.port.posted as Report[];
+    const handed = reports.find((report, k) => k > 0 && report.gear === 0 && reports[k - 1]!.gear === 4);
+    expect(handed).toMatchObject({ status: 2 });
+    expect(Math.abs(handed!.rpm - 6000)).toBeLessThan(50);
+    expect(after).toBeLessThanOrEqual(2 * before);
+    // Its own engine again, with the foot off: it falls back to idle without stalling.
+    record(4);
+    expect(last()).toMatchObject({ status: 2, gear: 0 });
+    expect(Math.abs(last().rpm - 1500)).toBeLessThan(100);
   });
 
   it('renders a render quantum larger than the crate block in pieces', () => {
