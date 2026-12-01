@@ -18,8 +18,9 @@
 //!   `compression_speed` how fast it shortens (m/s, positive while compressing).
 //! - Wheels go front left, front right, rear left, rear right. Spins are rad/s, positive rolling forward.
 
-use crate::drivetrain::{Axle, Drivetrain, AXLE_INERTIA, EFFICIENCY, GEARS, TYRE_RADIUS};
+use crate::drivetrain::{overall_ratio, Axle, Drivetrain, AXLE_INERTIA, EFFICIENCY, GEARS, TYRE_RADIUS};
 use crate::engine::{Engine, Status, IDLE_RPM};
+use core::f32::consts::PI;
 
 pub const FL: usize = 0;
 pub const FR: usize = 1;
@@ -63,13 +64,20 @@ const STEER_SECONDS: f32 = 0.1;
 const SUBSTEP: f32 = 0.001;
 const MAX_STEP: f32 = 0.05;
 
-/// The automatic box changes up at this many rpm with the throttle shut, rising to `UP_RPM` at full throttle, but not
-/// while braking; it changes down below `DOWN_RPM`, and rests in neutral below `REST_RPM` in 1st with the throttle
-/// shut.
+/// The automatic box changes up at between `CRUISE_UP_RPM` (the throttle barely open) and `UP_RPM` (fully open), but
+/// not with the throttle shut or the brake on; it changes down below `DOWN_RPM`, and rests in neutral below `REST_RPM`
+/// in 1st with the throttle shut.
 const CRUISE_UP_RPM: f32 = 5_000.0;
 const UP_RPM: f32 = 8_000.0;
 const DOWN_RPM: f32 = 3_500.0;
 const REST_RPM: f32 = 2_000.0;
+/// At this much throttle it kicks down, a gear at a time, while the next gear down would stay under `KICKDOWN_RPM`.
+const KICKDOWN: f32 = 0.9;
+const KICKDOWN_RPM: f32 = 7_000.0;
+/// While the rear treads run this far below the road speed (a slip ratio), above `SLIDE_SPEED` (m/s), the rears are
+/// sliding: it waits for them to roll again before changing down or engaging a gear.
+const SLIDE: f32 = 0.15;
+const SLIDE_SPEED: f32 = 5.0;
 /// Pulling away, it lets the revs rise toward this at full throttle before it engages 1st (less with less throttle),
 /// or engages after `LAUNCH_SECONDS` regardless.
 const LAUNCH_RPM: f32 = 3_500.0;
@@ -188,14 +196,20 @@ fn brake(spin: f32, most: f32) -> f32 {
     }
 }
 
+/// The engine speed (rpm) that the road speed (m/s) asks for in a gear, whatever the wheels are doing.
+fn road_revs(speed: f32, gear: usize) -> f32 {
+    speed / TYRE_RADIUS * overall_ratio(gear) * 30.0 / PI
+}
+
 /// The engine speed the automatic box lets the revs reach before it pulls away: more with more throttle.
 fn launch_rpm(go: f32) -> f32 {
     IDLE_RPM + (LAUNCH_RPM - IDLE_RPM) * go * go
 }
 
 /// Works the sequential gearbox and its clutch as a driver would: changes up near the limiter at full throttle and
-/// earlier when cruising, down as the revs fall but never into an over-rev, rests in neutral instead of creeping,
-/// pulls away with the revs up, and turns the car round when the brake is held at a standstill.
+/// earlier when cruising, down as the revs fall or when the throttle is floored, rests in neutral instead of creeping,
+/// pulls away with the revs up, and turns the car round when the brake is held at a standstill. It judges a gear by
+/// both the road speed and the rear wheels' speed, so a lock-up or wheelspin can't lead it into one that over-revs.
 #[derive(Default)]
 pub struct AutoBox {
     /// Reversing: the brake pedal drives and the accelerator brakes, until the car is turned round again.
@@ -242,11 +256,16 @@ impl AutoBox {
             return;
         }
         let up = CRUISE_UP_RPM + (UP_RPM - CRUISE_UP_RPM) * go;
+        // What a gear would ask of the engine: the more of the road speed's and the rear wheels' demands.
+        let revs = |drive: &Drivetrain, gear: usize| drive.road_rpm(gear).max(road_revs(speed, gear));
+        let sliding = speed > SLIDE_SPEED && drive.wheel * TYRE_RADIUS < (1.0 - SLIDE) * speed;
         match drive.gear {
             0 if pressed && speed > STOPPED_SPEED => {
-                // Already rolling: the lowest gear that keeps below the change-up point.
-                let gear = (1..=GEARS).find(|&gear| drive.road_rpm(gear) < up).unwrap_or(GEARS);
-                drive.change(gear, true);
+                // Already rolling: the lowest gear that keeps below the change-up point, once the rears roll.
+                if !sliding {
+                    let gear = (1..=GEARS).find(|&gear| revs(drive, gear) < up).unwrap_or(GEARS);
+                    drive.change(gear, true);
+                }
             }
             0 if pressed => {
                 // Pulling away: the revs rise first, so a hard launch spins the tyres.
@@ -255,13 +274,17 @@ impl AutoBox {
                 }
             }
             0 => {}
-            1 if !pressed && rpm < REST_RPM => {
-                drive.shift_down();
-            }
             gear => {
-                if rpm > up && gear < GEARS && stop < PEDAL {
+                // Judged by what the gears ask, not the engine's own speed, which flares while the clutch is open.
+                let now = revs(drive, gear);
+                let lower = if gear > 1 { revs(drive, gear - 1) } else { f32::INFINITY };
+                let falling = now < DOWN_RPM && lower < up;
+                let kicking = go >= KICKDOWN && lower < KICKDOWN_RPM;
+                if gear == 1 && !pressed && now < REST_RPM {
+                    drive.shift_down();
+                } else if pressed && stop < PEDAL && now > up && gear < GEARS {
                     drive.shift_up();
-                } else if rpm < DOWN_RPM && gear > 1 && drive.road_rpm(gear - 1) < up {
+                } else if !sliding && (falling || kicking) {
                     drive.shift_down();
                 }
             }
@@ -753,6 +776,56 @@ mod tests {
         assert!((6500.0..7000.0).contains(&rpm), "half throttle changes up at {rpm} rpm");
     }
 
+    /// The engine speed (rpm) that the road speed (m/s) asks for in a gear, whatever the wheels are doing.
+    fn road_revs(speed: f32, gear: usize) -> f32 {
+        speed / TYRE_RADIUS * crate::drivetrain::overall_ratio(gear) * 30.0 / core::f32::consts::PI
+    }
+
+    /// Rolling in `gear` at the road speed that gives `rpm`, with the clutch shut.
+    fn rolling_at(gear: usize, rpm: f32) -> (Car, Rig) {
+        rolling(rpm / road_revs(1.0, gear), gear)
+    }
+
+    #[test]
+    fn after_locking_up_at_160_kmh_the_box_keeps_to_gears_the_road_speed_allows() {
+        let (mut car, mut rig) = rolling(160.0 / 3.6, 4);
+        let allowed = |car: &Car, rig: &Rig| car.gear() < 1 || road_revs(rig.speed, car.gear() as usize) <= LIMIT_RPM;
+        let mut locked = false;
+        drive(&mut car, &mut rig, Inputs { brake: 1.0, ..AUTO }, 0.7, |car, rig, _| {
+            locked |= car.wheels[RL].spin == 0.0 && car.wheels[RR].spin == 0.0;
+            assert!(allowed(car, rig), "braking: gear {} at {} m/s", car.gear(), rig.speed);
+        });
+        assert!(locked, "the rears lock");
+        // Off the brake and flat out: the rears roll again and the drivetrain doesn't drag them back into a slide.
+        let (mut seconds, mut rolling_again) = (0.0, None);
+        drive(&mut car, &mut rig, Inputs { throttle: 1.0, ..AUTO }, 2.0, |car, rig, _| {
+            seconds += 1.0 / HZ;
+            assert!(allowed(car, rig), "flat out: gear {} at {} m/s", car.gear(), rig.speed);
+            let slip = car.wheels[RL].slip.min(car.wheels[RR].slip);
+            match rolling_again {
+                None if slip > -0.15 => rolling_again = Some(seconds),
+                Some(_) => assert!(slip > -0.15, "dragged to {slip} after {seconds} s, in gear {} at {} m/s", car.gear(), rig.speed),
+                None => {}
+            }
+        });
+        let after = rolling_again.expect("the rears roll again");
+        assert!(after < 0.3, "the rears roll again after {after} s");
+    }
+
+    #[test]
+    fn lifting_off_at_high_revs_holds_the_gear() {
+        let (mut car, mut rig) = rolling_at(3, 7900.0);
+        drive(&mut car, &mut rig, AUTO, 1.0, |car, _, _| assert_eq!(car.gear(), 3, "at {} rpm", car.engine.rpm));
+    }
+
+    #[test]
+    fn flooring_it_at_low_revs_kicks_down_to_the_lowest_gear_under_7000_rpm() {
+        let (mut car, mut rig) = rolling_at(5, 4500.0);
+        let (downs, _) = changes(&mut car, &mut rig, Inputs { throttle: 1.0, ..AUTO }, 1.0);
+        assert_eq!(downs.iter().map(|&(_, to, _)| to).collect::<Vec<_>>(), [4, 3], "{downs:?}");
+        assert!(road_revs(rig.speed, 2) > 7000.0, "2nd would ask {} rpm", road_revs(rig.speed, 2));
+    }
+
     #[test]
     fn the_steering_lock_falls_with_speed() {
         let mut car = Car::new();
@@ -767,4 +840,3 @@ mod tests {
         assert!((car.steer + 0.12).abs() < 1e-3, "{} rad at 200 km/h", car.steer);
     }
 }
-
