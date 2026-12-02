@@ -1,6 +1,7 @@
 import { useRapier } from '@react-three/rapier';
 import { useWorld } from '@runek/core';
 import { useEffect, useRef, type RefObject } from 'react';
+import type { BufferGeometry, Material, Mesh, Object3D } from 'three';
 import { DRIVE_IO } from '../engine/p60';
 import { QA } from '../qa';
 import type { CarHandle } from './Car';
@@ -47,4 +48,42 @@ export function useWorldQa(car: RefObject<CarHandle | null>): void {
       delete (window as { garageWorld?: GarageWorldQa }).garageWorld;
     };
   }, [world, car]);
+}
+
+/**
+ * What tests read of the area's cache, as `window.garageArea` (with `?qa`). The cache outlives the world, and so does
+ * this, so a test can look at it after the world unmounts.
+ */
+export interface GarageAreaQa {
+  /** The area's geometries and its (shared) materials. */
+  parts: () => number;
+  /** How many of them have been disposed: three's 'dispose' event has reached them. */
+  disposed: () => number;
+  /** How many are held by a renderer: three's renderer listens for 'dispose' on each part it uploads, until it comes. */
+  held: () => number;
+}
+
+type Part = (BufferGeometry | Material) & { _listeners?: { dispose?: unknown[] } };
+
+/** Watches the loaded area's scenes for tests (`window.garageArea`), with a 'dispose' listener of its own on each part. */
+export function watchArea(scenes: Object3D[]): void {
+  if (!QA) return;
+  const parts = new Set<Part>();
+  for (const scene of scenes) {
+    scene.traverse((object) => {
+      const mesh = object as Mesh;
+      if (!mesh.isMesh) return;
+      parts.add(mesh.geometry);
+      parts.add(mesh.material as Material);
+    });
+  }
+  const disposed = new Set<Part>();
+  for (const part of parts) (part as BufferGeometry).addEventListener('dispose', () => disposed.add(part));
+  const hooks: GarageAreaQa = {
+    parts: () => parts.size,
+    disposed: () => disposed.size,
+    // Each part has this watcher's listener; any other is a renderer's.
+    held: () => [...parts].filter((part) => (part._listeners?.dispose?.length ?? 0) > 1).length,
+  };
+  Object.assign(window, { garageArea: hooks });
 }

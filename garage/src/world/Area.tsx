@@ -4,11 +4,12 @@
 // inside <DrivePhysics>.
 
 import { RigidBody, TrimeshCollider } from '@react-three/rapier';
-import { use } from 'react';
+import { use, useEffect } from 'react';
 import type { Material, Mesh, Object3D } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { decodeCollision, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
+import { watchArea } from './qa';
 
 const ROOT = `${import.meta.env.BASE_URL}world/mumbai/`;
 
@@ -52,6 +53,7 @@ async function load(): Promise<LoadedArea> {
     }),
   );
   shareMaterials(tiles.map((tile) => tile.scene));
+  watchArea(tiles.map((tile) => tile.scene));
   return { area, tiles };
 }
 
@@ -69,9 +71,31 @@ export function loadArea(): Promise<LoadedArea> {
 /** The loaded area. Suspends while it loads. */
 export const useArea = (): LoadedArea => use(loadArea());
 
-/** The whole area, drawn and solid. Suspends while it loads; must sit inside <DrivePhysics>. */
+/**
+ * Disposes the tiles' geometries and materials: it frees what a renderer made of them (buffers, programs) and drops the
+ * 'dispose' listeners by which three's renderer holds on to each part it uploaded, which would otherwise keep every
+ * closed world's renderer alive through the cached area. The geometry's arrays stay, for the next renderer to upload.
+ */
+function releaseTiles(tiles: Tile[]): void {
+  const materials = new Set<Material>();
+  for (const { scene } of tiles) {
+    scene.traverse((object) => {
+      const mesh = object as Mesh;
+      if (!mesh.isMesh) return;
+      mesh.geometry.dispose();
+      materials.add(mesh.material as Material);
+    });
+  }
+  for (const material of materials) material.dispose();
+}
+
+/**
+ * The whole area, drawn and solid. Suspends while it loads; must sit inside <DrivePhysics>. React Three Fiber never
+ * disposes a <primitive>, so the area lets its renderer go itself when it unmounts.
+ */
 export function Area() {
   const { tiles } = useArea();
+  useEffect(() => () => releaseTiles(tiles), [tiles]);
   return tiles.map(({ name, scene, surface, walls }) => (
     <group key={name}>
       <primitive object={scene} />

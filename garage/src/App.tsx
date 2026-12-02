@@ -1,8 +1,9 @@
 import { Canvas } from '@react-three/fiber';
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { CAMERA_FOV } from './car/shots';
 import { DRIVE, QA } from './qa';
 import { Scene } from './scene/Scene';
+import type { Quality } from './state/quality';
 import { useGarage } from './state/store';
 import { Hud } from './ui/Hud';
 import { Loader } from './ui/Loader';
@@ -16,12 +17,21 @@ function backToGarage() {
   location.assign(url);
 }
 
+/** `?qa&drive`: the drive world on its own, which tests can take away and bring back (`window.garageDrive`). */
+function QaDriveWorld({ quality }: { quality: Quality }) {
+  const [shown, setShown] = useState(true);
+  useEffect(() => {
+    Object.assign(window, { garageDrive: { mount: () => setShown(true), unmount: () => setShown(false) } });
+  }, []);
+  return shown ? <DriveWorld quality={quality} onExit={backToGarage} /> : null;
+}
+
 export function App() {
   const quality = useGarage((state) => state.quality);
   if (DRIVE) {
     return (
       <Suspense fallback={null}>
-        <DriveWorld quality={quality} onExit={backToGarage} />
+        <QaDriveWorld quality={quality} />
       </Suspense>
     );
   }

@@ -4,6 +4,8 @@ import { forward, type Area } from '../src/world/format';
 type Drive = { kmh: number; gear: number; rpm: number };
 type WorldQa = {
   garageWorld: { bodies(): number; carPosition(): [number, number, number] | null; carDrive(): Drive | null; worldTime(): number };
+  garageArea: { parts(): number; disposed(): number; held(): number };
+  garageDrive: { mount(): void; unmount(): void };
 };
 
 async function open(page: Page, query = '?qa&drive&quality=low'): Promise<string[]> {
@@ -20,6 +22,12 @@ const position = async (page: Page) => (await page.evaluate(() => (window as unk
 const drive = async (page: Page) => (await page.evaluate(() => (window as unknown as WorldQa).garageWorld.carDrive()))!;
 const worldTime = (page: Page) => page.evaluate(() => (window as unknown as WorldQa).garageWorld.worldTime());
 const area = async (page: Page): Promise<Area> => (await page.request.get('world/mumbai/area.json')).json();
+/** The area's cached geometries and materials: how many, how many disposed, how many a renderer still holds. */
+const cache = (page: Page) =>
+  page.evaluate(() => {
+    const { parts, disposed, held } = (window as unknown as WorldQa).garageArea;
+    return { parts: parts(), disposed: disposed(), held: held() };
+  });
 
 /** Holds a key for `ms` milliseconds of the page's own time. */
 async function hold(page: Page, key: string, ms: number): Promise<void> {
@@ -185,5 +193,29 @@ test('drives with the throttle pedal on a touch screen', async ({ page }, testIn
   const { kmh } = await drive(page);
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   expect(kmh).toBeGreaterThan(20);
+  expect(errors).toEqual([]);
+});
+
+test('lets go of the area when the world closes, and draws it again when it opens', async ({ page }) => {
+  const errors = await open(page);
+  const { spawn } = await area(page);
+  const first = await cache(page);
+  expect(first.held).toBeGreaterThan(0);
+  expect(first.disposed).toBe(0);
+  // Closed, the world's renderer must not be kept by the cached area: every part disposed, none held.
+  await page.evaluate(() => (window as unknown as WorldQa).garageDrive.unmount());
+  await expect(page.locator('canvas')).toHaveCount(0);
+  await expect(page.locator('body')).not.toHaveAttribute('data-world-ready', 'true');
+  await expect.poll(async () => (await cache(page)).held).toBe(0);
+  expect((await cache(page)).disposed).toBe(first.parts);
+  // Open again: a new renderer draws the same area, and the car stands at the spawn on it.
+  await page.evaluate(() => (window as unknown as WorldQa).garageDrive.mount());
+  await expect(page.locator('body')).toHaveAttribute('data-world-ready', 'true');
+  await expect(page.locator('canvas')).toHaveCount(1);
+  expect(await bodies(page)).toBeGreaterThan(100);
+  await expect.poll(async () => Math.abs((await position(page))[1]), { timeout: 5_000 }).toBeLessThan(0.02);
+  const [x, , z] = await position(page);
+  expect(Math.hypot(x - spawn.position[0], z - spawn.position[2])).toBeLessThan(0.3);
+  await expect.poll(async () => (await cache(page)).held).toBeGreaterThan(0);
   expect(errors).toEqual([]);
 });
