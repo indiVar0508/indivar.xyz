@@ -5,8 +5,7 @@ import { gearLabel, kmh } from '../drive/gears';
 import { loadKinematics } from '../engine/p60';
 import { useGarage } from '../state/store';
 import { isHoodOpen, showsGearbox, type XrayView } from '../state/view';
-
-const TACH_MAX = 9000;
+import { Tach } from './Tach';
 
 async function startEngine(): Promise<void> {
   const { setSound, setEngine, setEngineError } = useGarage.getState();
@@ -43,33 +42,6 @@ const Label = ({ long, short }: { long: string; short: string }) => (
 );
 
 const typing = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
-
-/** Engine speed (and boost, with the game turbo kit), redrawn every frame from what the audio thread last reported. */
-function Tach({ turbo }: { turbo: boolean }) {
-  const bar = useRef<HTMLSpanElement>(null);
-  const boost = useRef<HTMLSpanElement>(null);
-  const digits = useRef<HTMLSpanElement>(null);
-  useEffect(() => {
-    let shown = engineLive.rpm;
-    let last = performance.now();
-    let frame = requestAnimationFrame(function draw(now) {
-      shown += (engineLive.rpm - shown) * Math.min(1, (now - last) / 60);
-      last = now;
-      bar.current!.style.transform = `scaleX(${Math.min(1, shown / TACH_MAX)})`;
-      if (boost.current) boost.current.style.transform = `scaleX(${engineLive.boost})`;
-      digits.current!.textContent = (Math.round(shown / 10) * 10).toLocaleString('en-US');
-      frame = requestAnimationFrame(draw);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, []);
-  return (
-    <p className="tach">
-      <span className="tach-reading"><span ref={digits}>0</span> rpm</span>
-      <span className="tach-track" aria-hidden="true"><span ref={bar} className="tach-bar" /></span>
-      {turbo && <span className="tach-boost" aria-hidden="true"><span ref={boost} /></span>}
-    </p>
-  );
-}
 
 /** Opens the throttle while held: by pointer, by Space or Enter on the button, or by holding R anywhere. */
 function RevButton() {
@@ -196,7 +168,7 @@ export function EngineDock() {
           <Label long={engine === 'starting' ? 'Starting…' : 'Stop engine'} short={engine === 'starting' ? 'Starting…' : 'Stop'} />
         </button>
       )}
-      {!stopped && <Tach key={String(turbo)} turbo={turbo} />}
+      {!stopped && <Tach key={String(turbo)} source={engineLive} boost={turbo} />}
       {engine === 'running' && <RevButton />}
       {engine === 'running' && (
         <Suspense fallback={null}>

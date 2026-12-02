@@ -28,6 +28,8 @@ describe('the drive world', () => {
     const files = reached('src/world/index.ts');
     expect(files).toContain('src/world/Car.tsx');
     expect(files).toContain('src/car/useCarRig.ts');
-    expect(files.filter((file) => file === 'src/car/Car.tsx' || file.startsWith('src/state/') || file.startsWith('src/ui/'))).toEqual([]);
+    // The tachometer (src/ui/Tach.tsx) is the one garage component the world shares: it draws what it is given.
+    const garageOnly = (file: string) => file === 'src/car/Car.tsx' || file.startsWith('src/state/') || (file.startsWith('src/ui/') && file !== 'src/ui/Tach.tsx');
+    expect(files.filter(garageOnly)).toEqual([]);
   });
 });

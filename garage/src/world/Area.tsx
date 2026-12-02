@@ -1,0 +1,84 @@
+// The baked area (spec 2026-11-28 §5.2, §9): area.json, then every tile's render GLB and collision, all at once (M1:
+// the whole area is 8.1 MB, under §9's 15 MB, so nothing streams yet). The collision goes into the drive world's
+// physics as Rapier fixed trimeshes, one per tile for the ground and kerbs and one for the walls, so <Area> must sit
+// inside <DrivePhysics>.
+
+import { RigidBody, TrimeshCollider } from '@react-three/rapier';
+import { use } from 'react';
+import type { Material, Mesh, Object3D } from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { decodeCollision, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
+
+const ROOT = `${import.meta.env.BASE_URL}world/mumbai/`;
+
+/** A tile, ready to draw and to collide with: its meshes, and its ground with kerbs, and walls, each a trimesh or null. */
+export type Tile = { name: string; scene: Object3D; surface: Trimesh | null; walls: Trimesh | null };
+export type LoadedArea = { area: AreaFile; tiles: Tile[] };
+
+async function fetched(url: string): Promise<Response> {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+  return response;
+}
+
+/** Every tile's meshes drawn with the first tile's material of their name (road, building, …): eight in all. */
+function shareMaterials(scenes: Object3D[]): void {
+  const shared = new Map<string, Material>();
+  for (const scene of scenes) {
+    scene.traverse((object) => {
+      const mesh = object as Mesh;
+      if (!mesh.isMesh) return;
+      const material = mesh.material as Material;
+      const first = shared.get(material.name);
+      if (!first) shared.set(material.name, material);
+      else if (first !== material) {
+        material.dispose();
+        mesh.material = first;
+      }
+    });
+  }
+}
+
+async function load(): Promise<LoadedArea> {
+  const area: AreaFile = await (await fetched(`${ROOT}area.json`)).json();
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  const tiles = await Promise.all(
+    area.tiles.map(async ({ i, j }): Promise<Tile> => {
+      const name = tileName(i, j);
+      const [gltf, bytes] = await Promise.all([loader.loadAsync(`${ROOT}tiles/${name}.glb`), fetched(`${ROOT}tiles/${name}.col`).then((response) => response.arrayBuffer())]);
+      const { ground, kerbs, walls } = decodeCollision(bytes);
+      return { name, scene: gltf.scene, surface: trimesh(ground, kerbs), walls: trimesh(walls) };
+    }),
+  );
+  shareMaterials(tiles.map((tile) => tile.scene));
+  return { area, tiles };
+}
+
+let loading: Promise<LoadedArea> | null = null;
+
+/** The area and its tiles, loaded once a page and kept for the next drive; a failed load is forgotten, so the next try starts again. */
+export function loadArea(): Promise<LoadedArea> {
+  loading ??= load().catch((error: unknown) => {
+    loading = null;
+    throw error;
+  });
+  return loading;
+}
+
+/** The loaded area. Suspends while it loads. */
+export const useArea = (): LoadedArea => use(loadArea());
+
+/** The whole area, drawn and solid. Suspends while it loads; must sit inside <DrivePhysics>. */
+export function Area() {
+  const { tiles } = useArea();
+  return tiles.map(({ name, scene, surface, walls }) => (
+    <group key={name}>
+      <primitive object={scene} />
+      <RigidBody type="fixed" colliders={false}>
+        {surface && <TrimeshCollider args={surface} />}
+        {walls && <TrimeshCollider args={walls} />}
+      </RigidBody>
+    </group>
+  ));
+}

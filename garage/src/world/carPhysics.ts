@@ -103,9 +103,11 @@ export type CarSim = {
 /**
  * The car for a page engine and the model's wheel centres (Marker_Wheel_*, in the body's frame). Each mount sits so
  * that at rest, with its spring carrying its share of the weight, its ray meets the ground at the model's ground
- * (y = 0) under the wheel: the body then rests at REST_HEIGHT, level, and the wheels where the model has them.
+ * (y = 0) under the wheel: the body then rests at REST_HEIGHT, level, and the wheels where the model has them. The
+ * page engine starts afresh (R33): in neutral, idling, its wheels still, whatever an earlier car left it doing.
  */
 export function createCarSim(wasm: P60Exports, wheels: readonly Vec3[]): CarSim {
+  wasm.drive_init();
   const mass = wasm.p60_constant(P60_CONSTANT.mass);
   const reach = wasm.p60_constant(P60_CONSTANT.suspensionRest) + wasm.p60_constant(P60_CONSTANT.tyreRadius);
   const axle = (a: number, b: number) => (wheels[a]![2] + wheels[b]![2]) / 2;

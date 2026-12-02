@@ -79,3 +79,19 @@ export function decodeCollision(buffer: ArrayBuffer): Collision {
   const [ground, kerbs, walls] = counts.map(read);
   return { ground, kerbs, walls };
 }
+
+/** A trimesh as Rapier takes it: its vertices (x, y, z each) and its triangles' vertex indices. */
+export type Trimesh = [vertices: Float32Array, indices: Uint32Array];
+
+/** Collision lists joined into one trimesh, each vertex its own, or null if they hold no triangles. */
+export function trimesh(...lists: Float32Array[]): Trimesh | null {
+  const length = lists.reduce((sum, list) => sum + list.length, 0);
+  if (!length) return null;
+  const vertices = new Float32Array(length);
+  let at = 0;
+  for (const list of lists) {
+    vertices.set(list, at);
+    at += list.length;
+  }
+  return [vertices, Uint32Array.from({ length: length / 3 }, (_, i) => i)];
+}

@@ -9,7 +9,7 @@ import { DRIVE_WHEEL_NODES, STEER_NODES } from '../car/manifest';
 import { setCarXray } from '../car/prepareCar';
 import { useCarRig } from '../car/useCarRig';
 import type { P60Exports } from '../engine/p60';
-import { CHASSIS, chassisMass, createCarSim, fixedSteps, spawnCar, STEP, stepCar, type CarSim, type WheelPose } from './carPhysics';
+import { CHASSIS, chassisMass, createCarSim, driveIo, fixedSteps, resetCar, spawnCar, STEP, stepCar, type CarBody, type CarSim, type WheelPose } from './carPhysics';
 import type { Area } from './format';
 
 /** The time the fixed step has not yet run (s). */
@@ -44,8 +44,11 @@ function FixedStep({ clock }: { clock: StepClock }) {
   return null;
 }
 
-/** What the world holds of the car: its body, its page engine (write the inputs to `driveIo(sim)`), and its model. */
-export type CarHandle = { body: RapierRigidBody; sim: CarSim; object: Object3D };
+/**
+ * What the world holds of the car: its body, its page engine (`driveIo(sim)` has its state), its model, and `reset`,
+ * which puts it back on its wheels on the area's nearest road (the R key), at rest, its page engine started afresh.
+ */
+export type CarHandle = { body: RapierRigidBody; sim: CarSim; object: Object3D; reset(area: Area): void };
 
 type WheelNode = { spin: Object3D; steer: Object3D | null; rest: { height: number; spin: Quaternion; steer: Quaternion | null } };
 
@@ -86,10 +89,12 @@ function restWheels(nodes: WheelNode[]): void {
 
 /**
  * The car on its wheels, starting at the area's spawn (a new `spawn` object puts it there again) and run by `wasm`
- * (the page's p60.wasm instance). It must sit inside <DrivePhysics>. Its model follows the body between steps (interpolated by the time the step owes), and
- * the handle in `ref` gives the world its body, its page engine and its model.
+ * (the page's p60.wasm instance). It must sit inside <DrivePhysics>. Before each physics step `inputs` writes the
+ * driver's inputs into drive_io (slots 0-5). Its model follows the body between steps (interpolated by the time the
+ * step owes), with `children` riding along in the model's frame (x its left, y up, z forward), and the handle in `ref`
+ * gives the world its body, its page engine and its model, and resets it.
  */
-export function Car({ wasm, spawn, ref }: { wasm: P60Exports; spawn: Area['spawn']; ref?: Ref<CarHandle> }) {
+export function Car({ wasm, spawn, inputs, ref, children }: { wasm: P60Exports; spawn: Area['spawn']; inputs?: (io: Float32Array) => void; ref?: Ref<CarHandle>; children?: ReactNode }) {
   const clock = use(Clock);
   if (!clock) throw new Error('<Car> runs on the fixed step: put it inside <DrivePhysics>');
   const rig = useCarRig();
@@ -110,18 +115,26 @@ export function Car({ wasm, spawn, ref }: { wasm: P60Exports; spawn: Area['spawn
     return () => restWheels(wheels);
   }, [rig, wheels]);
 
-  useEffect(() => {
-    const car = body.current!;
-    // Rapier would take the collider's mass into the body only at its next step, after the car's first push.
-    car.recomputeMassPropertiesFromColliders();
-    spawnCar(car, spawn);
+  /** Puts the body somewhere at rest with the page engine started afresh (R33), and draws it there from the next frame. */
+  const restart = (put: (car: CarBody) => void) => {
+    const car = body.current;
+    if (!car) return;
+    sim.wasm.drive_init();
+    put(car);
     hold(pose, car);
+  };
+
+  useEffect(() => {
+    // Rapier would take the collider's mass into the body only at its next step, after the car's first push.
+    body.current!.recomputeMassPropertiesFromColliders();
+    restart((car) => spawnCar(car, spawn));
   }, [spawn, pose]);
 
   useBeforePhysicsStep((world) => {
     const car = body.current;
     if (!car) return;
     hold(pose, car);
+    inputs?.(driveIo(sim));
     stepCar(sim, world, car, STEP);
   });
 
@@ -145,6 +158,7 @@ export function Car({ wasm, spawn, ref }: { wasm: P60Exports; spawn: Area['spawn
       get object() {
         return view.current!;
       },
+      reset: (area) => restart((car) => resetCar(car, area)),
     }),
     [sim],
   );
@@ -158,6 +172,7 @@ export function Car({ wasm, spawn, ref }: { wasm: P60Exports; spawn: Area['spawn
       <Dynamic>
         <group ref={view}>
           <primitive object={rig.root} />
+          {children}
         </group>
       </Dynamic>
     </>

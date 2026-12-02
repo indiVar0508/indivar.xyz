@@ -46,7 +46,7 @@ describe('the gearbox, as the crate has it', () => {
 
 describe('gear words', () => {
   it('labels and orders the gears', () => {
-    expect([0, 1, 6].map(gearLabel)).toEqual(['N', '1', '6']);
+    expect([-1, 0, 1, 6].map(gearLabel)).toEqual(['R', 'N', '1', '6']);
     expect([1, 2, 3, 4, 6].map(ordinal)).toEqual(['1st', '2nd', '3rd', '4th', '6th']);
   });
 

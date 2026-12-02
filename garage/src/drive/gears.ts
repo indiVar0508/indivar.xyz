@@ -51,7 +51,8 @@ export function liveShaftSpeeds(box: Gearbox, { rpm, gear, wheel }: { rpm: numbe
   return shaftSpeeds(box, { input: gear > 0 ? output * gearboxRatio(box, gear) : rpm, output });
 }
 
-export const gearLabel = (gear: number): string => (gear === 0 ? 'N' : String(gear));
+/** A gear as a gearbox readout shows it: R (−1, the drive world's reverse), N, or its number. */
+export const gearLabel = (gear: number): string => (gear < 0 ? 'R' : gear === 0 ? 'N' : String(gear));
 
 export const ordinal = (n: number): string => `${n}${n === 1 ? 'st' : n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'}`;
 

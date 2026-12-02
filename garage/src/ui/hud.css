@@ -182,3 +182,35 @@ body:has(.radio) .engine-dock { max-width: calc(100% - 436px); }
 .touch-handbrake { right: calc(max(16px, env(safe-area-inset-right)) + 72px); bottom: calc(max(24px, env(safe-area-inset-bottom)) + 142px); }
 .touch-camera { right: max(16px, env(safe-area-inset-right)); bottom: calc(max(24px, env(safe-area-inset-bottom)) + 182px); cursor: pointer; }
 .touch-button .touch-knob { display: none; }
+/* The drive world's HUD: the dash top left, Settings and Garage top right, OpenStreetMap's credit in the bottom left
+   corner (under the touch controls on a touch screen, over a settings sheet), the keyboard's controls above it on a
+   computer. While driving, the garage's title gives way to the dash, and its credits lose the way home; on a phone
+   or a touch screen they sit under the buttons, clear of the pedals. */
+.drive-dash { position: absolute; z-index: 13; top: max(16px, env(safe-area-inset-top)); left: max(16px, env(safe-area-inset-left)); display: flex; align-items: stretch; gap: 6px; }
+.drive-speed { display: flex; align-items: baseline; justify-content: flex-end; gap: 6px; margin: 0; padding: 6px 18px 6px 16px; background: var(--panel); backdrop-filter: blur(8px); clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%); }
+.drive-speed b { min-width: 2ch; font: 700 30px/1 var(--font); text-align: right; font-variant-numeric: tabular-nums; }
+.drive-speed small { font: 11px/1 var(--mono); letter-spacing: 0.08em; color: var(--muted); }
+.drive-actions { position: absolute; z-index: 13; top: max(16px, env(safe-area-inset-top)); right: max(16px, env(safe-area-inset-right)); display: flex; gap: 8px; }
+.drive-actions kbd { margin-left: 6px; padding: 1px 5px; border: 1px solid var(--line); font: 11px/1.4 var(--mono); }
+.drive-hint { position: absolute; z-index: 11; left: max(16px, env(safe-area-inset-left)); bottom: calc(max(12px, env(safe-area-inset-bottom)) + 24px); margin: 0; padding: 1px 6px; background: var(--panel); font: 12px/1.4 var(--mono); color: var(--muted); }
+.drive-credit { position: absolute; z-index: 21; left: max(16px, env(safe-area-inset-left)); bottom: max(12px, env(safe-area-inset-bottom)); margin: 0; padding: 1px 6px; background: var(--panel); font: 11px/1.45 var(--mono); color: var(--muted); }
+.drive-credit a { color: var(--silver); }
+.drive-settings fieldset { margin: 0 0 12px; padding: 0; border: 0; }
+.drive-settings legend { margin-bottom: 6px; padding: 0; font: 11px/1.4 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.drive-settings .panel-tabs { margin: 0; }
+.drive-settings .panel-tabs button[aria-pressed='true'] { border-color: var(--blue); background: rgba(61, 123, 255, 0.18); color: var(--ink); }
+body:has(.drive-dash) .masthead, body:has(.drive-dash) .home-link { display: none; }
+body:has(.touch) .drive-hint, body:has(.touch) .drive-actions kbd { display: none; }
+body:has(.touch) .drive-credit { bottom: max(4px, calc(env(safe-area-inset-bottom) - 20px)); }
+body:has(.drive-dash):has(.touch) .credits { top: calc(max(16px, env(safe-area-inset-top)) + 52px); bottom: auto; padding: 1px 6px; background: var(--panel); }
+@media (max-width: 720px) {
+  /* The speed and gear side by side, the tach under them; the buttons one above the other; the garage's credits below them. */
+  .drive-dash { display: grid; grid-template-columns: auto auto; justify-items: start; }
+  .drive-dash .tach { grid-column: 1 / -1; }
+  .drive-speed { padding: 4px 14px 4px 12px; }
+  .drive-speed b { font-size: 24px; }
+  .drive-actions { flex-direction: column; align-items: flex-end; }
+  .drive-actions .hud-button { padding: 8px 12px; font-size: 13px; }
+  .drive-actions kbd, .drive-hint { display: none; }
+  body:has(.drive-dash) .credits, body:has(.drive-dash):has(.touch) .credits { top: calc(max(16px, env(safe-area-inset-top)) + 100px); bottom: auto; padding: 1px 6px; background: var(--panel); }
+}

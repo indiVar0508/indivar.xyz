@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as RAPIER from '@dimforge/rapier3d/rapier.js';
 import { describe, expect, it } from 'vitest';
-import { DRIVE_IO, instantiateP60, type P60Exports } from '../engine/p60';
+import { DRIVE_IO, instantiateP60, P60_CONSTANT, type P60Exports } from '../engine/p60';
 import type { Vec3 } from '../math';
 import type { Area } from './format';
 import { CHASSIS, chassisMass, createCarSim, driveIo, fixedSteps, MAX_STEPS, resetCar, REST_HEIGHT, spawnCar, SPRING, STEP, stepCar, type CarSim } from './carPhysics';
@@ -174,6 +174,19 @@ describe('the car on its wheels', () => {
     // The rear wheels roll forward, and their visuals turn with them.
     expect(car.io()[DRIVE_IO.spin(2)]).toBeGreaterThan(0);
     expect(car.sim.wheels[2]!.spin).toBeGreaterThan(0);
+  });
+
+  it('starts from rest on a page engine that has been driving, as a car mounted again does', async () => {
+    const car = await rig();
+    car.io()[DRIVE_IO.throttle] = 1;
+    car.run(2);
+    expect(car.io()[DRIVE_IO.gear]).toBeGreaterThanOrEqual(1);
+    const again = createCarSim(car.sim.wasm, MARKERS);
+    const io = driveIo(again);
+    expect(io[DRIVE_IO.gear]).toBe(0);
+    expect(io[DRIVE_IO.throttle]).toBe(0);
+    expect(io[DRIVE_IO.rpm]).toBe(again.wasm.p60_constant(P60_CONSTANT.idleRpm));
+    for (let wheel = 0; wheel < 4; wheel++) expect(io[DRIVE_IO.spin(wheel)]).toBe(0);
   });
 
   for (const [steer, side] of [

@@ -21,7 +21,7 @@ export function App() {
   if (DRIVE) {
     return (
       <Suspense fallback={null}>
-        <DriveWorld time="night" onExit={backToGarage} />
+        <DriveWorld quality={quality} onExit={backToGarage} />
       </Suspense>
     );
   }
