@@ -189,7 +189,7 @@ export function touchUp(touch: TouchState, id: number): void {
 // Merging -------------------------------------------------------------------------------------------------------
 
 /**
- * One step's inputs: the larger of each source's throttle and brake, the steering of whichever source moved last, the
+ * One step's inputs: the larger of each source's throttle and brake, the steering of whichever source moved last (a source at centre has let go and takes it only when all are), the
  * handbrake if any holds it. A shift pulse is taken here (and cleared), so each press reaches exactly one step: call
  * this once per physics step.
  */
@@ -200,7 +200,8 @@ export function mergeInputs(keys: KeyState, pad: PadState | null, touch: TouchSt
   return {
     throttle: Math.max(...sources.map((s) => s.throttle)),
     brake: Math.max(...sources.map((s) => s.brake)),
-    steer: sources.reduce((last, s) => (s.steerAt > last.steerAt ? s : last)).steer,
+    // A source at centre has let go, which is not a move: it takes the steering only when every source is at centre.
+    steer: sources.filter((s) => s.steer !== 0).reduce((last, s) => (s.steerAt > last.steerAt ? s : last), { steer: 0, steerAt: -1 }).steer,
     handbrake: sources.some((s) => s.handbrake) ? 1 : 0,
     shift,
   };

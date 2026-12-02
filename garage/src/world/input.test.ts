@@ -1,6 +1,7 @@
 // Controls as pure state: no React, no browser. Key events are plain events on an EventTarget, as the page's window is.
 import { describe, expect, it } from 'vitest';
-import { consumeActions, createKeys, createPad, createTouch, mergeInputs, touchDown, touchMove, touchUp } from './input';
+import { consumeActions, createKeys, createPad, createTouch, mergeInputs, touchDown, touchMove, touchUp, writeInputs } from './input';
+import { DRIVE_IO } from '../engine/p60';
 
 const key = (target: EventTarget, type: 'keydown' | 'keyup', k: string, extra: object = {}) =>
   target.dispatchEvent(Object.defineProperties(new Event(type, { cancelable: true }), Object.fromEntries(Object.entries({ key: k, repeat: false, ctrlKey: false, metaKey: false, altKey: false, ...extra }).map(([n, value]) => [n, { value }]))));
@@ -151,5 +152,73 @@ describe('merging', () => {
     key(s.target, 'keyup', 'a');
     key(s.target, 'keydown', 'a');
     expect(merged(s).steer).toBe(1);
+  });
+});
+
+describe('merging, further', () => {
+  const stickAt = (x: number) => ({ buttons: Array.from({ length: 16 }, () => ({ value: 0, pressed: false })), axes: [x] });
+
+  it('a released touch slider or stick does not take the steering from a key still held', () => {
+    const s = setup();
+    key(s.target, 'keydown', 'a');
+    touchDown(s.touch, 1, 'steer', -0.6);
+    expect(merged(s).steer).toBe(-0.6);
+    touchUp(s.touch, 1);
+    expect(merged(s).steer).toBe(1);
+    const read = createPad();
+    expect(mergeInputs(s.keys.state, read(stickAt(1)), s.touch).steer).toBe(-1);
+    expect(mergeInputs(s.keys.state, read(stickAt(0)), s.touch).steer).toBe(1);
+  });
+
+  it('a stick inside its dead zone does not steal the steering from a key', () => {
+    const s = setup();
+    const read = createPad();
+    key(s.target, 'keydown', 'd');
+    expect(mergeInputs(s.keys.state, read(stickAt(0.05)), s.touch).steer).toBe(-1);
+  });
+
+  it('a pad that goes away (null) lets go of its inputs', () => {
+    const s = setup();
+    const read = createPad();
+    const trigger = { buttons: Array.from({ length: 16 }, (_, i) => ({ value: i === 7 ? 1 : 0, pressed: i === 7 })), axes: [0] };
+    expect(mergeInputs(s.keys.state, read(trigger), s.touch).throttle).toBe(1);
+    expect(mergeInputs(s.keys.state, read(null), s.touch).throttle).toBe(0);
+  });
+
+  it('one press is one shift however many merges a frame runs', () => {
+    const s = setup();
+    key(s.target, 'keydown', 'e');
+    const steps = Array.from({ length: 8 }, () => merged(s).shift);
+    expect(steps).toEqual([1, 0, 0, 0, 0, 0, 0, 0]);
+  });
+
+  it('a cancelled pointer and then its lost capture release once, without trouble', () => {
+    const s = setup();
+    touchDown(s.touch, 3, 'steer', 0.5);
+    touchDown(s.touch, 4, 'throttle', 1);
+    touchUp(s.touch, 3); // pointercancel
+    touchUp(s.touch, 3); // lostpointercapture, after it
+    touchUp(s.touch, 4);
+    expect(merged(s)).toMatchObject({ steer: 0, throttle: 0 });
+    expect(s.touch.pointers.size).toBe(0);
+  });
+});
+
+describe('writeInputs and dispose', () => {
+  it('writes slots 0-4 and leaves auto (5) alone', () => {
+    const io = new Float32Array(32).fill(-9);
+    io[DRIVE_IO.auto] = 1;
+    writeInputs(io, { throttle: 0.5, brake: 0.25, steer: -1, handbrake: 1, shift: -1 });
+    expect([...io.slice(0, 6)]).toEqual([0.5, 0.25, -1, 1, -1, 1]);
+    expect(io[6]).toBe(-9);
+  });
+
+  it('dispose stops the listeners', () => {
+    const s = setup();
+    s.keys.dispose();
+    key(s.target, 'keydown', 'w');
+    key(s.target, 'keydown', 'c');
+    expect(merged(s).throttle).toBe(0);
+    expect(consumeActions(s.keys)).toEqual([]);
   });
 });
