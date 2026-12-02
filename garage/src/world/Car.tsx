@@ -1,16 +1,13 @@
 // The M3 GTR in the drive world: its rigid body, its model and its wheels, run by carPhysics.ts on a fixed step.
 
-import { useFrame, useLoader, useThree } from '@react-three/fiber';
+import { useFrame } from '@react-three/fiber';
 import { CuboidCollider, Physics, RigidBody, useBeforePhysicsStep, useRapier, type RapierRigidBody } from '@react-three/rapier';
 import { Dynamic } from '@runek/core';
 import { createContext, use, useEffect, useImperativeHandle, useMemo, useRef, type ReactNode, type Ref } from 'react';
 import { Group, Quaternion, Vector3, type Object3D } from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
-import { CAR_URL } from '../car/Car';
-import { getKtx2Loader } from '../car/loaders';
 import { DRIVE_WHEEL_NODES, STEER_NODES } from '../car/manifest';
-import { prepareCar, setCarXray } from '../car/prepareCar';
+import { setCarXray } from '../car/prepareCar';
+import { useCarRig } from '../car/useCarRig';
 import type { P60Exports } from '../engine/p60';
 import { CHASSIS, chassisMass, createCarSim, fixedSteps, spawnCar, STEP, stepCar, type CarSim, type WheelPose } from './carPhysics';
 import type { Area } from './format';
@@ -95,12 +92,7 @@ function restWheels(nodes: WheelNode[]): void {
 export function Car({ wasm, spawn, ref }: { wasm: P60Exports; spawn: Area['spawn']; ref?: Ref<CarHandle> }) {
   const clock = use(Clock);
   if (!clock) throw new Error('<Car> runs on the fixed step: put it inside <DrivePhysics>');
-  const gl = useThree((state) => state.gl);
-  const gltf = useLoader(GLTFLoader, CAR_URL, (loader) => {
-    loader.setKTX2Loader(getKtx2Loader(gl));
-    loader.setMeshoptDecoder(MeshoptDecoder);
-  });
-  const rig = useMemo(() => prepareCar(gltf.scene), [gltf]);
+  const rig = useCarRig();
   const sim = useMemo(() => {
     const { wheelFL, wheelFR, wheelRL, wheelRR } = rig.anchors;
     return createCarSim(wasm, [wheelFL, wheelFR, wheelRL, wheelRR]);
