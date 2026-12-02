@@ -71,11 +71,14 @@ function axes(body: RAPIER.RigidBody) {
 const dot = (a: Vec3, b: { x: number; y: number; z: number }) => a[0] * b.x + a[1] * b.y + a[2] * b.z;
 
 describe('the fixed step', () => {
-  it('runs 1/120 s steps, at most four a frame, and drops the time beyond them', () => {
+  it('runs 1/120 s steps, at most eight a frame, and drops the time beyond them', () => {
     const clock = { lag: 0 };
-    expect(fixedSteps(clock, 1)).toBe(MAX_STEPS);
-    expect(MAX_STEPS).toBe(4);
+    expect(fixedSteps(clock, 1)).toBe(8);
+    expect(MAX_STEPS).toBe(8);
     expect(clock.lag).toBe(0);
+    // Down to 15 frames a second the world keeps real time: eight steps a frame, nothing dropped.
+    expect(Array.from({ length: 15 }, () => fixedSteps(clock, 1 / 15)).every((n) => n === 8)).toBe(true);
+    expect(clock.lag).toBeLessThan(STEP);
     expect(fixedSteps(clock, STEP)).toBe(1);
     // 60 Hz frames take two steps each; 144 Hz frames 120 a second between them, carrying the rest over.
     expect(Array.from({ length: 60 }, () => fixedSteps(clock, 1 / 60)).every((n) => n === 2)).toBe(true);

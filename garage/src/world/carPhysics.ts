@@ -19,9 +19,10 @@ import { DRIVE_IO, P60_CONSTANT, type P60Exports } from '../engine/p60';
 import { add, dot, scale, type Vec3 } from '../math';
 import type { Area } from './format';
 
-/** The physics step (s), and the most steps one frame may run. A longer frame drops the rest of its time. */
+/** The physics step (s), and the most steps one frame may run (R32: real time down to 15 frames a second). A longer
+ *  frame drops the rest of its time. */
 export const STEP = 1 / 120;
-export const MAX_STEPS = 4;
+export const MAX_STEPS = 8;
 /** m/s², as the drive world's Rapier gravity. */
 export const GRAVITY = 9.81;
 /** Each suspension's spring rate (N/m) and the car's aerodynamic drag (N per (m/s)²), as the crate has them (car.rs

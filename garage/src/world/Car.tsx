@@ -20,7 +20,7 @@ type StepClock = { lag: number };
 const Clock = createContext<StepClock | null>(null);
 
 /**
- * The drive world's physics: a Rapier world of its own, stepped at 120 Hz (STEP), at most four steps a frame, with
+ * The drive world's physics: a Rapier world of its own, stepped at 120 Hz (STEP), at most eight steps a frame, with
  * the time beyond that dropped. Runek's <World> steps its own Rapier world once a frame by the frame's time (up to
  * 1/30 s), which the car's stiff tyres can't take, so everything physical in the drive world goes inside this and
  * runek's world stays empty. Each step runs @react-three/rapier's before-step callbacks (the car's forces), steps the

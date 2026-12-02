@@ -18,10 +18,8 @@ test('opens the drive world on its own canvas, with physics stepping', async ({ 
   const errors = await open(page);
   await expect(page.locator('canvas')).toHaveCount(1);
   expect(await bodies(page)).toBeGreaterThanOrEqual(1);
-  // The spike's box is dropped from above 1 m: it falls, then rests on the ground (its centre half a metre up). The
-  // physics runs at most four 1/120 s steps a frame, so on a busy machine drawing under 30 frames a second it falls
-  // in slow motion: allow for that.
-  await expect.poll(() => height(page), { timeout: 5_000 }).toBeLessThan(1);
-  await expect.poll(() => height(page), { timeout: 5_000 }).toBeCloseTo(0.5, 1);
+  // The spike's box is dropped from above 1 m: it falls, then rests on the ground (its centre half a metre up).
+  await expect.poll(() => height(page), { timeout: 2_000 }).toBeLessThan(1);
+  await expect.poll(() => height(page), { timeout: 2_000 }).toBeCloseTo(0.5, 1);
   expect(errors).toEqual([]);
 });
