@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { getBounds, NodeIO, type Document, type Mesh, type Node } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { MeshoptDecoder } from 'meshoptimizer';
-import { assetErrors, WHEEL_NODES } from '../src/car/manifest.ts';
+import { assetErrors, DRIVE_WHEEL_NODES, STEER_NODES } from '../src/car/manifest.ts';
 import { CLUTCH_NODES, DOG_NODES, DRIVE_PIVOTS, driveAssetErrors, ROLLER_NODES } from '../src/drive/manifest.ts';
 import { ENGINE_PARTS, engineAssetErrors, INTERNALS_NODES, internalsAssetErrors, partNode, turboAssetErrors, type Box } from '../src/engine/manifest.ts';
 import type { Vec3 } from '../src/math.ts';
@@ -39,11 +39,13 @@ async function check(file: string, errorsFor: (document: Document, bytes: number
 
 const car = await check('m3-gtr.glb', (document, bytes) => {
   const root = document.getRoot();
-  const wheels = root.listNodes().filter((node) => (WHEEL_NODES as readonly string[]).includes(node.getName()));
+  const named = (names: readonly string[]) => root.listNodes().filter((node) => names.includes(node.getName()));
+  const [wheels, steers] = [named(DRIVE_WHEEL_NODES), named(STEER_NODES)];
   const meshesUnder = (node: Node): number => node.listChildren().reduce((sum, child) => sum + (child.getMesh() ? 1 : 0) + meshesUnder(child), 0);
   return assetErrors({
-    pivotsWithMeshes: wheels.filter((node) => node.getMesh()).map((node) => node.getName()),
+    pivotsWithMeshes: [...wheels, ...steers].filter((node) => node.getMesh()).map((node) => node.getName()),
     wheelMeshes: Object.fromEntries(wheels.map((node) => [node.getName(), meshesUnder(node)])),
+    steerChildren: Object.fromEntries(steers.map((node) => [node.getName(), node.listChildren().map((child) => child.getName())])),
     nodeNames: root.listNodes().map((node) => node.getName()),
     bytes,
     triangles: triangleCount(document),

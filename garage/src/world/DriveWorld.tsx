@@ -2,6 +2,7 @@ import { CuboidCollider, RigidBody, type RapierRigidBody } from '@react-three/ra
 import { resolveWorldTime, sunState, World } from '@runek/core';
 import { useEffect, useRef } from 'react';
 import { QA } from '../qa';
+import { DrivePhysics } from './Car';
 import { useWorldQa } from './qa';
 import { LightRig } from './runek/LightRig';
 import { Ocean } from './runek/Ocean';
@@ -33,8 +34,10 @@ export function DriveWorld({ time }: { time: TimeOfDay; onExit: () => void }) {
         <Sky />
         <LightRig />
         <Ocean position={[0, -0.6, 0]} sunPosition={SEA_SUN} />
-        <Spike />
-        <WorldReady />
+        <DrivePhysics>
+          <Spike />
+          <WorldReady />
+        </DrivePhysics>
       </World>
     </div>
   );

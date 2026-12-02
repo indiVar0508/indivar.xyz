@@ -21,5 +21,11 @@ export default defineConfig({
     ],
   },
   build: { target: 'es2022', manifest: true, chunkSizeWarningLimit: 1600 },
-  test: { environment: 'node', include: ['src/**/*.test.ts', 'build/**/*.test.ts', 'tools/**/*.test.ts'] },
+  test: {
+    environment: 'node',
+    include: ['src/**/*.test.ts', 'build/**/*.test.ts', 'tools/**/*.test.ts'],
+    // Physics tests import Rapier's normal build (`@dimforge/rapier3d/rapier.js`); through Vite its .wasm loads as it
+    // does on the page, where Node would need its experimental WebAssembly modules.
+    server: { deps: { inline: [/@dimforge\/rapier3d\//] } },
+  },
 });

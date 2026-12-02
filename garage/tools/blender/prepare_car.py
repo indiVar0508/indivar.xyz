@@ -51,10 +51,11 @@ def to_car_space(v):
     return [round(v.x, 4), round(v.z, 4), round(-v.y, 4)]
 
 
-def empty(name, location, parent=None):
+def empty(name, location, parent=None, yaw=0.0):
+    """An empty at `location`, turned by `yaw` (radians) about the vertical, keeping its place under `parent`."""
     obj = bpy.data.objects.new(name, None)
     bpy.context.scene.collection.objects.link(obj)
-    obj.matrix_world = Matrix.Translation(location)
+    obj.matrix_world = Matrix.Translation(location) @ Matrix.Rotation(yaw, 4, "Z")
     if parent is not None:
         obj.parent = parent
         obj.matrix_parent_inverse = parent.matrix_world.inverted()
@@ -96,6 +97,19 @@ def split_off(obj, keep, name):
     part.free()
     bm.free()
     return taken
+
+
+def steering_angle(tyre):
+    """How far a tyre is turned about the vertical (radians, + toward the car's left): its footprint's long axis,
+    the way it rolls, from the second moments of its vertices seen from above."""
+    points = [tyre.matrix_world @ v.co for v in tyre.data.vertices]
+    mx = sum(p.x for p in points) / len(points)
+    my = sum(p.y for p in points) / len(points)
+    sxx = sum((p.x - mx) ** 2 for p in points)
+    syy = sum((p.y - my) ** 2 for p in points)
+    sxy = sum((p.x - mx) * (p.y - my) for p in points)
+    rolling = 0.5 * math.atan2(2 * sxy, sxx - syy)  # the long axis, ±π/2 straight ahead (along Y)
+    return rolling % math.pi - math.pi / 2
 
 
 def main():
@@ -155,16 +169,22 @@ def main():
     engine_bay = Vector((0.0, (panel_lo.y + panel_hi.y) / 2, wheels["FL"].z))
     final_lo, final_hi = bounds(meshes)
 
-    # The driven wheels turn on the rolling road: split each one's tyre, rim and brake disc out of the shared meshes.
-    # The calipers stay on the body.
+    # The driven wheels turn on the rolling road, and every wheel turns on the road while driving: split each one's
+    # tyre, rim and brake disc out of the shared meshes. A front wheel's caliper steers with it (without spinning);
+    # the rear calipers stay on the body.
     spinning = {}
-    for label in cfg["drivenWheels"]:
+    steering = {}
+    for label in cfg["drivenWheels"] + cfg["steeredWheels"]:
         centre = wheels[label]
 
         def near(point, centre=centre):
             return abs(point.x - centre.x) < 0.25 and math.hypot(point.y - centre.y, point.z - centre.z) < 0.4
 
         spinning[label] = [split_off(by_key[key], near, f"{cfg['rename'][key]}_{label}") for key in cfg["wheelParts"]]
+        if label in cfg["steeredWheels"]:
+            steering[label] = [split_off(by_key[key], near, f"{cfg['rename'][key]}_{label}") for key in cfg["steeredParts"]]
+    # The source poses a front wheel steered; its pivot keeps that pose, so the garage shows the car as before.
+    steer_angles = {label: steering_angle(spinning[label][cfg["wheelParts"].index(cfg["tyres"])]) for label in cfg["steeredWheels"]}
 
     # 5. Hierarchy: Hood pivots on the hinge; everything else sits under Body; markers at the root.
     hood = empty("Hood", hinge)
@@ -176,7 +196,16 @@ def main():
         obj.parent = parent
         obj.matrix_parent_inverse = parent.matrix_world.inverted()
     for label, parts in spinning.items():
-        pivot = empty(f"Wheel_{label}", wheels[label], body)  # turns about x, the axle
+        # A front wheel's Steer_ pivot turns about y, the steering axis, and holds its caliper and its Wheel_ pivot,
+        # which turns about x, the axle; a rear wheel's Wheel_ pivot sits on the body.
+        holder = body
+        if label in steering:
+            holder = empty(f"Steer_{label}", wheels[label], body, steer_angles[label])
+            bpy.context.view_layer.update()
+            for obj in steering[label]:
+                obj.parent = holder
+                obj.matrix_parent_inverse = holder.matrix_world.inverted()
+        pivot = empty(f"Wheel_{label}", wheels[label], holder, steer_angles.get(label, 0.0))
         bpy.context.view_layer.update()
         for obj in parts:
             obj.parent = pivot
@@ -196,7 +225,7 @@ def main():
         export_image_format="AUTO",
     )
 
-    every_mesh = meshes + [obj for parts in spinning.values() for obj in parts]
+    every_mesh = meshes + [obj for split in (spinning, steering) for parts in split.values() for obj in parts]
     triangles = sum(sum(len(p.vertices) - 2 for p in o.data.polygons) for o in every_mesh)
     report = {
         "scale": round(factor, 4),
@@ -207,6 +236,7 @@ def main():
         "hoodHalfWidth": round((panel_hi.x - panel_lo.x) / 2, 4),
         "wheels": {k: to_car_space(v) for k, v in wheels.items()},
         "engineBay": to_car_space(engine_bay),
+        "steerAngles": {k: round(v, 4) for k, v in steer_angles.items()},
         "triangles": triangles,
     }
     with open(report_path, "w") as handle:
