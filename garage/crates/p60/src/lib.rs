@@ -297,6 +297,15 @@ pub extern "C" fn drive_init() {
     unsafe { *DRIVE.0.get() = Some(Drive::new()) }
 }
 
+/// Hands the page's car the engine as the garage leaves it on Drive out: running at `rpm` (what the sound's own
+/// engine last reported, kept between idle and the limiter), in neutral, standing. Call it after `drive_init`.
+#[no_mangle]
+pub extern "C" fn drive_start(rpm: f32) {
+    let drive = drive();
+    drive.car.start_at(finite(rpm));
+    drive.publish();
+}
+
 /// The array the page shares with its car; see `Drive` for the layout.
 #[no_mangle]
 pub extern "C" fn drive_io() -> *mut f32 {
@@ -342,5 +351,23 @@ pub extern "C" fn p60_constant(id: u32) -> f32 {
         11 => car::SUSPENSION_REST,
         12 => drivetrain::MASS,
         _ => f32::NAN,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(k: usize) -> f32 {
+        unsafe { *drive_io().add(IO_STATE + k) }
+    }
+
+    #[test]
+    fn drive_start_hands_the_page_s_car_the_garage_s_revs() {
+        drive_init();
+        drive_start(4321.0);
+        assert_eq!((state(1), state(3)), (4321.0, 0.0), "rpm, and neutral");
+        drive_start(f32::NAN);
+        assert_eq!(state(1), IDLE_RPM);
     }
 }

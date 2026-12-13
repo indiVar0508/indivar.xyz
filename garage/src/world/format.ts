@@ -61,14 +61,15 @@ export function encodeCollision(collision: Collision): ArrayBuffer {
   return buffer;
 }
 
-export function decodeCollision(buffer: ArrayBuffer): Collision {
+/** The lists in a collision file; `name` (the tile's `.col`) heads any error, so a failed load says which file. */
+export function decodeCollision(buffer: ArrayBuffer, name = 'collision file'): Collision {
   const view = new DataView(buffer);
   const magic = buffer.byteLength >= HEADER ? String.fromCharCode(...new Uint8Array(buffer, 0, 4)) : '';
-  if (magic !== MAGIC) throw new Error(`not a collision file: it does not start with ${MAGIC}`);
+  if (magic !== MAGIC) throw new Error(`${name}: not a collision file: it does not start with ${MAGIC}`);
   const counts = LISTS.map((_, k) => view.getUint32(4 + 4 * k, true));
   const triangles = counts.reduce((sum, n) => sum + n, 0);
   if (buffer.byteLength !== HEADER + 4 * FLOATS * triangles) {
-    throw new Error(`collision file is ${buffer.byteLength} bytes; ${triangles} triangles need ${HEADER + 4 * FLOATS * triangles}`);
+    throw new Error(`${name}: ${buffer.byteLength} bytes; ${triangles} triangles need ${HEADER + 4 * FLOATS * triangles}`);
   }
   let at = HEADER;
   const read = (n: number) => {

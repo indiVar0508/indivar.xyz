@@ -2,19 +2,20 @@ import { CameraControls, CameraControlsImpl } from '@react-three/drei';
 import { useFrame, useThree } from '@react-three/fiber';
 import { useEffect, useMemo, useRef, type ComponentRef } from 'react';
 import { Box3, PerspectiveCamera, Vector3 } from 'three';
-import { CAMERA_BOUNDS, fovFor, orbitLimits, shotFor } from '../car/shots';
+import { CAMERA_BOUNDS, DOOR_SHOT, fovFor, orbitLimits, shotFor } from '../car/shots';
 import type { Vec3 } from '../math';
 import { QA } from '../qa';
 import { useGarage } from '../state/store';
 import { stepDrift } from './drift';
 
-/** Flies to the shot for each view; drifts slowly around the car while the showroom is idle. */
+/** Flies to the shot for each view, and to the door on Drive out; drifts slowly around the car while the showroom is idle. */
 export function CameraRig({ bay }: { bay: Vec3 }) {
   const controls = useRef<ComponentRef<typeof CameraControls>>(null);
   const view = useGarage((state) => state.view);
   const inside = useGarage((state) => state.inside);
   const xray = useGarage((state) => state.xray);
   const reducedMotion = useGarage((state) => state.reducedMotion);
+  const leaving = useGarage((state) => state.mode === 'drive');
   const camera = useThree((state) => state.camera);
   const size = useThree((state) => state.size);
   const timer = useMemo(() => ({ idle: 0 }), []);
@@ -35,7 +36,7 @@ export function CameraRig({ bay }: { bay: Vec3 }) {
   useEffect(() => {
     const rig = controls.current;
     if (!rig) return;
-    const shot = shotFor(view, bay, inside, xray);
+    const shot = leaving ? DOOR_SHOT : shotFor(view, bay, inside, xray);
     const limits = orbitLimits(view, shot, inside, xray);
     rig.minAzimuthAngle = limits.minAzimuth;
     rig.maxAzimuthAngle = limits.maxAzimuth;
@@ -48,7 +49,7 @@ export function CameraRig({ bay }: { bay: Vec3 }) {
     void rig.zoomTo(shot.zoom ?? 1, !reducedMotion);
     rig.normalizeRotations(); // after a long drift, turn the short way round to the new shot
     timer.idle = 0;
-  }, [view, bay, inside, xray, reducedMotion]);
+  }, [view, bay, inside, xray, reducedMotion, leaving]);
 
   useEffect(() => {
     const rig = controls.current;
@@ -72,7 +73,7 @@ export function CameraRig({ bay }: { bay: Vec3 }) {
   }, [camera]);
 
   useFrame((_, dt) => {
-    if (reducedMotion || view.kind !== 'showroom' || !controls.current) return;
+    if (reducedMotion || leaving || view.kind !== 'showroom' || !controls.current) return;
     const angle = stepDrift(timer, dt);
     if (angle > 0) controls.current.azimuthAngle += angle; // a plain setter: rotate() would allocate a promise per frame
   });

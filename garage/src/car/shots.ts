@@ -55,6 +55,9 @@ export const CAR_SHOTS: Record<CarShotId, Shot> = {
   livery: { position: [-4.4, 2.6, 2.6], target: [0, 0.7, 0.1] },
 };
 
+/** Driving out: from in front of the car, over its roof to the roller door going up behind it. */
+export const DOOR_SHOT: Shot = { position: [2.6, 2.0, 3.2], target: [0, 1.1, -3.5] };
+
 const ENGINE_VIEW_DISTANCE = 1.35;
 const ENGINE_VIEW_BIAS: Vec3 = [0, 0.6, 1.5]; // look in from the nose, under the raised hood's lip
 

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { forward, type Area } from '../src/world/format';
+import { forward, tileName, type Area } from '../src/world/format';
 
 type Drive = { kmh: number; gear: number; rpm: number };
 type WorldQa = {
@@ -218,4 +218,167 @@ test('lets go of the area when the world closes, and draws it again when it open
   expect(Math.hypot(x - spawn.position[0], z - spawn.position[2])).toBeLessThan(0.3);
   await expect.poll(async () => (await cache(page)).held).toBeGreaterThan(0);
   expect(errors).toEqual([]);
+});
+
+// Out of the garage's door and back (spec 2026-11-28 §4 steps 1–3 and 6): from the garage itself, not the `?drive`
+// mount. Drive out starts the engine, from the click: a gesture, so the AudioContext may run.
+test.describe('out of the door and back', () => {
+  type Engine = { rpm: number; status: string; gear: number };
+  type AudioQa = { worklets: number; follows: (Record<string, number | boolean> | null)[] };
+
+  /** Counts the AudioWorklet nodes made, and records each `follow` message the page sends its engine's worklet. */
+  function watchAudio() {
+    const qa = window as unknown as AudioQa;
+    qa.worklets = 0;
+    qa.follows = [];
+    const Node = window.AudioWorkletNode;
+    window.AudioWorkletNode = class extends Node {
+      constructor(...args: ConstructorParameters<typeof AudioWorkletNode>) {
+        super(...args);
+        qa.worklets++;
+      }
+    };
+    const post = MessagePort.prototype.postMessage as (this: MessagePort, ...args: unknown[]) => void;
+    MessagePort.prototype.postMessage = function (this: MessagePort, ...args: unknown[]) {
+      const message = args[0] as { type?: string; value?: AudioQa['follows'][number] } | undefined;
+      if (message?.type === 'follow') qa.follows.push(message.value ?? null);
+      post.apply(this, args);
+    } as typeof MessagePort.prototype.postMessage;
+  }
+
+  async function openGarage(page: Page): Promise<string[]> {
+    const errors: string[] = [];
+    page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.addInitScript(watchAudio);
+    await page.goto('./?qa&quality=low');
+    await expect(page.locator('body')).toHaveAttribute('data-ready', 'true', { timeout: 150_000 });
+    await expect(page.locator('.loader')).toHaveCount(0);
+    return errors;
+  }
+
+  const engine = (page: Page) => page.evaluate(() => ({ ...(window as unknown as { garageEngine: Engine }).garageEngine }));
+  const follows = (page: Page) => page.evaluate(() => (window as unknown as AudioQa).follows);
+  const driveOutButton = (page: Page) => page.getByRole('button', { name: 'Drive out', exact: true });
+
+  /** Drive out, and wait for the world to take over: its HUD showing, the garage's gone. */
+  async function driveOut(page: Page): Promise<void> {
+    await driveOutButton(page).click();
+    await expect(page.locator('.drive-dash')).toBeVisible({ timeout: 120_000 });
+    await expect(page.locator('.engine-dock')).toHaveCount(0);
+  }
+
+  async function backToGarage(page: Page): Promise<void> {
+    await page.getByRole('button', { name: 'Garage', exact: true }).click();
+    await expect(driveOutButton(page)).toBeEnabled({ timeout: 60_000 });
+    await expect(page.locator('.drive-dash')).toHaveCount(0);
+  }
+
+  /** Luma variance in the middle of the canvas (the car in the showroom), downsampled: near zero if nothing is drawn there. */
+  const middleVariance = (page: Page) =>
+    page.evaluate(() => {
+      const source = document.querySelector('canvas')!;
+      const canvas = document.createElement('canvas');
+      [canvas.width, canvas.height] = [48, 32];
+      const context = canvas.getContext('2d')!;
+      context.drawImage(source, source.width * 0.3, source.height * 0.3, source.width * 0.4, source.height * 0.4, 0, 0, 48, 32);
+      const data = context.getImageData(0, 0, 48, 32).data;
+      let [sum, squares] = [0, 0];
+      for (let i = 0; i < data.length; i += 4) {
+        const luma = (data[i]! + data[i + 1]! + data[i + 2]!) / 3;
+        sum += luma;
+        squares += luma * luma;
+      }
+      const n = data.length / 4;
+      return squares / n - (sum / n) ** 2;
+    });
+
+  test('drives out into Mumbai and back twice, on one canvas, with one engine running', async ({ page }) => {
+    test.setTimeout(480_000);
+    const errors = await openGarage(page);
+    await expect.poll(() => middleVariance(page)).toBeGreaterThan(100);
+    for (let round = 1; round <= 2; round++) {
+      await driveOut(page);
+      await expect(page.locator('canvas')).toHaveCount(1);
+      // The engine started with Drive out, and the page's car has it running.
+      await expect.poll(async () => (await engine(page)).status).toBe('running');
+      expect((await drive(page)).rpm).toBeGreaterThan(1000);
+      await expect(page.locator('.drive-dash .tach-reading')).not.toHaveText(/^0 rpm$/);
+      await backToGarage(page);
+      await expect(page.locator('canvas')).toHaveCount(1);
+      // The car is drawn in the garage again, after the world had it.
+      await expect.poll(() => middleVariance(page)).toBeGreaterThan(100);
+      expect((await engine(page)).status).toBe('running');
+    }
+    expect(await page.evaluate(() => (window as unknown as AudioQa).worklets)).toBe(1);
+    expect(errors).toEqual([]);
+  });
+
+  test('hands the engine to the page’s car while driving, and back to the worklet in the garage', async ({ page }) => {
+    const errors = await openGarage(page);
+    await driveOut(page);
+    await page.keyboard.down('w');
+    // The worklet's reports echo the page's engine: its revs, and its gear once the car pulls away.
+    await expect
+      .poll(async () => {
+        const [car, sound] = await page.evaluate(() => {
+          const qa = window as unknown as { garageWorld: { carDrive(): Drive }; garageEngine: Engine };
+          return [qa.garageWorld.carDrive(), { ...qa.garageEngine }] as const;
+        });
+        return car.gear > 0 && sound.gear === car.gear && Math.abs(sound.rpm - car.rpm) < 0.1 * car.rpm;
+      })
+      .toBe(true);
+    await page.keyboard.up('w');
+    expect((await follows(page)).filter((message) => message !== null).length).toBeGreaterThan(10);
+    await backToGarage(page);
+    // The garage's engine is the worklet's own again, in neutral: the page sent follow(null) and nothing after it.
+    expect((await follows(page)).at(-1)).toBeNull();
+    await expect.poll(async () => (await engine(page)).gear).toBe(0);
+    await expect(page.locator('.engine-dock .gear-now')).toHaveText('N');
+    await page.keyboard.down('r');
+    await expect.poll(async () => (await engine(page)).rpm, { timeout: 5_000 }).toBeGreaterThan(5000);
+    await page.keyboard.up('r');
+    await expect.poll(async () => (await engine(page)).rpm, { timeout: 10_000 }).toBeLessThan(2500);
+    expect(errors).toEqual([]);
+  });
+
+  test('hands the engine back while the tab is hidden', async ({ page }) => {
+    const errors = await openGarage(page);
+    await driveOut(page);
+    await expect.poll(async () => (await follows(page)).length).toBeGreaterThan(10);
+    const visibility = (hidden: boolean) =>
+      page.evaluate((hide) => {
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => hide });
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hide ? 'hidden' : 'visible') });
+        const sent = (window as unknown as AudioQa).follows.length;
+        document.dispatchEvent(new Event('visibilitychange'));
+        return sent;
+      }, hidden);
+    const sent = await visibility(true);
+    await page.waitForTimeout(600);
+    // One follow(null), and nothing more while hidden.
+    expect((await follows(page)).slice(sent)).toEqual([null]);
+    await visibility(false);
+    await expect.poll(async () => (await follows(page)).at(-1)).not.toBeNull();
+    expect(errors).toEqual([]);
+  });
+
+  test('falls back to the garage with a short message when a tile fails to load, and drives out on the next try', async ({ page }) => {
+    test.setTimeout(300_000);
+    const { tiles } = await area(page);
+    const tile = tileName(tiles[0]!.i, tiles[0]!.j);
+    await page.route(`**/world/mumbai/tiles/${tile}.col`, (route) => route.fulfill({ status: 404, body: 'missing' }));
+    const errors = await openGarage(page);
+    await driveOutButton(page).click();
+    await expect(page.getByText('Couldn’t load Mumbai')).toBeVisible({ timeout: 120_000 });
+    await expect(driveOutButton(page)).toBeEnabled();
+    await expect(page.locator('canvas')).toHaveCount(1);
+    await expect(page.locator('.drive-dash')).toHaveCount(0);
+    // The failure is logged with the file that failed.
+    expect(errors.some((error) => error.includes(`${tile}.col`))).toBe(true);
+    await page.unroute(`**/world/mumbai/tiles/${tile}.col`);
+    await driveOut(page);
+    await expect(page.locator('canvas')).toHaveCount(1);
+    await expect(page.getByText('Couldn’t load Mumbai')).toHaveCount(0);
+  });
 });

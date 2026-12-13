@@ -1,4 +1,4 @@
-import { Suspense, use, useEffect, useRef } from 'react';
+import { Suspense, use, useEffect, useRef, type CSSProperties } from 'react';
 import { audio } from '../audio/controller';
 import { engineLive } from '../audio/engineSound';
 import { gearLabel, kmh } from '../drive/gears';
@@ -121,7 +121,8 @@ function GearControls() {
     };
     window.addEventListener('keydown', down);
     let frame = requestAnimationFrame(function draw() {
-      speed.current!.textContent = `${Math.round(kmh(box, engineLive.wheel))} km/h`;
+      // Unmounting (the garage giving way to the drive world), React takes the element before this loop is stopped.
+      if (speed.current) speed.current.textContent = `${Math.round(kmh(box, engineLive.wheel))} km/h`;
       frame = requestAnimationFrame(draw);
     });
     return () => {
@@ -145,7 +146,25 @@ function GearControls() {
   );
 }
 
-/** Start and stop the P60B40, rev it, change gear, read the tach, and look inside it. */
+/**
+ * Drive out (spec 2026-11-28 §4): starts the engine if it is off, and the door goes up while Mumbai loads, with how far
+ * it has come shown on the button. On a phone it sits apart, top right, so the dock keeps to two rows.
+ */
+function DriveOut({ stopped }: { stopped: boolean }) {
+  const leaving = useGarage((state) => state.mode === 'drive');
+  const progress = Math.round(useGarage((state) => state.worldProgress) * 100);
+  const drive = () => {
+    if (stopped) void startEngine();
+    useGarage.getState().driveOut();
+  };
+  return (
+    <button type="button" className="hud-button engine-drive" aria-label={leaving ? `Loading Mumbai, ${progress}%` : 'Drive out'} disabled={leaving} style={{ '--progress': `${progress}%` } as CSSProperties} onClick={drive}>
+      {leaving ? `Mumbai ${progress}%` : <Label long="Drive out" short="Drive" />}
+    </button>
+  );
+}
+
+/** Start and stop the P60B40, rev it, change gear, read the tach, look inside it, and drive it out. */
 export function EngineDock() {
   const engine = useGarage((state) => state.engine);
   const error = useGarage((state) => state.engineError);
@@ -153,6 +172,7 @@ export function EngineDock() {
   const xray = useGarage((state) => state.xray);
   const turbo = useGarage((state) => state.turbo);
   const driveNote = useGarage((state) => state.driveNote);
+  const driveError = useGarage((state) => state.driveError);
   // With the hood open, outside the x-ray, the clutch and gearbox are hidden behind the engine.
   const inGear = useGarage((state) => state.gear > 0 && isHoodOpen(state.view));
   const stopped = engine === 'off' || engine === 'stopping';
@@ -188,8 +208,9 @@ export function EngineDock() {
       <button type="button" className="hud-button engine-turbo" aria-label="Game turbo" aria-pressed={turbo} onClick={() => useGarage.getState().setTurbo(!turbo)}>
         <Label long="Game turbo" short="Turbo" />
       </button>
+      <DriveOut stopped={stopped} />
       <p className="engine-note" role="status">
-        {error ?? driveNote ?? hint}
+        {error ?? driveError ?? driveNote ?? hint}
       </p>
     </section>
   );

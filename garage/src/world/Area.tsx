@@ -8,6 +8,7 @@ import { use, useEffect } from 'react';
 import type { Material, Mesh, Object3D } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { cached } from './cached';
 import { decodeCollision, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
 import { watchArea } from './qa';
 
@@ -16,6 +17,15 @@ const ROOT = `${import.meta.env.BASE_URL}world/mumbai/`;
 /** A tile, ready to draw and to collide with: its meshes, and its ground with kerbs, and walls, each a trimesh or null. */
 export type Tile = { name: string; scene: Object3D; surface: Trimesh | null; walls: Trimesh | null };
 export type LoadedArea = { area: AreaFile; tiles: Tile[] };
+
+/** How many of the area's files have come in, of how many: area.json, then each tile's GLB and collision. */
+export const areaFiles = { done: 0, total: 1 };
+
+const counted = <T,>(file: Promise<T>): Promise<T> =>
+  file.then((value) => {
+    areaFiles.done++;
+    return value;
+  });
 
 async function fetched(url: string): Promise<Response> {
   const response = await fetch(url);
@@ -42,13 +52,15 @@ function shareMaterials(scenes: Object3D[]): void {
 }
 
 async function load(): Promise<LoadedArea> {
-  const area: AreaFile = await (await fetched(`${ROOT}area.json`)).json();
+  Object.assign(areaFiles, { done: 0, total: 1 });
+  const area: AreaFile = await counted(fetched(`${ROOT}area.json`).then((response) => response.json()));
+  areaFiles.total += 2 * area.tiles.length;
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   const tiles = await Promise.all(
     area.tiles.map(async ({ i, j }): Promise<Tile> => {
       const name = tileName(i, j);
-      const [gltf, bytes] = await Promise.all([loader.loadAsync(`${ROOT}tiles/${name}.glb`), fetched(`${ROOT}tiles/${name}.col`).then((response) => response.arrayBuffer())]);
-      const { ground, kerbs, walls } = decodeCollision(bytes);
+      const [gltf, bytes] = await Promise.all([counted(loader.loadAsync(`${ROOT}tiles/${name}.glb`)), counted(fetched(`${ROOT}tiles/${name}.col`).then((response) => response.arrayBuffer()))]);
+      const { ground, kerbs, walls } = decodeCollision(bytes, `${name}.col`);
       return { name, scene: gltf.scene, surface: trimesh(ground, kerbs), walls: trimesh(walls) };
     }),
   );
@@ -57,19 +69,11 @@ async function load(): Promise<LoadedArea> {
   return { area, tiles };
 }
 
-let loading: Promise<LoadedArea> | null = null;
-
-/** The area and its tiles, loaded once a page and kept for the next drive; a failed load is forgotten, so the next try starts again. */
-export function loadArea(): Promise<LoadedArea> {
-  loading ??= load().catch((error: unknown) => {
-    loading = null;
-    throw error;
-  });
-  return loading;
-}
+/** The area and its tiles, loaded once a page and kept for the next drive; a failed load is kept until the next world opens (`retry`). */
+export const area = cached(load);
 
 /** The loaded area. Suspends while it loads. */
-export const useArea = (): LoadedArea => use(loadArea());
+export const useArea = (): LoadedArea => use(area.get());
 
 /**
  * Disposes the tiles' geometries and materials: it frees what a renderer made of them (buffers, programs) and drops the

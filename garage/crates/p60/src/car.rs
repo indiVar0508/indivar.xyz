@@ -19,7 +19,7 @@
 //! - Wheels go front left, front right, rear left, rear right. Spins are rad/s, positive rolling forward.
 
 use crate::drivetrain::{overall_ratio, Axle, Drivetrain, AXLE_INERTIA, EFFICIENCY, GEARS, TYRE_RADIUS};
-use crate::engine::{Engine, Status, IDLE_RPM};
+use crate::engine::{Engine, Status, IDLE_RPM, LIMIT_RPM};
 use core::f32::consts::PI;
 
 pub const FL: usize = 0;
@@ -324,6 +324,12 @@ impl Car {
         Self { engine, wheels: [Wheel::default(); 4], steer: 0.0, auto: true, gearbox: AutoBox::default(), speed: 0.0, brake: 0.0, handbrake: 0.0, lever: 0 }
     }
 
+    /// Takes the engine over from the garage as it drives out: running at `rpm`, kept between idle and the limiter,
+    /// in neutral, standing; from there its idle control brings the revs down as the garage's would.
+    pub fn start_at(&mut self, rpm: f32) {
+        self.engine.rpm = rpm.clamp(IDLE_RPM, LIMIT_RPM);
+    }
+
     /// −1 reverse, 0 neutral, 1 to 6 the gears.
     pub fn gear(&self) -> i32 {
         if self.engine.drive.reverse {
@@ -621,6 +627,27 @@ mod tests {
         car.engine.drive.locked = true;
         car.engine.rpm = car.engine.drive.road_rpm(gear);
         (car, rig)
+    }
+
+    #[test]
+    fn takes_the_engine_over_at_the_garage_s_revs_and_lets_them_fall_to_idle_in_neutral() {
+        let (mut car, mut rig) = settled();
+        car.start_at(5200.0);
+        assert_eq!((car.engine.status, car.engine.rpm, car.gear()), (Status::Running, 5200.0, 0));
+        let (mut lowest, mut rose) = (car.engine.rpm, 0.0f32);
+        drive(&mut car, &mut rig, AUTO, 3.0, |car, _, _| {
+            rose = rose.max(car.engine.rpm - lowest);
+            lowest = lowest.min(car.engine.rpm);
+        });
+        assert!(rose < 1.0, "the revs only fall, foot off in neutral: rose {rose} rpm");
+        assert!((car.engine.rpm - IDLE_RPM).abs() < 50.0, "back to idle: {} rpm", car.engine.rpm);
+        assert_eq!(car.gear(), 0);
+        assert!(rig.speed.abs() < 0.01, "standing still: {} m/s", rig.speed);
+        // Revs the garage can't hand over are kept between idle and the limiter.
+        car.start_at(0.0);
+        assert_eq!(car.engine.rpm, IDLE_RPM);
+        car.start_at(20_000.0);
+        assert_eq!(car.engine.rpm, LIMIT_RPM);
     }
 
     #[test]

@@ -8,6 +8,7 @@ import { Optional } from '../engine/Internals';
 import { crankTurn, wheelTurn } from '../engine/motion';
 import { loadKinematics } from '../engine/p60';
 import { QA } from '../qa';
+import { departing } from '../scene/departure';
 import { useGarage } from '../state/store';
 import { isDriveView, isHoodOpen, showsGearbox } from '../state/view';
 import { GearboxLabels, type ShownChange } from './GearboxLabels';
@@ -96,7 +97,9 @@ function Model({ car }: { car: CarRig }) {
     const { rpm, wheel, gear, clutch } = engineLive;
     const turn = wheelTurn(wheel, step, drive);
     spin.step(drive ? crankTurn(rpm, step) : 0, turn, gear);
-    for (const driven of car.wheels) driven.rotation.x = spin.wheel;
+    // As the car rolls back out of the door (Drive out), its rear wheels roll off the rollers.
+    const rolled = departing().roll / box.tyreRadius;
+    for (const driven of car.wheels) driven.rotation.x = spin.wheel - rolled;
     // The rollers turn the other way, faster by the ratio of the radii; each keeps its own angle, so wrapping the
     // tyre's never makes them jump.
     for (const { node, ratio } of rig.rollers) node.rotation.x = (node.rotation.x - turn * ratio) % TURN;

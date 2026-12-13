@@ -109,6 +109,14 @@ body:has(.radio) .engine-dock { max-width: calc(100% - 436px); }
 .engine-look-buttons { display: flex; gap: 4px; flex: 1; }
 .engine-turbo[aria-pressed='true'] { border-color: var(--amber); background: rgba(255, 179, 92, 0.22); }
 .label-short { display: none; }
+/* Drive out: the end of the dock on a computer. While Mumbai loads the button fills up with how far it has come. */
+.engine-drive:disabled { cursor: progress; background: linear-gradient(90deg, rgba(61, 123, 255, 0.4) var(--progress, 0%), var(--panel) 0); }
+/* The fade between the garage and the drive world, over everything on the page but the footer. */
+.curtain { position: fixed; inset: 0; z-index: 45; background: #000; opacity: 0; pointer-events: none; transition: opacity 0.4s; }
+.curtain.is-dark { opacity: 1; pointer-events: auto; }
+@media (prefers-reduced-motion: reduce) {
+  .curtain { transition-duration: 0.15s; }
+}
 .engine-note { flex-basis: 100%; margin: 0; font: 11px/1.4 var(--mono); color: var(--amber); text-align: right; }
 .engine-note:empty { display: none; }
 .gearbox-pin { position: absolute; left: 0; display: flex; flex-direction: column; align-items: center; transform: translate(-50%, -100%); pointer-events: none; }
@@ -166,6 +174,10 @@ body:has(.radio) .engine-dock { max-width: calc(100% - 436px); }
   .hud-actions .engine-look .hud-button { padding-left: 7px; padding-right: 7px; }
   .tach { width: 84px; padding: 4px 9px; }
   .tach-reading { font-size: 14px; }
+  /* Drive out sits apart, top right beside the title, so the dock keeps to two rows below the engine's markers; the
+     radio, docked over the title, covers it too. */
+  .hud-actions .engine-drive { position: fixed; top: max(16px, env(safe-area-inset-top)); right: 16px; }
+  body:has(.radio) .hud-actions .engine-drive { display: none; }
 }
 /* Touch controls of the drive world: bottom corners only (slider left; pedals right, handbrake over the brake pedal, camera over the throttle's), the top corners and bottom centre are the HUD's. */
 .touch { position: absolute; inset: 0; z-index: 12; pointer-events: none; user-select: none; -webkit-user-select: none; }

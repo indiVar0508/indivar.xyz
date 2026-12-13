@@ -37,6 +37,14 @@ export type GarageStore = {
   driveNote: string | null;
   /** The last gear change the x-ray replayed, and the step it is on (null once it has played), while the x-ray shows. */
   replay: { change: Change; step: ReplayStep | null } | null;
+  /** In the garage, or out driving: from Drive out (the door rising while the world loads) until Garage. */
+  mode: 'garage' | 'drive';
+  /** When Drive out was last pressed (performance.now(), ms): the door and the car move from then. */
+  leftAt: number;
+  /** How much of the drive world has loaded, 0 to 1, shown on the Drive out button. */
+  worldProgress: number;
+  /** Why the drive world didn't open, until the next Drive out. */
+  driveError: string | null;
   dispatch: (action: ViewAction) => void;
   setQuality: (quality: Quality) => void;
   setReady: () => void;
@@ -56,6 +64,11 @@ export type GarageStore = {
   setGear: (gear: number) => void;
   setReplay: (replay: GarageStore['replay']) => void;
   setDriveNote: (note: string | null) => void;
+  /** Out of the door: from the showroom, with the hood shut and the radio off (its player lives in the garage's HUD). */
+  driveOut: () => void;
+  /** Back to the garage, with why if the world failed to open. */
+  backToGarage: (error?: string) => void;
+  setWorldProgress: (progress: number) => void;
 };
 
 const inBrowser = typeof window !== 'undefined';
@@ -82,6 +95,10 @@ export const useGarage = create<GarageStore>()((set) => ({
   gear: 0,
   driveNote: null,
   replay: null,
+  mode: 'garage',
+  leftAt: 0,
+  worldProgress: 0,
+  driveError: null,
   dispatch: (action) =>
     set((state) => {
       const view = reduceView(state.view, action);
@@ -105,4 +122,8 @@ export const useGarage = create<GarageStore>()((set) => ({
   setGear: (gear) => set({ gear, driveNote: null }),
   setDriveNote: (driveNote) => set({ driveNote }),
   setReplay: (replay) => set({ replay }),
+  driveOut: () =>
+    set((state) => (state.mode === 'drive' ? state : { mode: 'drive', leftAt: performance.now(), view: SHOWROOM, inside: false, radioOpen: false, worldProgress: 0, driveError: null })),
+  backToGarage: (error) => set({ mode: 'garage', driveError: error ?? null }),
+  setWorldProgress: (worldProgress) => set({ worldProgress }),
 }));

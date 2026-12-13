@@ -33,6 +33,12 @@ describe('collision files', () => {
     expect(() => decodeCollision(buffer.slice(0, 10))).toThrow(/COL1/);
   });
 
+  it('name the file they refuse, so a failed load says which tile', () => {
+    const buffer = encodeCollision({ ground, kerbs, walls });
+    expect(() => decodeCollision(new ArrayBuffer(8), '3_4.col')).toThrow(/^3_4\.col: .*COL1/);
+    expect(() => decodeCollision(buffer.slice(0, buffer.byteLength - 4), '3_4.col')).toThrow(/^3_4\.col: .*3 triangles/);
+  });
+
   it('refuse a list that is not whole triangles', () => {
     expect(() => encodeCollision({ ground: new Float32Array(8), kerbs, walls })).toThrow(/ground/);
   });

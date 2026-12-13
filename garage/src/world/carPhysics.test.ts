@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { DRIVE_IO, instantiateP60, P60_CONSTANT, type P60Exports } from '../engine/p60';
 import type { Vec3 } from '../math';
 import type { Area } from './format';
-import { CHASSIS, chassisMass, createCarSim, driveIo, fixedSteps, MAX_STEPS, resetCar, REST_HEIGHT, spawnCar, SPRING, STEP, stepCar, type CarSim } from './carPhysics';
+import { CHASSIS, chassisMass, createCarSim, driveIo, fixedSteps, MAX_STEPS, resetCar, REST_HEIGHT, restartEngine, spawnCar, SPRING, STEP, stepCar, type CarSim } from './carPhysics';
 
 const WASM = readFileSync(resolve(import.meta.dirname, '../../public/wasm/p60.wasm'));
 /** The car model's Marker_Wheel_* (m3-gtr.glb): front left, front right, rear left, rear right. */
@@ -181,7 +181,10 @@ describe('the car on its wheels', () => {
     car.io()[DRIVE_IO.throttle] = 1;
     car.run(2);
     expect(car.io()[DRIVE_IO.gear]).toBeGreaterThanOrEqual(1);
+    // Making the car's sim (during a render) leaves the page engine alone (R39); its mount starts it afresh.
     const again = createCarSim(car.sim.wasm, MARKERS);
+    expect(driveIo(again)[DRIVE_IO.gear]).toBeGreaterThanOrEqual(1);
+    restartEngine(again);
     const io = driveIo(again);
     expect(io[DRIVE_IO.gear]).toBe(0);
     expect(io[DRIVE_IO.throttle]).toBe(0);

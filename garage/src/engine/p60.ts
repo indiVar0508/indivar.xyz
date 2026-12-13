@@ -19,6 +19,7 @@ export type P60Exports = {
   p60_constant(id: number): number;
   p60_gearbox(id: number): number;
   drive_init(): void;
+  drive_start(rpm: number): void;
   drive_io(): number;
   drive_io_len(): number;
   drive_prepare(dt: number): void;

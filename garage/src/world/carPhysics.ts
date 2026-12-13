@@ -103,11 +103,10 @@ export type CarSim = {
 /**
  * The car for a page engine and the model's wheel centres (Marker_Wheel_*, in the body's frame). Each mount sits so
  * that at rest, with its spring carrying its share of the weight, its ray meets the ground at the model's ground
- * (y = 0) under the wheel: the body then rests at REST_HEIGHT, level, and the wheels where the model has them. The
- * page engine starts afresh (R33): in neutral, idling, its wheels still, whatever an earlier car left it doing.
+ * (y = 0) under the wheel: the body then rests at REST_HEIGHT, level, and the wheels where the model has them. It
+ * only reads the page engine, so it can be made during a render; the car starts it with `restartEngine` (R39).
  */
 export function createCarSim(wasm: P60Exports, wheels: readonly Vec3[]): CarSim {
-  wasm.drive_init();
   const mass = wasm.p60_constant(P60_CONSTANT.mass);
   const reach = wasm.p60_constant(P60_CONSTANT.suspensionRest) + wasm.p60_constant(P60_CONSTANT.tyreRadius);
   const axle = (a: number, b: number) => (wheels[a]![2] + wheels[b]![2]) / 2;
@@ -124,6 +123,14 @@ export function createCarSim(wasm: P60Exports, wheels: readonly Vec3[]): CarSim 
     sag,
     wheels: wheels.map(() => ({ steer: 0, spin: 0, lift: 0 })),
   };
+}
+
+/**
+ * Starts the page engine afresh (R33): in neutral, idling, its wheels still, whatever an earlier car left it doing. A
+ * mounted car does it once, in an effect (R39), and again when R puts it back on the road.
+ */
+export function restartEngine(sim: CarSim): void {
+  sim.wasm.drive_init();
 }
 
 /** The chassis collider's mass properties, as @react-three/rapier's `massProperties` (and Rapier's) take them. */

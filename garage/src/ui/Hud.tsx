@@ -13,6 +13,8 @@ export function Hud() {
   const dispatch = useGarage((state) => state.dispatch);
   const inside = useGarage((state) => state.inside);
   const xray = useGarage((state) => state.xray);
+  // Driving out: the buttons stay in view, the Drive out button showing the world loading, but rest until it opens.
+  const leaving = useGarage((state) => state.mode === 'drive');
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -34,7 +36,7 @@ export function Hud() {
           ))}
         </ol>
       </nav>
-      <div className="hud-actions">
+      <div className="hud-actions" inert={leaving}>
         <button type="button" className="hud-button" onClick={() => dispatch(hoodOpen ? { type: 'close-hood' } : { type: 'select-car', id: 'hood' })}>
           {hoodOpen ? 'Close the hood' : 'Open the hood'}
         </button>

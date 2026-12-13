@@ -172,19 +172,28 @@ export function Shelf({ position, rotationY = 0 }: Placed) {
   );
 }
 
-export function RollerDoor({ position, map }: { position: Vec3; map: Texture }) {
+/** A roller door, `lift()` of the way up (0 shut, 1 open): its slats slide up and roll away into the drum at the top. */
+export function RollerDoor({ position, map, lift }: { position: Vec3; map: Texture; lift?: () => number }) {
   const slats = 30;
   const slat = 0.115;
   const width = 5;
   const mesh = useRef<InstancedMesh>(null);
-  useLayoutEffect(() => {
+  const shown = useRef(-1);
+  const place = (up: number) => {
+    if (up === shown.current) return;
+    shown.current = up;
     const matrix = new Matrix4();
-    for (let i = 0; i < slats; i++) mesh.current!.setMatrixAt(i, matrix.makeTranslation(0, slat / 2 + i * slat, 0));
+    for (let i = 0; i < slats; i++) {
+      const y = slat / 2 + (i + up * slats) * slat;
+      mesh.current!.setMatrixAt(i, y < slats * slat ? matrix.makeTranslation(0, y, 0) : matrix.makeScale(0, 0, 0));
+    }
     mesh.current!.instanceMatrix.needsUpdate = true;
-  }, []);
+  };
+  useLayoutEffect(() => place(0), []);
+  useFrame(() => place(lift?.() ?? 0));
   return (
     <group position={position}>
-      <instancedMesh ref={mesh} args={[undefined, undefined, slats]} receiveShadow>
+      <instancedMesh ref={mesh} args={[undefined, undefined, slats]} receiveShadow frustumCulled={false}>
         <boxGeometry args={[width, slat * 0.92, 0.04]} />
         <meshStandardMaterial color="#5f6670" map={map} roughness={0.6} metalness={0.6} />
       </instancedMesh>

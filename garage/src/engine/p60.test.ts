@@ -84,6 +84,12 @@ describe('p60.wasm', () => {
     expect(io()[DRIVE_IO.auto]).toBe(1);
     expect(io()[DRIVE_IO.rpm]).toBe(wasm.p60_constant(P60_CONSTANT.idleRpm));
     expect(io()[DRIVE_IO.gear]).toBe(0);
+    // The garage hands its engine over at its revs (Drive out), kept between idle and the limiter.
+    wasm.drive_start(4321);
+    expect([io()[DRIVE_IO.rpm], io()[DRIVE_IO.gear]]).toEqual([4321, 0]);
+    wasm.drive_start(0);
+    expect(io()[DRIVE_IO.rpm]).toBe(wasm.p60_constant(P60_CONSTANT.idleRpm));
+    wasm.drive_init();
 
     // Full lock at rest is 0.6 rad; meanwhile the idle control holds the throttle open a little.
     io()[DRIVE_IO.steer] = 1;
