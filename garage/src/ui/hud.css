@@ -109,8 +109,8 @@ body:has(.radio) .engine-dock { max-width: calc(100% - 436px); }
 .engine-look-buttons { display: flex; gap: 4px; flex: 1; }
 .engine-turbo[aria-pressed='true'] { border-color: var(--amber); background: rgba(255, 179, 92, 0.22); }
 .label-short { display: none; }
-/* Drive out: the end of the dock on a computer. While Mumbai loads the button fills up with how far it has come. */
-.engine-drive:disabled { cursor: progress; background: linear-gradient(90deg, rgba(61, 123, 255, 0.4) var(--progress, 0%), var(--panel) 0); }
+/* Drive out: the end of the dock on a computer. While Mumbai loads it cancels, and fills up with how far it has come. */
+.engine-drive.is-loading { background: linear-gradient(90deg, rgba(61, 123, 255, 0.4) var(--progress, 0%), var(--panel) 0); }
 /* The fade between the garage and the drive world, over everything on the page but the footer. */
 .curtain { position: fixed; inset: 0; z-index: 45; background: #000; opacity: 0; pointer-events: none; transition: opacity 0.4s; }
 .curtain.is-dark { opacity: 1; pointer-events: auto; }
@@ -174,12 +174,11 @@ body:has(.radio) .engine-dock { max-width: calc(100% - 436px); }
   .hud-actions .engine-look .hud-button { padding-left: 7px; padding-right: 7px; }
   .tach { width: 84px; padding: 4px 9px; }
   .tach-reading { font-size: 14px; }
-  /* Drive out sits apart, top right beside the title, so the dock keeps to two rows below the engine's markers; the
-     radio, docked over the title, covers it too. */
-  .hud-actions .engine-drive { position: fixed; top: max(16px, env(safe-area-inset-top)); right: 16px; }
-  body:has(.radio) .hud-actions .engine-drive { display: none; }
+  /* Drive out sits apart, top right beside the title, so the dock keeps to two rows below the engine's markers; with
+     the radio docked over the title, just below it (--covered-top is the radio's bottom). */
+  .hud-actions .engine-drive { position: fixed; top: max(16px, env(safe-area-inset-top), calc(var(--covered-top, 0px) + 8px)); right: 16px; }
 }
-/* Touch controls of the drive world: bottom corners only (slider left; pedals right, handbrake over the brake pedal, camera over the throttle's), the top corners and bottom centre are the HUD's. */
+/* Touch controls of the drive world: bottom corners only (slider left, with Reset (R) a thumb's stretch above it so steering can't catch it; pedals right, handbrake over the brake pedal, camera over the throttle's), the top corners and bottom centre are the HUD's. */
 .touch { position: absolute; inset: 0; z-index: 12; pointer-events: none; user-select: none; -webkit-user-select: none; }
 .touch > * { pointer-events: auto; touch-action: none; -webkit-touch-callout: none; }
 .touch-slider { position: absolute; left: max(16px, env(safe-area-inset-left)); bottom: max(24px, env(safe-area-inset-bottom)); width: clamp(96px, min(38vw, 100vw - 184px), 280px); height: 72px; border: 1px solid var(--line); background: var(--panel); backdrop-filter: blur(8px); }
@@ -193,6 +192,7 @@ body:has(.radio) .engine-dock { max-width: calc(100% - 436px); }
 .touch-button, .touch-camera { position: absolute; display: grid; place-items: center; width: 56px; height: 56px; border: 1px solid var(--line); background: var(--panel); backdrop-filter: blur(8px); color: var(--ink); font: 600 12px/1.1 var(--font); letter-spacing: 0.06em; text-align: center; text-transform: uppercase; }
 .touch-handbrake { right: calc(max(16px, env(safe-area-inset-right)) + 72px); bottom: calc(max(24px, env(safe-area-inset-bottom)) + 142px); }
 .touch-camera { right: max(16px, env(safe-area-inset-right)); bottom: calc(max(24px, env(safe-area-inset-bottom)) + 182px); cursor: pointer; }
+.touch-reset { left: max(16px, env(safe-area-inset-left)); bottom: calc(max(24px, env(safe-area-inset-bottom)) + 96px); cursor: pointer; }
 .touch-button .touch-knob { display: none; }
 /* The drive world's HUD: the dash top left, Settings and Garage top right, OpenStreetMap's credit in the bottom left
    corner (under the touch controls on a touch screen, over a settings sheet), the keyboard's controls above it on a
@@ -225,4 +225,21 @@ body:has(.drive-dash):has(.touch) .credits { top: calc(max(16px, env(safe-area-i
   .drive-actions .hud-button { padding: 8px 12px; font-size: 13px; }
   .drive-actions kbd, .drive-hint { display: none; }
   body:has(.drive-dash) .credits, body:has(.drive-dash):has(.touch) .credits { top: calc(max(16px, env(safe-area-inset-top)) + 100px); bottom: auto; padding: 1px 6px; background: var(--panel); }
+}
+/* The radio while driving (R42): the same player, placed for the drive world. It keeps its 200 x 200 player clear of
+   the HUD: on a computer under the dash; on a phone narrowed to the player, under the dash, with the garage's credits
+   moved below it; on a phone held landscape, between the dash and the buttons. */
+body:has(.drive-dash) .radio { top: calc(max(16px, env(safe-area-inset-top)) + 58px); bottom: auto; }
+@media (max-width: 720px), (max-height: 500px) {
+  body:has(.drive-dash) .radio { right: auto; width: 213px; padding: 4px 4px 4px 6px; }
+  body:has(.drive-dash) .radio-icon { width: 36px; height: 36px; }
+  body:has(.drive-dash) .radio-eyebrow { display: none; }
+  body:has(.drive-dash) .radio-player { margin-top: 4px; }
+}
+@media (max-width: 720px) {
+  body:has(.drive-dash) .radio { top: calc(max(16px, env(safe-area-inset-top)) + 74px); left: 12px; }
+  body:has(.drive-dash):has(.radio) .credits { top: calc(max(16px, env(safe-area-inset-top)) + 334px); right: auto; left: 12px; }
+}
+@media (min-width: 721px) and (max-height: 500px) {
+  body:has(.drive-dash) .radio { top: max(8px, env(safe-area-inset-top)); left: 330px; }
 }

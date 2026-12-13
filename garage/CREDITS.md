@@ -14,7 +14,7 @@ The radio plays songs from the *Need for Speed: Most Wanted* (2005) soundtrack b
 
 The streets, buildings and coastline of the drive world are built from OpenStreetMap data, © OpenStreetMap contributors, available under the Open Database License (ODbL 1.0): https://www.openstreetmap.org/copyright. The baked files in `public/world/mumbai/` are a derived database under the same licence; the dated extract they come from is `world/mumbai/osm/`, and `npm run bake:world` (`tools/bake-world.ts`) makes them.
 
-- The sky, sea and light rig are from runek (https://github.com/nullorder/runek), MIT licence, copied into `src/world/runek/` with local changes.
+- The sky, sea and light rig are from runek (https://github.com/nullorder/runek), Copyright (c) 2026 nullorder, MIT licence, copied into `src/world/runek/` with local changes; the licence and the changes are in `src/world/runek/LICENSE`.
 - osm2streets (https://github.com/a-b-street/osm2streets), Apache-2.0, through its `osm2streets-js` package, is used by the bake tool at build time; none of it ships with the page.
 
 ## Everything else

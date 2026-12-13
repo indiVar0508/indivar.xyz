@@ -1,11 +1,32 @@
 import { MeshReflectorMaterial } from '@react-three/drei';
-import { useMemo } from 'react';
-import { Color, Float32BufferAttribute, PlaneGeometry } from 'three';
+import { useFrame } from '@react-three/fiber';
+import { useEffect, useMemo, useRef } from 'react';
+import { Color, Float32BufferAttribute, PlaneGeometry, type BufferGeometry, type Mesh } from 'three';
+import { QA } from '../qa';
 import { useGarage } from '../state/store';
 import { departing } from './departure';
 import { ROOM, TUBES } from './layout';
 import { CorrugatedWall, HangingTube, OilDrum, RollerDoor, Shelf, TireStack, ToolChest, Workbench } from './props';
 import { garageTextures } from './textures';
+
+/**
+ * Night outside, behind the door: a dark sky over a street lit orange, there only while the door is up (Drive out), so
+ * the shut door's slats show the back wall through their gaps as they always have.
+ */
+function Outside({ geometry }: { geometry: BufferGeometry }) {
+  const mesh = useRef<Mesh>(null);
+  useFrame(() => {
+    mesh.current!.visible = departing().door > 0;
+  });
+  useEffect(() => {
+    if (QA) Object.assign(window, { garageOutside: () => mesh.current?.visible ?? false });
+  }, []);
+  return (
+    <mesh ref={mesh} position={[0, 1.73, ROOM.back + 0.03]} geometry={geometry} visible={false}>
+      <meshBasicMaterial vertexColors />
+    </mesh>
+  );
+}
 
 export function Garage() {
   const textures = useMemo(garageTextures, []);
@@ -58,10 +79,7 @@ export function Garage() {
       </mesh>
       <CorrugatedWall width={depth} height={ROOM.height} position={[ROOM.halfWidth, 0, zMid]} rotationY={-Math.PI / 2} map={textures.wall} />
       <CorrugatedWall width={depth} height={ROOM.height} position={[-ROOM.halfWidth, 0, zMid]} rotationY={Math.PI / 2} map={textures.wall} />
-      {/* Night outside, behind the door, seen as it goes up (Drive out): a dark sky over a street lit orange. */}
-      <mesh position={[0, 1.73, ROOM.back + 0.03]} geometry={outside}>
-        <meshBasicMaterial vertexColors />
-      </mesh>
+      <Outside geometry={outside} />
       <RollerDoor position={[0, 0, ROOM.back + 0.06]} map={textures.door} lift={() => departing().door} />
       <Workbench position={[7.95, 0, -2.2]} rotationY={-Math.PI / 2} />
       <ToolChest position={[8.0, 0, 1.6]} rotationY={-Math.PI / 2} />

@@ -73,15 +73,22 @@ describe('useGarage', () => {
     const before = performance.now();
     s.driveOut();
     const out = useGarage.getState();
-    expect(out).toMatchObject({ mode: 'drive', view: SHOWROOM, inside: false, radioOpen: false, worldProgress: 0, driveError: null });
+    // The radio plays on while driving (R42).
+    expect(out).toMatchObject({ mode: 'drive', view: SHOWROOM, inside: false, radioOpen: true, worldProgress: 0, driveError: null });
     expect(out.leftAt).toBeGreaterThanOrEqual(before);
     expect(out.leftAt).toBeLessThanOrEqual(performance.now());
     // Pressed again on the way out, it changes nothing.
     s.setWorldProgress(0.4);
     s.driveOut();
     expect(useGarage.getState()).toMatchObject({ leftAt: out.leftAt, worldProgress: 0.4 });
+    const back = performance.now();
     s.backToGarage();
     expect(useGarage.getState()).toMatchObject({ mode: 'garage', driveError: null });
+    // When it came back: the car rolls back onto the rollers from where it had got to.
+    expect(useGarage.getState().backAt).toBeGreaterThanOrEqual(back);
+    const { backAt } = useGarage.getState();
+    s.backToGarage('late');
+    expect(useGarage.getState().backAt).toBe(backAt);
   });
 
   it('comes back from a world that failed to open with why', () => {

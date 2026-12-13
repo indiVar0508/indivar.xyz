@@ -9,6 +9,7 @@ import { useGarage } from './state/store';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import { Hud } from './ui/Hud';
 import { Loader } from './ui/Loader';
+import { RadioDock } from './ui/RadioDock';
 
 // The drive world and its physics load only from here, in their own chunk. React keeps a failed load's error, so after
 // one the next Drive out starts a new one.
@@ -52,7 +53,7 @@ function worldFailed(error: unknown) {
 }
 
 /**
- * The garage, and Drive out (spec 2026-11-28 §4): one canvas at a time. Drive out raises the door while the world
+ * The garage, and Drive out (spec 2026-11-28 §4): one canvas at a time, and the radio playing on across both. Drive out raises the door while the world
  * loads, hidden, behind the garage; once the door is up and the world has drawn, the picture fades to black, the
  * garage's canvas and HUD go, and the world fades in. Garage fades back the same way. A world that fails to open
  * leaves the garage as it was, with a short message in the dock.
@@ -95,11 +96,16 @@ export function App() {
     return () => clearTimeout(timer);
   }, [back]);
 
+  // The radio is mounted here once, outside both canvases' trees, so it plays on through Drive out and back: its
+  // YouTube iframe is never moved in the page (that would reload it), only placed by CSS for the garage or the world.
   if (DRIVE) {
     return (
-      <Suspense fallback={null}>
-        <QaDriveWorld quality={quality} />
-      </Suspense>
+      <>
+        <Suspense fallback={null}>
+          <QaDriveWorld quality={quality} />
+        </Suspense>
+        <RadioDock />
+      </>
     );
   }
   const { backToGarage, setWorldProgress } = useGarage.getState();
@@ -132,6 +138,7 @@ export function App() {
         </>
       )}
       <Loader />
+      <RadioDock />
       <div className={dark ? 'curtain is-dark' : 'curtain'} aria-hidden="true" />
     </>
   );

@@ -46,6 +46,7 @@ const CONTROLS: Record<string, string[]> = {
   throttle: ['touch-pedal', 'touch-pedal-throttle'],
   handbrake: ['touch-button', 'touch-handbrake'],
   camera: ['touch-button', 'touch-camera'],
+  reset: ['touch-button', 'touch-reset'],
 };
 
 describe.each([[320, 568], [360, 740], [400, 800], [390, 844], [844, 390]])('touch controls at %i x %i', (width, height) => {

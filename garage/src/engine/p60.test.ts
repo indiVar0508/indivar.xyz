@@ -89,6 +89,13 @@ describe('p60.wasm', () => {
     expect([io()[DRIVE_IO.rpm], io()[DRIVE_IO.gear]]).toEqual([4321, 0]);
     wasm.drive_start(0);
     expect(io()[DRIVE_IO.rpm]).toBe(wasm.p60_constant(P60_CONSTANT.idleRpm));
+    // The automatic box turns the car round with the brake held over halfway at a standstill, and says it is reversing.
+    expect([wasm.p60_constant(P60_CONSTANT.stoppedSpeed), wasm.p60_constant(P60_CONSTANT.turnPedal)]).toEqual([0.5, 0.5]);
+    expect(io()[DRIVE_IO.backward]).toBe(0);
+    io()[DRIVE_IO.brake] = 1;
+    step(0.6);
+    expect([io()[DRIVE_IO.backward], io()[DRIVE_IO.gear]]).toEqual([1, -1]);
+    io()[DRIVE_IO.brake] = 0;
     wasm.drive_init();
 
     // Full lock at rest is 0.6 rad; meanwhile the idle control holds the throttle open a little.

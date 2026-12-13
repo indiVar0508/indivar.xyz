@@ -148,18 +148,28 @@ function GearControls() {
 
 /**
  * Drive out (spec 2026-11-28 §4): starts the engine if it is off, and the door goes up while Mumbai loads, with how far
- * it has come shown on the button. On a phone it sits apart, top right, so the dock keeps to two rows.
+ * it has come shown on the button, which cancels it until it opens (as Esc does). On a phone it sits apart, top right
+ * (below the radio when that is docked there), so the dock keeps to two rows.
  */
 function DriveOut({ stopped }: { stopped: boolean }) {
   const leaving = useGarage((state) => state.mode === 'drive');
   const progress = Math.round(useGarage((state) => state.worldProgress) * 100);
-  const drive = () => {
+  const coveredTop = useGarage((state) => state.coveredTop);
+  const press = () => {
+    const { driveOut, backToGarage } = useGarage.getState();
+    if (leaving) return backToGarage();
     if (stopped) void startEngine();
-    useGarage.getState().driveOut();
+    driveOut();
   };
   return (
-    <button type="button" className="hud-button engine-drive" aria-label={leaving ? `Loading Mumbai, ${progress}%` : 'Drive out'} disabled={leaving} style={{ '--progress': `${progress}%` } as CSSProperties} onClick={drive}>
-      {leaving ? `Mumbai ${progress}%` : <Label long="Drive out" short="Drive" />}
+    <button
+      type="button"
+      className={leaving ? 'hud-button engine-drive is-loading' : 'hud-button engine-drive'}
+      aria-label={leaving ? `Cancel: Mumbai ${progress}% loaded` : 'Drive out'}
+      style={{ '--progress': `${progress}%`, '--covered-top': `${coveredTop}px` } as CSSProperties}
+      onClick={press}
+    >
+      {leaving ? <Label long={`Cancel · Mumbai ${progress}%`} short={`Cancel ${progress}%`} /> : <Label long="Drive out" short="Drive" />}
     </button>
   );
 }
@@ -175,6 +185,8 @@ export function EngineDock() {
   const driveError = useGarage((state) => state.driveError);
   // With the hood open, outside the x-ray, the clutch and gearbox are hidden behind the engine.
   const inGear = useGarage((state) => state.gear > 0 && isHoodOpen(state.view));
+  // Driving out, looking inside rests: the camera is on the door.
+  const leaving = useGarage((state) => state.mode === 'drive');
   const stopped = engine === 'off' || engine === 'stopping';
   const hint = turbo ? 'Game turbo kit fitted. It’s only in Most Wanted: the real P60B40 has no turbo.' : inGear && !(inside && showsGearbox(xray)) ? 'Look inside the gearbox to watch it change gear.' : '';
   return (
@@ -195,7 +207,7 @@ export function EngineDock() {
           <GearControls />
         </Suspense>
       )}
-      <div className="engine-look" role="group" aria-label="Look inside">
+      <div className="engine-look" role="group" aria-label="Look inside" inert={leaving}>
         <span className="engine-look-caption" aria-hidden="true">Look inside</span>
         <div className="engine-look-buttons">
           {LOOKS.map(({ xray: id, name, long, short }) => (

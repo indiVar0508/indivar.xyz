@@ -1,6 +1,6 @@
 // Controls as pure state: no React, no browser. Key events are plain events on an EventTarget, as the page's window is.
 import { describe, expect, it } from 'vitest';
-import { consumeActions, createKeys, createPad, createTouch, mergeInputs, touchDown, touchMove, touchUp, writeInputs } from './input';
+import { consumeActions, createKeys, createPad, createTouch, holdToTurn, mergeInputs, touchDown, touchMove, touchUp, writeInputs } from './input';
 import { DRIVE_IO } from '../engine/p60';
 
 const key = (target: EventTarget, type: 'keydown' | 'keyup', k: string, extra: object = {}) =>
@@ -220,5 +220,52 @@ describe('writeInputs and dispose', () => {
     key(s.target, 'keydown', 'c');
     expect(merged(s).throttle).toBe(0);
     expect(consumeActions(s.keys)).toEqual([]);
+  });
+});
+
+describe('turning round on a touch screen', () => {
+  // The crate turns the car round when its brake (the accelerator, while reversing) is held over halfway at a
+  // standstill; a thumb low on a pedal never reaches that, so a pressed pedal does at a standstill.
+  const turn = { stopped: 0.5, pedal: 0.5 };
+  const low = (control: 'brake' | 'throttle') => {
+    const touch = createTouch();
+    touchDown(touch, 1, control, 0.1);
+    return touch;
+  };
+  const inputs = (touch: ReturnType<typeof createTouch>) => mergeInputs(createKeys(new EventTarget()).state, null, touch);
+
+  it('holds the brake past the turn at a standstill, going forward, however low the thumb', () => {
+    const touch = low('brake');
+    expect(holdToTurn(inputs(touch), touch, { speed: 0.2, backward: false }, turn).brake).toBeGreaterThan(turn.pedal);
+  });
+
+  it('keeps the thumb’s analogue braking while the car moves', () => {
+    const touch = low('brake');
+    expect(holdToTurn(inputs(touch), touch, { speed: 3, backward: false }, turn).brake).toBeCloseTo(0.1, 6);
+    expect(holdToTurn(inputs(touch), touch, { speed: -3, backward: true }, turn).brake).toBeCloseTo(0.1, 6);
+  });
+
+  it('while reversing, the accelerator is the one that turns it back, and the brake drives as the thumb has it', () => {
+    const gas = low('throttle');
+    expect(holdToTurn(inputs(gas), gas, { speed: 0, backward: true }, turn)).toMatchObject({ brake: 0 });
+    expect(holdToTurn(inputs(gas), gas, { speed: 0, backward: true }, turn).throttle).toBeGreaterThan(turn.pedal);
+    const brake = low('brake');
+    expect(holdToTurn(inputs(brake), brake, { speed: 0, backward: true }, turn).brake).toBeCloseTo(0.1, 6);
+  });
+
+  it('leaves the pedals alone with no thumb on them, and the accelerator going forward', () => {
+    const none = createTouch();
+    expect(holdToTurn(inputs(none), none, { speed: 0, backward: false }, turn)).toMatchObject({ throttle: 0, brake: 0 });
+    const gas = low('throttle');
+    expect(holdToTurn(inputs(gas), gas, { speed: 0, backward: false }, turn).throttle).toBeCloseTo(0.1, 6);
+  });
+});
+
+describe('touch actions', () => {
+  it('the reset button asks for the same action as R, once', () => {
+    const touch = createTouch();
+    touch.actions.push('reset');
+    expect(consumeActions({ state: touch })).toEqual(['reset']);
+    expect(consumeActions({ state: touch })).toEqual([]);
   });
 });

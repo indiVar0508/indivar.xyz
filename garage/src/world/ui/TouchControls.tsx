@@ -1,5 +1,5 @@
-// The phone's controls (spec 2026-11-28 §4, §10): a steering slider on the left, brake and throttle pedals on the
-// right, a handbrake and a camera button. They write a TouchState (input.ts), which mergeInputs reads each physics
+// The phone's controls (spec 2026-11-28 §4, §10): a steering slider on the left with Reset above it, brake and
+// throttle pedals on the right, a handbrake and a camera button. They write a TouchState (input.ts), which mergeInputs reads each physics
 // step; nothing here re-renders while driving. Every finger is tracked by its pointer id, so steering and a pedal work
 // together. The pedals are analogue: the further up the pedal the thumb is, the more of it. Targets are 56-76 px wide
 // (WCAG 2.5.8 asks 24), and the top corners and bottom centre stay clear for the HUD.
@@ -65,7 +65,7 @@ function Control({ touch, control, place, className, label, children }: { touch:
 
 const hold: Place = () => 1;
 
-/** The controls, on touch devices only. `onCamera` is the camera button's one press. */
+/** The controls, on touch devices only. `onCamera` is the camera button's one press; Reset asks for R's action. */
 export function TouchControls({ touch, onCamera }: { touch: TouchState; onCamera: () => void }) {
   if (!useTouchDevice()) return null;
   return (
@@ -73,6 +73,9 @@ export function TouchControls({ touch, onCamera }: { touch: TouchState; onCamera
       <Control touch={touch} control="steer" place={sliderAt} className="touch-slider" label="Steer" />
       <button type="button" className="touch-camera" onClick={onCamera}>
         Camera
+      </button>
+      <button type="button" className="touch-button touch-reset" aria-label="Back on the road" onClick={() => touch.actions.push('reset')}>
+        Reset
       </button>
       <Control touch={touch} control="handbrake" place={hold} className="touch-button touch-handbrake" label="Handbrake">
         Hand

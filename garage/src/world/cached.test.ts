@@ -20,3 +20,13 @@ describe('cached', () => {
     expect(calls).toBe(2);
   });
 });
+
+describe('cached, unfinished', () => {
+  it('forgets a load that hasn’t finished when a new world opens (a stalled one the last world gave up on)', async () => {
+    let calls = 0;
+    const file = cached(() => (++calls === 1 ? new Promise<number>(() => undefined) : Promise.resolve(calls)));
+    void file.get();
+    file.retry();
+    await expect(file.get()).resolves.toBe(2);
+  });
+});

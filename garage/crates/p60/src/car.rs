@@ -82,10 +82,11 @@ const SLIDE_SPEED: f32 = 5.0;
 /// or engages after `LAUNCH_SECONDS` regardless.
 const LAUNCH_RPM: f32 = 3_500.0;
 const LAUNCH_SECONDS: f32 = 0.3;
-/// The brake held more than half way for this long (s) at a standstill, below `STOPPED_SPEED` (m/s), turns the car
-/// round.
+/// The brake held more than `TURN_PEDAL` of the way for this long (s) at a standstill, below `STOPPED_SPEED` (m/s),
+/// turns the car round.
 const TURN_SECONDS: f32 = 0.5;
-const STOPPED_SPEED: f32 = 0.5;
+pub const STOPPED_SPEED: f32 = 0.5;
+pub const TURN_PEDAL: f32 = 0.5;
 /// A pedal pressed less than this counts as released.
 const PEDAL: f32 = 0.05;
 
@@ -240,7 +241,7 @@ impl AutoBox {
         }
         let pressed = go > PEDAL;
         let stopped = speed.abs() < STOPPED_SPEED;
-        self.hold = if stopped && stop > 0.5 && !pressed { self.hold + dt } else { 0.0 };
+        self.hold = if stopped && stop > TURN_PEDAL && !pressed { self.hold + dt } else { 0.0 };
         if self.hold >= TURN_SECONDS && drive.set_reverse(!self.backward) {
             self.backward = !self.backward;
             self.hold = 0.0;

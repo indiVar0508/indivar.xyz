@@ -1,10 +1,10 @@
 import { useFrame, useThree } from '@react-three/fiber';
 import { resolveWorldTime, sunState, useSun, World } from '@runek/core';
-import { Suspense, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { Suspense, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Object3D, type Group } from 'three';
 import { audio } from '../audio/controller';
 import { engineLive } from '../audio/engineSound';
-import { DRIVE_IO, instantiateP60, p60Bytes } from '../engine/p60';
+import { DRIVE_IO, instantiateP60, P60_CONSTANT, p60Bytes } from '../engine/p60';
 import { QA } from '../qa';
 import type { Quality } from '../state/quality';
 import { Area, area, areaFiles, useArea } from './Area';
@@ -12,7 +12,7 @@ import { cached } from './cached';
 import { Car, DrivePhysics, type CarHandle } from './Car';
 import { driveIo } from './carPhysics';
 import { ChaseCamera } from './ChaseCamera';
-import { consumeActions, createKeys, createPad, createTouch, mergeInputs, writeInputs, type PadState, type TouchState } from './input';
+import { consumeActions, createKeys, createPad, createTouch, holdToTurn, mergeInputs, writeInputs, type PadState, type TouchState } from './input';
 import { useWorldQa } from './qa';
 import { LightRig } from './runek/LightRig';
 import { Ocean } from './runek/Ocean';
@@ -74,6 +74,9 @@ type DriveWorldProps = {
  */
 export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgress }: DriveWorldProps) {
   useState(retryLoads);
+  // A failure the world finds outside a render (its WebGL context lost, its shaders not compiling) goes to the error
+  // boundary around it, as a failed load does: thrown from here.
+  const [failure, setFailure] = useState<unknown>(null);
   const [stage, setStage] = useState<Stage>('loading');
   const [exiting, setExiting] = useState(false);
   const live = stage === 'drawn' && !waiting && !exiting;
@@ -107,8 +110,20 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
     return () => clearInterval(timer);
   }, [stage, onProgress]);
 
+  // A lost WebGL context (a phone short of GPU memory, a GPU reset) means nothing more is drawn, and a world still
+  // compiling would never be ready. Heard from the stage, capturing, so from the moment the canvas exists. R3F loses the
+  // context on purpose as the world closes, after this has stopped listening.
+  const stageRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const stage = stageRef.current!;
+    const lost = () => setFailure(new Error('The drive world lost its WebGL context'));
+    stage.addEventListener('webglcontextlost', lost, true);
+    return () => stage.removeEventListener('webglcontextlost', lost, true);
+  }, []);
+
+  if (failure) throw failure;
   return (
-    <div className="stage" style={waiting ? { visibility: 'hidden' } : undefined}>
+    <div ref={stageRef} className="stage" style={waiting ? { visibility: 'hidden' } : undefined}>
       {/* The canvas suspends on its own (Rapier, the area, the car), without hiding the HUD and the credit. */}
       <Suspense fallback={null}>
         <World
@@ -128,7 +143,7 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
             <Suspense fallback={null}>
               <Area />
               <Driving live={live} settings={settings} touch={touch} dash={dash} onCamera={toggleCamera} onSettings={toggleSettings} />
-              <WorldReady onCompiled={() => setStage((now) => (now === 'loading' ? 'compiled' : now))} onDrawn={drawn} />
+              <WorldReady onCompiled={() => setStage((now) => (now === 'loading' ? 'compiled' : now))} onDrawn={drawn} onFailed={setFailure} />
             </Suspense>
           </DrivePhysics>
         </World>
@@ -227,7 +242,9 @@ function Driving({ live, settings, touch, dash, onCamera, onSettings }: DrivingP
   // Before the frame's physics steps.
   useFrame(() => {
     pad.current = readPad(firstPad());
-    for (const action of keys.current ? consumeActions(keys.current) : []) {
+    const touched = consumeActions({ state: touch });
+    if (!keys.current) return;
+    for (const action of [...consumeActions(keys.current), ...touched]) {
       if (action === 'reset') car.current?.reset(area);
       else if (action === 'camera') onCamera();
       else onSettings();
@@ -245,8 +262,11 @@ function Driving({ live, settings, touch, dash, onCamera, onSettings }: DrivingP
   }, -1);
 
   const auto = settings.gearbox === 'automatic' ? 1 : 0;
+  const turn = useMemo(() => ({ stopped: wasm.p60_constant(P60_CONSTANT.stoppedSpeed), pedal: wasm.p60_constant(P60_CONSTANT.turnPedal) }), [wasm]);
   const inputs = (io: Float32Array) => {
-    if (keys.current) writeInputs(io, mergeInputs(keys.current.state, pad.current, touch));
+    // The state is the last step's: how fast the car goes, and which way the automatic box has it.
+    const car = { speed: io[DRIVE_IO.speed]!, backward: io[DRIVE_IO.backward] === 1 };
+    if (keys.current) writeInputs(io, holdToTurn(mergeInputs(keys.current.state, pad.current, touch), touch, car, turn));
     io[DRIVE_IO.auto] = auto;
   };
 
@@ -280,12 +300,15 @@ function Headlights() {
  * the scene needs off the main thread (KHR_parallel_shader_compile), which would otherwise stall the first frame for
  * seconds (R38), then waits for that first frame and tells the garage, and tests (`data-world-ready`), it has drawn.
  */
-function WorldReady({ onCompiled, onDrawn }: { onCompiled: () => void; onDrawn: () => void }) {
+function WorldReady({ onCompiled, onDrawn, onFailed }: { onCompiled: () => void; onDrawn: () => void; onFailed: (error: unknown) => void }) {
   const { gl, scene, camera } = useThree();
   const first = useRef(true);
   useEffect(() => {
     let mounted = true;
-    void gl.compileAsync(scene, camera).then(() => mounted && onCompiled());
+    gl.compileAsync(scene, camera).then(
+      () => mounted && onCompiled(),
+      (error: unknown) => mounted && onFailed(error),
+    );
     return () => {
       mounted = false;
       delete document.body.dataset.worldReady;

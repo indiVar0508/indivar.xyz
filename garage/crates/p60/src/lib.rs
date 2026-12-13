@@ -38,7 +38,7 @@ const IO_INPUTS: usize = 0;
 const IO_CONTACTS: usize = 6;
 const IO_FORCES: usize = 26;
 const IO_STATE: usize = 38;
-const IO_LEN: usize = 50;
+const IO_LEN: usize = 51;
 
 /// The page's car (car.rs) and the array it shares with the page. Wheels go front left, front right, rear left, rear
 /// right; car.rs gives the axes and signs.
@@ -48,12 +48,13 @@ const IO_LEN: usize = 50;
 /// | 0–5 | inputs: throttle, brake, steer (−1…1), handbrake, shift (−1, 0, 1), auto (0/1) |
 /// | 6–25 | contacts ×4: hit (0/1), compression, compression_speed, forward_speed, side_speed |
 /// | 26–37 | forces ×4: suspension, forward, side |
-/// | 38–49 | state: steer angle, rpm, load, gear (−1 R, 0 N, 1–6), wheel spin ×4 (rad/s), speed (m/s), pedal, cut (0/1), clutch (N·m) |
+/// | 38–50 | state: steer angle, rpm, load, gear (−1 R, 0 N, 1–6), wheel spin ×4 (rad/s), speed (m/s), pedal, cut (0/1), clutch (N·m), backward (0/1) |
 ///
 /// The state's load is what the engine gets from the throttle and idle control (as `synth_load`). Its pedal is the
 /// accelerator as the engine takes it, before the throttle body follows it: the brake pedal while the automatic box
 /// reverses. Cut is 1 while the limiter or an upshift cuts the spark, and clutch is the torque through the clutch. The
-/// sound follows the engine from these (`synth_follow`).
+/// sound follows the engine from these (`synth_follow`). Backward is 1 while the automatic box is reversing, its pedals
+/// swapped (the brake drives, the accelerator brakes and, held at a standstill, turns the car round again).
 struct Drive {
     car: Car,
     io: [f32; IO_LEN],
@@ -108,7 +109,8 @@ impl Drive {
         let spin = car.wheels.map(|wheel| wheel.spin);
         let engine = &car.engine;
         let cut = engine.cut || engine.drive.cutting();
-        let state = [car.steer, engine.rpm, engine.effective, car.gear() as f32, spin[0], spin[1], spin[2], spin[3], car.speed, engine.pedal(), cut as u32 as f32, engine.drive.clutch];
+        let backward = car.gearbox.backward as u32 as f32;
+        let state = [car.steer, engine.rpm, engine.effective, car.gear() as f32, spin[0], spin[1], spin[2], spin[3], car.speed, engine.pedal(), cut as u32 as f32, engine.drive.clutch, backward];
         self.io[IO_STATE..].copy_from_slice(&state);
     }
 }
@@ -332,8 +334,9 @@ pub extern "C" fn drive_step(dt: f32) {
 
 /// Named constants, by index: crank radius, rod length, compression height, valve lift, valve duration, cam base
 /// radius (metres and crank degrees), idle and limiter rpm, the rear tyres' rolling radius (m), the seconds a gear
-/// change takes, the share of the clutch's torque that reaches the wheels, the suspension's rest length (m) and the
-/// car's mass (kg).
+/// change takes, the share of the clutch's torque that reaches the wheels, the suspension's rest length (m), the
+/// car's mass (kg), and the speed (m/s) below which, and the pedal (0 to 1) over which, the automatic box turns the car
+/// round.
 #[no_mangle]
 pub extern "C" fn p60_constant(id: u32) -> f32 {
     match id {
@@ -350,6 +353,8 @@ pub extern "C" fn p60_constant(id: u32) -> f32 {
         10 => drivetrain::EFFICIENCY,
         11 => car::SUSPENSION_REST,
         12 => drivetrain::MASS,
+        13 => car::STOPPED_SPEED,
+        14 => car::TURN_PEDAL,
         _ => f32::NAN,
     }
 }
@@ -362,12 +367,24 @@ mod tests {
         unsafe { *drive_io().add(IO_STATE + k) }
     }
 
+    // One test: they share the instance's car.
     #[test]
-    fn drive_start_hands_the_page_s_car_the_garage_s_revs() {
+    fn drive_start_hands_over_the_revs_and_the_state_says_when_the_box_turns_round() {
         drive_init();
         drive_start(4321.0);
         assert_eq!((state(1), state(3)), (4321.0, 0.0), "rpm, and neutral");
         drive_start(f32::NAN);
         assert_eq!(state(1), IDLE_RPM);
+
+        drive_init();
+        assert_eq!(state(12), 0.0, "going forward");
+        let io = unsafe { core::slice::from_raw_parts_mut(drive_io(), IO_LEN) };
+        io[IO_INPUTS + 1] = 1.0;
+        for _ in 0..72 {
+            drive_prepare(1.0 / 120.0);
+            drive_step(1.0 / 120.0);
+        }
+        assert_eq!((state(12), state(3)), (1.0, -1.0), "held on the brake at a standstill, it turns round into reverse");
+        assert_eq!((p60_constant(13), p60_constant(14)), (0.5, 0.5), "stopped below 0.5 m/s, on a pedal over half way");
     }
 }

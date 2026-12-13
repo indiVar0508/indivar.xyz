@@ -27,7 +27,7 @@ export type P60Exports = {
 };
 
 /** Indexes for `p60_constant`. */
-export const P60_CONSTANT = { crankRadius: 0, rodLength: 1, compressionHeight: 2, valveLift: 3, valveDuration: 4, camBaseRadius: 5, idleRpm: 6, limitRpm: 7, tyreRadius: 8, shiftSeconds: 9, efficiency: 10, suspensionRest: 11, mass: 12 } as const;
+export const P60_CONSTANT = { crankRadius: 0, rodLength: 1, compressionHeight: 2, valveLift: 3, valveDuration: 4, camBaseRadius: 5, idleRpm: 6, limitRpm: 7, tyreRadius: 8, shiftSeconds: 9, efficiency: 10, suspensionRest: 11, mass: 12, stoppedSpeed: 13, turnPedal: 14 } as const;
 
 /** Where each value sits in a kinematics frame. Cylinder indexes are 0–7 for cylinders 1–8. */
 export const FRAME = {
@@ -62,8 +62,9 @@ export const FRAME = {
  * - State: steering angle (rad), rpm, load (what the engine gets, 0 to 1), gear (−1 reverse, 0 neutral, 1–6), wheel
  *   spins (rad/s, positive rolling forward), speed over the ground (m/s), the accelerator as the engine takes it (0 to
  *   1, before the throttle body follows it: the brake pedal while the automatic box reverses), the spark cut (1 while
- *   the limiter or an upshift cuts it) and the torque through the clutch (N·m). While driving, the engine sound
- *   follows rpm, load, gear, pedal, cut and clutch (`audio.follow`).
+ *   the limiter or an upshift cuts it), the torque through the clutch (N·m), and backward (1 while the automatic box
+ *   reverses: its pedals swap, and the accelerator held at a standstill turns the car round again). While driving, the
+ *   engine sound follows rpm, load, gear, pedal, cut and clutch (`audio.follow`).
  */
 export const DRIVE_IO = {
   throttle: 0,
@@ -89,7 +90,8 @@ export const DRIVE_IO = {
   pedal: 47,
   cut: 48,
   clutch: 49,
-  length: 50,
+  backward: 50,
+  length: 51,
 } as const;
 
 /** The gearbox behind the engine, from the crate (crates/p60/src/drivetrain.rs). */

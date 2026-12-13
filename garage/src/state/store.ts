@@ -41,6 +41,8 @@ export type GarageStore = {
   mode: 'garage' | 'drive';
   /** When Drive out was last pressed (performance.now(), ms): the door and the car move from then. */
   leftAt: number;
+  /** When the garage last came back from driving out (Garage, Cancel or a failure): the car rolls home from then. */
+  backAt: number;
   /** How much of the drive world has loaded, 0 to 1, shown on the Drive out button. */
   worldProgress: number;
   /** Why the drive world didn't open, until the next Drive out. */
@@ -64,9 +66,9 @@ export type GarageStore = {
   setGear: (gear: number) => void;
   setReplay: (replay: GarageStore['replay']) => void;
   setDriveNote: (note: string | null) => void;
-  /** Out of the door: from the showroom, with the hood shut and the radio off (its player lives in the garage's HUD). */
+  /** Out of the door: from the showroom, with the hood shut. The radio plays on (R42). */
   driveOut: () => void;
-  /** Back to the garage, with why if the world failed to open. */
+  /** Back to the garage (Garage, or Cancel while the world loads), with why if the world failed to open. */
   backToGarage: (error?: string) => void;
   setWorldProgress: (progress: number) => void;
 };
@@ -97,6 +99,7 @@ export const useGarage = create<GarageStore>()((set) => ({
   replay: null,
   mode: 'garage',
   leftAt: 0,
+  backAt: 0,
   worldProgress: 0,
   driveError: null,
   dispatch: (action) =>
@@ -123,7 +126,7 @@ export const useGarage = create<GarageStore>()((set) => ({
   setDriveNote: (driveNote) => set({ driveNote }),
   setReplay: (replay) => set({ replay }),
   driveOut: () =>
-    set((state) => (state.mode === 'drive' ? state : { mode: 'drive', leftAt: performance.now(), view: SHOWROOM, inside: false, radioOpen: false, worldProgress: 0, driveError: null })),
-  backToGarage: (error) => set({ mode: 'garage', driveError: error ?? null }),
+    set((state) => (state.mode === 'drive' ? state : { mode: 'drive', leftAt: performance.now(), view: SHOWROOM, inside: false, worldProgress: 0, driveError: null })),
+  backToGarage: (error) => set((state) => (state.mode === 'garage' ? {} : { mode: 'garage', backAt: performance.now(), driveError: error ?? null })),
   setWorldProgress: (worldProgress) => set({ worldProgress }),
 }));

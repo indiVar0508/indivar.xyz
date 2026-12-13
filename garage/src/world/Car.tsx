@@ -63,11 +63,14 @@ function wheelNodes(root: Object3D): WheelNode[] {
 /**
  * The car model for the drive world: a twin of the garage's prepared model (useCarRig) with nodes of its own, since a
  * node has one parent and the garage's canvas still draws the original while the door goes up and this world loads
- * behind it. It shares the model's geometry, materials and textures, solid (not the garage's x-ray), the hood shut.
+ * behind it. It shares the model's geometry and textures, solid (not the garage's x-ray), the hood shut. Its materials
+ * are its own copies (`materials`, one per original): releasing them when the world closes then can't take away the
+ * garage's compiled programs, which a world cancelled behind the garage would otherwise make it compile again.
  */
-function twin(object: Object3D): Object3D {
+function twin(object: Object3D, materials = new Map<Material, Material>()): Object3D {
   const mesh = object as Mesh;
-  const copy = mesh.isMesh ? new Mesh(mesh.geometry, mesh.userData.solid ?? mesh.material) : new Group();
+  const own = (material: Material) => materials.get(material) ?? materials.set(material, material.clone()).get(material)!;
+  const copy = mesh.isMesh ? new Mesh(mesh.geometry, own(mesh.userData.solid ?? mesh.material)) : new Group();
   copy.name = object.name;
   copy.position.copy(object.position);
   copy.quaternion.copy(object.quaternion);
@@ -75,7 +78,7 @@ function twin(object: Object3D): Object3D {
   copy.visible = object.visible;
   copy.castShadow = mesh.userData.shadow ?? object.castShadow;
   copy.receiveShadow = object.receiveShadow;
-  for (const child of object.children) copy.add(twin(child));
+  for (const child of object.children) copy.add(twin(child, materials));
   if (copy.name === 'Hood') copy.rotation.x = 0;
   return copy;
 }

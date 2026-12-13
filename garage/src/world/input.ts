@@ -96,8 +96,8 @@ export function createKeys(target: EventTarget): { state: KeyState; dispose(): v
   };
 }
 
-/** The actions asked for since the last call, in order. */
-export function consumeActions({ state }: { state: KeyState }): Action[] {
+/** The actions asked for since the last call, in order: the keyboard's (`keys`), or the touch controls' (`{ state: touch }`). */
+export function consumeActions({ state }: { state: { actions: Action[] } }): Action[] {
   return state.actions.splice(0);
 }
 
@@ -145,10 +145,11 @@ export function createPad(): (pad: PadLike | null) => PadState | null {
 
 export type TouchControl = 'steer' | 'throttle' | 'brake' | 'handbrake';
 
-/** The touch screen: every finger down is tracked by its pointer id, so steering and a pedal work together. */
-export type TouchState = Source & { pointers: Map<number, { control: TouchControl; value: number }> };
+/** The touch screen: every finger down is tracked by its pointer id, so steering and a pedal work together. Its buttons
+ *  that aren't driving (Reset) ask for actions, as the keyboard's keys do. */
+export type TouchState = Source & { pointers: Map<number, { control: TouchControl; value: number }>; actions: Action[] };
 
-export const createTouch = (): TouchState => ({ ...empty(), pointers: new Map() });
+export const createTouch = (): TouchState => ({ ...empty(), pointers: new Map(), actions: [] });
 
 function settle(touch: TouchState): void {
   const best = (control: TouchControl) => Math.max(0, ...[...touch.pointers.values()].filter((p) => p.control === control).map((p) => p.value));
@@ -205,6 +206,17 @@ export function mergeInputs(keys: KeyState, pad: PadState | null, touch: TouchSt
     handbrake: sources.some((s) => s.handbrake) ? 1 : 0,
     shift,
   };
+}
+
+/**
+ * A pedal pressed on the touch screen at a standstill is held past the turn (`turn.pedal`, the crate's), so a thumb
+ * low on it still turns the car round: the brake going forward, the accelerator while the automatic box reverses
+ * (`car.backward`). Below `turn.stopped` (m/s) braking harder changes nothing, and moving, the pedals stay analogue.
+ */
+export function holdToTurn(inputs: Inputs, touch: TouchState, car: { speed: number; backward: boolean }, turn: { stopped: number; pedal: number }): Inputs {
+  if (Math.abs(car.speed) >= turn.stopped) return inputs;
+  const stop = car.backward ? 'throttle' : 'brake';
+  return touch[stop] > 0 ? { ...inputs, [stop]: Math.max(inputs[stop], 1) } : inputs;
 }
 
 /** Puts the inputs where the page engine reads them (`driveIo(sim)`). */

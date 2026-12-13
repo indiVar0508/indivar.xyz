@@ -220,6 +220,51 @@ test('lets go of the area when the world closes, and draws it again when it open
   expect(errors).toEqual([]);
 });
 
+/** A real touch held on `control` at `height` of the way up it (0 its foot, 1 its head) for `ms`; `during` runs just before it lifts. */
+async function holdTouch(page: Page, name: string, height: number, ms: number, during?: () => Promise<void>): Promise<void> {
+  const box = (await page.getByRole('button', { name }).boundingBox())!;
+  const cdp = await page.context().newCDPSession(page);
+  const at = { x: box.x + box.width / 2, y: box.y + box.height * (1 - height) };
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
+  await page.waitForTimeout(ms);
+  await during?.();
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+}
+
+test('reverses with the brake pedal held at a standstill, however low the thumb is on it', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'phone', 'touch controls show on touch screens');
+  const errors = await open(page);
+  const { spawn } = await area(page);
+  await expect.poll(async () => Math.abs((await position(page))[1]), { timeout: 5_000 }).toBeLessThan(0.02);
+  const [sx, , sz] = await position(page);
+  // Near the pedal's foot, where its label is: a light press. Lifted, the box goes back to neutral.
+  let gear = 0;
+  await holdTouch(page, 'Brake pedal', 0.12, 3_000, async () => {
+    gear = (await drive(page)).gear;
+  });
+  const [x, , z] = await position(page);
+  const [fx, fz] = forward(spawn.heading);
+  expect(gear).toBe(-1);
+  expect((x - sx) * fx + (z - sz) * fz).toBeLessThan(-0.5);
+  expect(errors).toEqual([]);
+});
+
+test('puts the car back on the nearest road with the touch Reset button', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'phone', 'touch controls show on touch screens');
+  const errors = await open(page);
+  const world = await area(page);
+  // Across Marine Drive onto the promenade, against the sea wall, as the R test does.
+  await holdTouch(page, 'Throttle pedal', 0.95, 7_000);
+  const [x, , z] = await position(page);
+  expect(fromRoads(world, x, z)).toBeGreaterThan(2);
+  await page.getByRole('button', { name: 'Back on the road' }).tap();
+  await expect.poll(async () => {
+    const [px, , pz] = await position(page);
+    return fromRoads(world, px, pz);
+  }).toBeLessThan(0.3);
+  expect(errors).toEqual([]);
+});
+
 // Out of the garage's door and back (spec 2026-11-28 §4 steps 1–3 and 6): from the garage itself, not the `?drive`
 // mount. Drive out starts the engine, from the click: a gesture, so the AudioContext may run.
 test.describe('out of the door and back', () => {
@@ -361,6 +406,51 @@ test.describe('out of the door and back', () => {
     await visibility(false);
     await expect.poll(async () => (await follows(page)).at(-1)).not.toBeNull();
     expect(errors).toEqual([]);
+  });
+
+  const outside = (page: Page) => page.evaluate(() => (window as unknown as { garageOutside(): boolean }).garageOutside());
+
+  test('rests with the door shut and nothing showing through its slats; the night outside shows only while it is open', async ({ page }) => {
+    const errors = await openGarage(page);
+    expect(await outside(page)).toBe(false);
+    await page.route('**/world/mumbai/area.json', () => undefined); // never answers: the world waits
+    await driveOutButton(page).click();
+    await expect.poll(() => outside(page)).toBe(true);
+    await page.getByRole('button', { name: /^Cancel/ }).click();
+    // The car rolls back onto the rollers and the door comes down, and then the night is gone again.
+    await expect.poll(() => outside(page), { timeout: 10_000 }).toBe(false);
+    expect(errors).toEqual([]);
+  });
+
+  test('cancels a Drive out that never finishes, by its button or Esc, back to the garage', async ({ page }) => {
+    const errors = await openGarage(page);
+    await page.route('**/world/mumbai/area.json', () => undefined); // a stalled download
+    for (const how of ['button', 'Escape'] as const) {
+      await driveOutButton(page).click();
+      const cancel = page.getByRole('button', { name: /^Cancel/ });
+      await expect(cancel).toBeEnabled();
+      await page.waitForTimeout(1_000); // mid-door
+      if (how === 'button') await cancel.click();
+      else await page.keyboard.press('Escape');
+      await expect(driveOutButton(page)).toBeEnabled();
+      await expect.poll(() => page.evaluate(() => (window as unknown as { garage: { getState(): { mode: string } } }).garage.getState().mode)).toBe('garage');
+      await expect(page.locator('canvas')).toHaveCount(1);
+      await expect(page.locator('.drive-dash')).toHaveCount(0);
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test('falls back to the garage when the world loses its WebGL context while it loads', async ({ page }) => {
+    const errors = await openGarage(page);
+    await page.route('**/world/mumbai/area.json', () => undefined);
+    await driveOutButton(page).click();
+    await expect(page.locator('canvas')).toHaveCount(2, { timeout: 60_000 });
+    // The world's canvas comes first on the page, under the garage's.
+    await page.evaluate(() => document.querySelector('canvas')!.getContext('webgl2')!.getExtension('WEBGL_lose_context')!.loseContext());
+    await expect(page.getByText('Couldn’t load Mumbai')).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator('canvas')).toHaveCount(1);
+    await expect(driveOutButton(page)).toBeEnabled();
+    expect(errors.filter((error) => !/drive world failed to open|lost its WebGL context|The above error occurred/.test(error))).toEqual([]);
   });
 
   test('falls back to the garage with a short message when a tile fails to load, and drives out on the next try', async ({ page }) => {
