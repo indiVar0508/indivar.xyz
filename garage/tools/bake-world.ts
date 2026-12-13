@@ -19,6 +19,7 @@ import { buildingWalls, extrudeBuildings, type Mesh } from './world/buildings.ts
 import { edgeWalls, landPolygon, seaWall } from './world/coast.ts'
 import { closeRing, flat, level, merge, triangleList } from './world/mesh.ts'
 import { readOsm } from './world/osm.ts'
+import { streetLamps } from './world/lamps.ts'
 import { pavements } from './world/pavements.ts'
 import { coverage, type Point, type Polyline } from './world/polygon.ts'
 import { AREA, placeOf, projection } from './world/project.ts'
@@ -32,7 +33,6 @@ const SNAPSHOT = join(root, 'world/mumbai/osm/marine-drive-2026-11-28.osm.gz')
 const OUT = join(root, 'public/world/mumbai')
 const ROAD_Y = 0.02
 const MARKING_Y = 0.03
-const CHURCHGATE = 621948374 // Churchgate's suburban railway=stop (platform 1), lat 18.93439: the spawn is north of it (R10)
 const UNDER_HQ = 431494611 // a service road beneath Western Railways' headquarters, which buildRoads must leave out (R15b)
 const HALF_CAR = 2.25 // m: the spawn must have road this far ahead of it and behind it
 
@@ -59,10 +59,9 @@ const shore = seaWall(osm, proj)
 const edges = edgeWalls(osm, proj)
 const portals = portalWalls(osm, proj, roads)
 const onRoad = coverage(roads.surfaces)
+const lamps = streetLamps(osm, proj, roads, footprints, land)
 
-const stop = osm.nodes.get(CHURCHGATE)
-if (stop?.tags.railway !== 'stop' || stop.tags.name !== 'Churchgate') throw new Error(`node ${CHURCHGATE} is not Churchgate's railway stop`)
-const spawn = findSpawn(osm, proj, stop.lat)
+const spawn = findSpawn(osm, proj)
 const [sx, , sz] = spawn.position
 const [fx, fz] = forward(spawn.heading)
 for (const d of [-HALF_CAR, 0, HALF_CAR]) {
@@ -142,7 +141,7 @@ const edge = Array.from({ length: 101 }, (_, k) => k / 100).flatMap((t) => {
   return [proj.toLocal(AREA.south, lon), proj.toLocal(AREA.north, lon), proj.toLocal(lat, AREA.west), proj.toLocal(lat, AREA.east)]
 })
 const areaFile: Area = {
-  version: 1,
+  version: 2,
   tile: TILE,
   bounds: {
     minX: round(Math.min(...edge.map((p) => p[0]))),
@@ -153,12 +152,19 @@ const areaFile: Area = {
   tiles: entries,
   spawn: { position: [round(sx, 3), spawn.position[1], round(sz, 3)], heading: round(spawn.heading, 4) },
   roads: centrelines.map((line) => line.map(([x, z]): [number, number] => [round(x), round(z)])),
+  roadInfo: roads.graph.edges.flatMap((edge) => [edge.dir, edge.lanesForward, edge.lanesBackward, edge.cls]),
+  lamps: lamps.flatMap((lamp) => [lamp.x, lamp.z, lamp.yaw, lamp.kind]),
   credit: CREDIT,
 }
-// One tile and one road per line, so a re-bake diffs readably.
+// One tile and one road per line, so a re-bake diffs readably; the flat arrays wrap at a readable width too.
 const lines = (list: unknown[]) => `[\n${list.map((item) => `    ${JSON.stringify(item)}`).join(',\n')}\n  ]`
-const { tiles: listed, roads: centres, ...rest } = areaFile
-const json = `{\n${Object.entries(rest).map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)},`).join('\n')}\n  "tiles": ${lines(listed)},\n  "roads": ${lines(centres)}\n}\n`
+const numbers = (list: number[], perLine: number) => {
+  const rows: string[] = []
+  for (let i = 0; i < list.length; i += perLine) rows.push(`    ${list.slice(i, i + perLine).join(', ')}`)
+  return `[\n${rows.join(',\n')}\n  ]`
+}
+const { tiles: listed, roads: centres, roadInfo, lamps: lights, ...rest } = areaFile
+const json = `{\n${Object.entries(rest).map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)},`).join('\n')}\n  "roadInfo": ${numbers(roadInfo, 16)},\n  "lamps": ${numbers(lights, 8)},\n  "tiles": ${lines(listed)},\n  "roads": ${lines(centres)}\n}\n`
 writeFileSync(join(OUT, 'area.json'), json)
 
 const MB = 1024 * 1024
@@ -172,7 +178,10 @@ console.log(`${triangles} triangles drawn, ${collisionTriangles} for collision`)
 console.log(`drawn by material: ${Object.entries(byMaterial).map(([name, n]) => `${name} ${n}`).join(', ')}`)
 console.log(`largest tile ${biggest.i}_${biggest.j}: ${(biggest.bytes / MB).toFixed(2)} MB; most triangles ${densest.i}_${densest.j}: ${densest.triangles}`)
 console.log(`${roads.graph.edges.length} roads, ${portals.length} tunnel portals walled off`)
-console.log(`spawn: way ${spawn.way} (service, ${spawn.length.toFixed(0)} m), at x ${sx.toFixed(2)}, z ${sz.toFixed(2)} (${lat.toFixed(6)}, ${lon.toFixed(6)}), heading ${((spawn.heading * 180) / Math.PI).toFixed(1)}° anticlockwise from north`)
+console.log(`spawn: way ${spawn.way} (${spawn.length.toFixed(0)} m), at x ${sx.toFixed(2)}, z ${sz.toFixed(2)} (${lat.toFixed(6)}, ${lon.toFixed(6)}), heading ${((spawn.heading * 180) / Math.PI).toFixed(1)}° anticlockwise from north`)
+const lampCounts = [0, 0, 0, 0]
+for (const lamp of lamps) lampCounts[lamp.kind]++
+console.log(`${lamps.length} lamps: ${lampCounts[0]} necklace, ${lampCounts[1]} median, ${lampCounts[2]} major, ${lampCounts[3]} minor; roads are laid out for driving on the ${roads.drivingSide.toLowerCase()}`)
 console.log(`baked in ${((performance.now() - started) / 1000).toFixed(1)} s`)
 
 execFileSync('node', [join(root, 'tools/check-assets.ts')], { stdio: 'inherit' })

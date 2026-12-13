@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeCollision, encodeCollision, forward, tileName } from './format';
+import { decodeCollision, encodeCollision, forward, lampAt, LAMPS, ROAD_CLASSES, roadInfoOf, ROAD_INFO, tileName } from './format';
 
 // Two triangles of ground, one of kerb, none of wall; x y z per vertex.
 const ground = new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, -1, 10.5, 0, 3.25, 11, 0, 3, 10, 0, 2.75]);
@@ -61,5 +61,25 @@ describe('tiles and headings', () => {
     expect([x0, z0 + 1].map((v) => Math.abs(v) < 1e-12)).toEqual([true, true]);
     const [x1, z1] = forward(Math.PI / 2);
     expect([x1 + 1, z1].map((v) => Math.abs(v) < 1e-12)).toEqual([true, true]);
+  });
+});
+
+describe('road info and lamps', () => {
+  const file = { roadInfo: [1, 3, 0, 1, 0, 2, 1, 3], lamps: [1.5, -2.25, 0.75, 0, 10, 20, -1, 2] };
+
+  it('reads one road of the parallel road info', () => {
+    expect(roadInfoOf(file, 0)).toEqual({ dir: 1, lanesForward: 3, lanesBackward: 0, cls: 1 });
+    expect(roadInfoOf(file, 1)).toEqual({ dir: 0, lanesForward: 2, lanesBackward: 1, cls: 3 });
+    expect(ROAD_INFO).toBe(4);
+  });
+
+  it('reads one lamp', () => {
+    expect(lampAt(file, 0)).toEqual({ x: 1.5, z: -2.25, yaw: 0.75, kind: 0 });
+    expect(lampAt(file, 1)).toEqual({ x: 10, z: 20, yaw: -1, kind: 2 });
+    expect(LAMPS).toBe(4);
+  });
+
+  it('names the road classes in index order', () => {
+    expect(ROAD_CLASSES).toEqual(['motorway', 'primary', 'secondary', 'tertiary', 'residential', 'service', 'living_street', 'unclassified', 'link']);
   });
 });

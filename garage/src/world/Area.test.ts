@@ -26,7 +26,7 @@ describe('trimesh', () => {
 });
 
 describe('the area in Rapier', () => {
-  it('stands the spawn on the ground, and stops the way it faces at the sea wall', () => {
+  it('stands the spawn on the ground, on Marine Drive with the sea to its left', () => {
     const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
     for (const { i, j } of area.tiles) {
       const tile = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
@@ -37,10 +37,13 @@ describe('the area in Rapier', () => {
     const [x, , z] = area.spawn.position;
     const down = world.castRay(new RAPIER.Ray({ x, y: 2, z }, { x: 0, y: -1, z: 0 }), 10, true);
     expect(down?.timeOfImpact).toBeCloseTo(2, 3);
-    // Over the kerbs (0.15 m), into the first wall: the sea wall, 83 m on, beyond Marine Drive and the promenade.
+    // Ahead is Marine Drive itself, clear of walls for at least 150 m.
     const [fx, fz] = forward(area.spawn.heading);
     const ahead = world.castRay(new RAPIER.Ray({ x, y: 0.5, z }, { x: fx, y: 0, z: fz }), 500, true);
-    expect(ahead?.timeOfImpact).toBeGreaterThan(70);
-    expect(ahead?.timeOfImpact).toBeLessThan(90);
+    expect(ahead?.timeOfImpact).toBeGreaterThan(150);
+    // To the car's left is Back Bay: the sea wall, across the promenade, within 60 m.
+    const left = world.castRay(new RAPIER.Ray({ x, y: 0.5, z }, { x: fz, y: 0, z: -fx }), 60, true);
+    expect(left?.timeOfImpact).toBeGreaterThan(10);
+    expect(left?.timeOfImpact).toBeLessThan(60);
   });
 });

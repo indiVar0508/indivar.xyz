@@ -7,7 +7,7 @@ const tiles: WorldTileFacts[] = [
   { name: '-1_0', bytes: 90_000, meshes: { ground: 20, seawall: 80, barrier: 12 }, ground: 20 },
 ];
 const area: Area = {
-  version: 1,
+  version: 2,
   tile: 256,
   bounds: { minX: -1200, maxX: 1200, minZ: -2050, maxZ: 2050 },
   tiles: [
@@ -16,6 +16,8 @@ const area: Area = {
   ],
   spawn: { position: [100, 0.5, 200], heading: 1.5 },
   roads: [[[0, 0], [10, 0]]],
+  roadInfo: [1, 1, 0, 5],
+  lamps: [0, 0, 0, 0],
   credit: '© OpenStreetMap contributors',
 };
 const tile = (name: string, change: Partial<WorldTileFacts>) => tiles.map((t) => (t.name === name ? { ...t, ...change } : t));
@@ -65,5 +67,10 @@ describe('world asset contract', () => {
     expect(worldAssetErrors({ area, tiles: tile('-1_0', { meshes: { ground: 20, sea: 80, barrier: 12 } }) })).toEqual(['tile -1_0 has a mesh named sea']);
     expect(worldAssetErrors({ area: { ...area, spawn: { position: [5000, 0.5, 0], heading: 0 } }, tiles })).toEqual(['the spawn is outside the area']);
     expect(worldAssetErrors({ area: { ...area, roads: [] }, tiles })).toEqual(['area.json has no roads']);
+  });
+
+  it('refuses road info that does not match the roads, and lamps that are not whole', () => {
+    expect(worldAssetErrors({ area: { ...area, roadInfo: [1, 1, 0] }, tiles })).toEqual(['area.json has 3 road info values; 1 roads need 4']);
+    expect(worldAssetErrors({ area: { ...area, lamps: [0, 0, 0] }, tiles })).toEqual(['area.json has 3 lamp values; they are 4 per lamp']);
   });
 });

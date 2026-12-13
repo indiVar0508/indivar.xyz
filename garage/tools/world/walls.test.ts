@@ -16,7 +16,19 @@ const nodes = new Map<number, OsmNode>([
 ])
 const at = (id: number): Point => proj.toLocal(nodes.get(id)!.lat, nodes.get(id)!.lon)
 const way = (id: number, ids: number[], tags: Tags) => ({ id, nodes: ids, tags })
-const edge = (from: Point, to: Point): RoadEdge => ({ from: 0, to: 0, lanes: 2, oneway: false, points: [from, to] })
+const edge = (from: Point, to: Point): RoadEdge => ({
+  from: 0,
+  to: 0,
+  way: 10,
+  highway: 'residential',
+  lanes: 2,
+  oneway: false,
+  dir: 0,
+  lanesForward: 1,
+  lanesBackward: 1,
+  cls: 4,
+  points: [from, to],
+})
 // A road 6 m wide along the meridian, from z0 to z1 (z1 north of z0, so smaller).
 const strip = (z0: number, z1: number): Polygon => [[at(1)[0] - 3, z0], [at(1)[0] + 3, z0], [at(1)[0] + 3, z1], [at(1)[0] - 3, z1]]
 

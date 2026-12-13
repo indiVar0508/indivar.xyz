@@ -15,16 +15,19 @@
 // dead-end service roads under 30 m, and anything cut off from the main network. A road without a surface has no
 // place in the graph (the reset key snaps the car onto it).
 //
-// osm2streets 0.1.4 picks the driving side from the country at the area's south-west corner, which here is the
-// Arabian Sea, so it lays lanes out for driving on the right. India drives on the left, so its lane arrows and stop
-// lines would face the wrong way; only the centre lines and lane separators are kept as markings. Its widths are
-// in a spherical Earth's metres, so they come out up to 0.5% off in ours (6 m measures 5.97 to 6.01 m).
+// osm2streets 0.1.4 picks the driving side from the country at the area's south-west corner. Here that corner is
+// the Arabian Sea, which no country claims, so it would lay the lanes out for driving on the right; India drives on
+// the left. So the area is shifted one degree of longitude east (LON_SHIFT) for osm2streets alone: it then geocodes
+// to India, its lane arrows and stop lines face the right way, and its answers are shifted back. Only the centre
+// lines and lane separators are kept as markings. Its widths are in a spherical Earth's metres, so they come out up
+// to 0.5% off in ours (6 m measures 5.97 to 6.01 m).
 //
 // Every polygon is an outer ring, simple and counter-clockwise seen from above (see polygon.ts).
 
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { initSync, JsStreetNetwork } from 'osm2streets-js/osm2streets_js.js'
+import { ROAD_CLASSES } from '../../src/world/format.ts'
 import { clipLine, clipRing, type Vertex } from './clip.ts'
 import type { Osm, Tags } from './osm.ts'
 import { coverage, joinPolylines, lengthInside, untangle, type Point, type Polygon, type Polyline } from './polygon.ts'
@@ -35,8 +38,15 @@ export type { Point, Polygon, Polyline }
 export interface RoadEdge {
   from: number
   to: number
+  way: number // the OSM way it came from (some ways are split into pieces with negative ids)
+  highway: string
+  name?: string
   lanes: number
   oneway: boolean // if so, points run in the direction of travel
+  dir: 0 | 1 // 1 one-way along the points, 0 two-way
+  lanesForward: number
+  lanesBackward: number
+  cls: number // the index in ROAD_CLASSES
   points: Point[]
 }
 
@@ -45,6 +55,7 @@ export interface Roads {
   markings: Polygon[]
   kerbs: Polyline[] // each with the road on its left (seen from above, facing along it)
   graph: { nodes: Point[]; edges: RoadEdge[] }
+  drivingSide: string // as osm2streets read it ("Left" for India)
 }
 
 export const DRIVABLE = new Set([
@@ -57,6 +68,12 @@ const PROBE = 0.05 // metres: how far outside an edge we look for more road
 
 const UNDER = 0.01 // metres of a road inside a building footprint that put it under the building
 
+// osm2streets decides the driving side by geocoding the area's south-west corner. That corner is the Arabian Sea,
+// which no country claims, so it falls back to driving on the right. Shift every longitude east by this much for
+// osm2streets only, and shift its answers back: the area then geocodes to India and the lanes are laid out for
+// driving on the left. The shift is exactly one degree of longitude, so it changes nothing but the geocode.
+const LON_SHIFT = 1
+
 const isDrivable = (tags: Tags) =>
   DRIVABLE.has(tags.highway) && (tags.tunnel === undefined || tags.tunnel === 'no') && tags.area !== 'yes'
 const isHidden = (tags: Tags) => Number(tags.layer) < 0 || tags.covered === 'yes'
@@ -65,7 +82,7 @@ export function buildRoads(osm: Osm, proj: Projection, area: Area = AREA, buildi
   const under = underAny(buildings)
   const line = (way: Way) => way.nodes.flatMap((id) => osm.nodes.get(id) ?? []).map((n) => proj.toLocal(n.lat, n.lon))
   const ways = drivableWays(osm, (way) => isHidden(way.tags) && under(line(way)))
-  const { plain, markings } = runOsm2streets(toXml(ways, osm), area)
+  const { plain, markings, drivingSide } = runOsm2streets(toXml(ways, osm), area)
   const polygons = (fc: FeatureCollection, keep: (f: Feature) => boolean) =>
     fc.features
       .filter((f) => f.geometry.type === 'Polygon' && keep(f))
@@ -82,6 +99,7 @@ export function buildRoads(osm: Osm, proj: Projection, area: Area = AREA, buildi
     markings: polygons(markings, (f) => MARKINGS.has(f.properties.type)),
     kerbs: kerbsOf(surfaces, onRoad, inArea),
     graph: graphOf(ways, osm, proj, area, onRoad),
+    drivingSide,
   }
 }
 
@@ -120,7 +138,7 @@ function toXml(ways: Way[], osm: Osm): string {
       if (written.has(id)) continue
       written.add(id)
       const node = osm.nodes.get(id)!
-      out.push(`<node id="${id}" lat="${node.lat}" lon="${node.lon}"/>`)
+      out.push(`<node id="${id}" lat="${node.lat}" lon="${node.lon + LON_SHIFT}"/>`)
     }
   }
   for (const way of ways) {
@@ -147,13 +165,13 @@ let wasmReady = false
 
 // osm2streets logs its progress and warnings (hundreds of lines for the real area) to the console; they are
 // kept quiet, and the last of them are put in the error if it fails.
-function runOsm2streets(xml: string, area: Area): { plain: FeatureCollection; markings: FeatureCollection } {
+function runOsm2streets(xml: string, area: Area): { plain: FeatureCollection; markings: FeatureCollection; drivingSide: string } {
   if (!wasmReady) {
     initSync(readFileSync(createRequire(import.meta.url).resolve('osm2streets-js/osm2streets_js_bg.wasm')))
     wasmReady = true
   }
   const { west, south, east, north } = area
-  const ring = [[west, south], [east, south], [east, north], [west, north], [west, south]]
+  const ring = [[west + LON_SHIFT, south], [east + LON_SHIFT, south], [east + LON_SHIFT, north], [west + LON_SHIFT, north], [west + LON_SHIFT, south]]
   const clip = { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [ring] } }] }
   const options = { debug_each_step: false, dual_carriageway_experiment: false, sidepath_zipping_experiment: false, inferred_sidewalks: false, osm2lanes: false }
 
@@ -164,13 +182,25 @@ function runOsm2streets(xml: string, area: Area): { plain: FeatureCollection; ma
   let network: JsStreetNetwork | undefined
   try {
     network = new JsStreetNetwork(xml, JSON.stringify(clip), options)
-    return { plain: JSON.parse(network.toGeojsonPlain()), markings: JSON.parse(network.toLaneMarkingsGeojson()) }
+    return {
+      plain: unshift(JSON.parse(network.toGeojsonPlain())),
+      markings: unshift(JSON.parse(network.toLaneMarkingsGeojson())),
+      drivingSide: JSON.parse(network.toJson()).config.driving_side,
+    }
   } catch (e) {
     throw new Error(`osm2streets failed: ${String(e)}\n${said.slice(-20).join('\n')}`)
   } finally {
     Object.assign(console, { log, info, warn, error, debug })
     network?.free()
   }
+}
+
+// osm2streets' GeoJSON, put back where it is: every longitude one degree west again.
+function unshift(fc: FeatureCollection): FeatureCollection {
+  for (const feature of fc.features) {
+    feature.geometry.coordinates = feature.geometry.coordinates.map((ring) => ring.map(([lon, lat]) => [lon - LON_SHIFT, lat]))
+  }
+  return fc
 }
 
 // A kerb is where the road surface ends: each polygon edge is walked in short steps, and a step is kerb if just
@@ -226,14 +256,40 @@ function underAny(buildings: Polygon[]): (line: Point[]) => boolean {
 }
 
 // One-way and lane count as a driver reads them. `lanes` is a minimum (research §5), and a two-way road has at
-// least one each way.
-function traffic(tags: Tags): { oneway: boolean; reverse: boolean; lanes: number } {
+// least one each way. The lanes each way come from the OSM `lanes` tag when there is one (split evenly, an odd lane
+// going forward), else from the road's class.
+function traffic(tags: Tags): { oneway: boolean; reverse: boolean; lanes: number; lanesForward: number; lanesBackward: number } {
   const reverse = tags.oneway === '-1'
   const implied = tags.highway === 'motorway' || tags.junction === 'roundabout' || tags.junction === 'circular'
   const oneway = reverse || ['yes', 'true', '1'].includes(tags.oneway) || (tags.oneway === undefined && implied)
   const tagged = Number.parseInt(tags.lanes ?? '', 10)
   const least = oneway ? 1 : 2
-  return { oneway, reverse, lanes: tagged > 0 ? Math.max(tagged, least) : least }
+  const lanes = tagged > 0 ? Math.max(tagged, least) : least
+  const defaults = laneDefaults(tags.highway, oneway)
+  const [forward, backward] =
+    tagged > 0
+      ? oneway
+        ? [tagged, 0]
+        : [Math.ceil(Math.max(tagged, 2) / 2), Math.floor(Math.max(tagged, 2) / 2)]
+      : defaults
+  return { oneway, reverse, lanes, lanesForward: forward, lanesBackward: backward }
+}
+
+// Lanes each way by class, when OSM has no `lanes` tag. One-way roads get the whole width.
+function laneDefaults(highway: string, oneway: boolean): [number, number] {
+  if (highway.endsWith('_link')) return oneway ? [1, 0] : [1, 1]
+  if (highway === 'motorway') return [3, oneway ? 0 : 2]
+  if (highway === 'primary' || highway === 'trunk') return oneway ? [3, 0] : [2, 2]
+  if (highway === 'secondary') return oneway ? [2, 0] : [1, 1]
+  return oneway ? [1, 0] : [1, 1] // tertiary, residential, unclassified, living_street, service
+}
+
+// The index of a road's class in ROAD_CLASSES; every *_link is a link, and a trunk is a primary here.
+function classOf(highway: string): number {
+  if (highway.endsWith('_link')) return ROAD_CLASSES.indexOf('link')
+  const name = highway === 'trunk' ? 'primary' : highway
+  const index = ROAD_CLASSES.indexOf(name as (typeof ROAD_CLASSES)[number])
+  return index === -1 ? ROAD_CLASSES.indexOf('residential') : index
 }
 
 // Ways split at every node they share and cut to the area; an edge is kept if at least half of its centreline,
@@ -253,7 +309,7 @@ function graphOf(ways: Way[], osm: Osm, proj: Projection, area: Area, onRoad: (p
   }
   const edges: RoadEdge[] = []
   for (const way of ways) {
-    const { oneway, reverse, lanes } = traffic(way.tags)
+    const { oneway, reverse, lanes, lanesForward, lanesBackward } = traffic(way.tags)
     let stretch: Vertex[] = []
     way.nodes.forEach((id, i) => {
       const { lat, lon } = osm.nodes.get(id)!
@@ -263,7 +319,20 @@ function graphOf(ways: Way[], osm: Osm, proj: Projection, area: Area, onRoad: (p
         if (reverse) run.reverse()
         const [from, to] = [node(run[0]), node(run[run.length - 1])]
         const inner = run.slice(1, -1).map((v) => proj.toLocal(v.lat, v.lon))
-        const edge = { from, to, lanes, oneway, points: [points[from], ...inner, points[to]] }
+        const edge = {
+          from,
+          to,
+          way: way.id,
+          highway: way.tags.highway,
+          name: way.tags.name,
+          lanes,
+          oneway,
+          dir: (oneway ? 1 : 0) as 0 | 1,
+          lanesForward,
+          lanesBackward,
+          cls: classOf(way.tags.highway),
+          points: [points[from], ...inner, points[to]],
+        }
         if (onSurface(edge.points, onRoad)) edges.push(edge)
       }
       stretch = [stretch[stretch.length - 1]]

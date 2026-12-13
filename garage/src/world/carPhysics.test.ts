@@ -241,7 +241,7 @@ describe('the car on its wheels', () => {
 
 describe('placing the car', () => {
   const area: Area = {
-    version: 1,
+    version: 2,
     tile: 256,
     bounds: { minX: -100, maxX: 100, minZ: -100, maxZ: 100 },
     tiles: [],
@@ -256,6 +256,8 @@ describe('placing the car', () => {
         [20, 30],
       ],
     ],
+    roadInfo: [0, 1, 1, 4],
+    lamps: [],
     credit: '© OpenStreetMap contributors',
   };
 

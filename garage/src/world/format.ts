@@ -8,9 +8,22 @@
 export const TILE = 256;
 export const CREDIT = '© OpenStreetMap contributors';
 
+/** The road classes the area's roads are indexed by, in `roadInfo`'s `cls` order. */
+export const ROAD_CLASSES = ['motorway', 'primary', 'secondary', 'tertiary', 'residential', 'service', 'living_street', 'unclassified', 'link'] as const;
+
+/** `roadInfo` has this many numbers per road: dir, lanes forward, lanes backward, class. */
+export const ROAD_INFO = 4;
+/** `lamps` has this many numbers per lamp: x, z, yaw, kind. */
+export const LAMPS = 4;
+
+/** One road's traffic metadata: `dir` is 1 one-way along its points, 0 two-way; `cls` indexes ROAD_CLASSES. */
+export type RoadInfo = { dir: 0 | 1; lanesForward: number; lanesBackward: number; cls: number };
+/** A street lamp: `yaw` is the direction its arm points, toward the road, as `forward(yaw)`; `kind` is 0 necklace, 1 median, 2 major road, 3 minor road. */
+export type Lamp = { x: number; z: number; yaw: number; kind: number };
+
 /** `area.json`. */
 export type Area = {
-  version: 1;
+  version: 2;
   tile: typeof TILE;
   /** The bake area's extent. */
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
@@ -24,8 +37,24 @@ export type Area = {
   spawn: { position: [number, number, number]; heading: number };
   /** Each drivable road's centreline, [x, z] in metres. */
   roads: [number, number][][];
+  /** Per road, in the same order as `roads`, ROAD_INFO numbers: direction, lanes forward, lanes backward, class. */
+  roadInfo: number[];
+  /** Street lamps, LAMPS numbers each: x, z, yaw toward the road, and kind. */
+  lamps: number[];
   credit: typeof CREDIT;
 };
+
+/** One road's traffic metadata from `roadInfo`. */
+export function roadInfoOf(area: Pick<Area, 'roadInfo'>, road: number): RoadInfo {
+  const at = road * ROAD_INFO;
+  return { dir: area.roadInfo[at] as 0 | 1, lanesForward: area.roadInfo[at + 1], lanesBackward: area.roadInfo[at + 2], cls: area.roadInfo[at + 3] };
+}
+
+/** One lamp from `lamps`. */
+export function lampAt(area: Pick<Area, 'lamps'>, index: number): Lamp {
+  const at = index * LAMPS;
+  return { x: area.lamps[at], z: area.lamps[at + 1], yaw: area.lamps[at + 2], kind: area.lamps[at + 3] };
+}
 
 export const tileName = (i: number, j: number): string => `${i}_${j}`;
 
