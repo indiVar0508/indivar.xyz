@@ -14,7 +14,7 @@ import { bucketLamps, StreetLights, type LampState } from './components/StreetLi
 import { night, type NightTier } from './night';
 import { lightWindows } from './windows';
 import { AREA_VERSION, LAMPS, checkAreaVersion, decodeCollision, TILE, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
-import { areaQa, watchTile } from './qa';
+import { areaQa, noFailed, noQueue, watchTile } from './qa';
 import { ahead, createAttacher, createCounter, createStreamer, nearSet, timeoutSignal } from './streaming';
 
 const ROOT = `${import.meta.env.BASE_URL}world/mumbai/`;
@@ -330,7 +330,9 @@ export function Area({ streaming, focus, lights }: { streaming: boolean; focus: 
       attach.stop();
       streamer.abort();
       abortLoads();
-      areaQa.queue = () => ({ queued: 0, inFlight: 0, ready: 0 });
+      // These hooks outlive the world, and their closures hold the streamer, the renderer and the scene.
+      areaQa.failed = noFailed;
+      areaQa.queue = noQueue;
     };
   }, [streaming, file, near, gl, scene, camera, focus]);
 

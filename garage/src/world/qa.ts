@@ -96,6 +96,10 @@ export interface GarageAreaQa {
 
 type Part = (BufferGeometry | Material) & { _listeners?: { dispose?: unknown[] } };
 
+/** What the hooks report once the area is gone. Made here, not where the area closes: a closure there keeps the area's renderer. */
+export const noFailed = (): string[] => [];
+export const noQueue = () => ({ queued: 0, inFlight: 0, ready: 0 });
+
 /** What the area's loading and streaming report for the hooks above. */
 export const areaQa = {
   parts: new Set<Part>(),
@@ -104,8 +108,8 @@ export const areaQa = {
   total: 0,
   loaded: () => 0,
   attached: 0,
-  failed: () => [] as string[],
-  queue: () => ({ queued: 0, inFlight: 0, ready: 0 }),
+  failed: noFailed,
+  queue: noQueue,
 };
 
 /** Watches a loaded tile's scene for tests (`window.garageArea`), with a 'dispose' listener of its own on each part. */

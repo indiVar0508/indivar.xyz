@@ -15,6 +15,7 @@ import { GearboxLabels, type ShownChange } from './GearboxLabels';
 import { DriveSpin } from './gears';
 import { poseDrivetrain, prepareDrivetrain, setDriveGlow } from './prepareDrivetrain';
 import { replayCue, replayPose, replaySeconds, type Change, type ReplayPose, type ReplayStep } from './shiftReplay';
+import { useReleaseOnUnmount } from '../releaseGltf';
 
 export const DRIVETRAIN_URL = `${import.meta.env.BASE_URL}models/drivetrain.glb`;
 
@@ -34,6 +35,7 @@ type Replay = { change: Change; elapsed: number; step: ReplayStep | null | undef
 function Model({ car }: { car: CarRig }) {
   const gltf = useLoader(GLTFLoader, DRIVETRAIN_URL, (loader) => loader.setMeshoptDecoder(MeshoptDecoder));
   const box = use(loadKinematics()).gearbox;
+  useReleaseOnUnmount(gltf.scene);
   const rig = useMemo(() => prepareDrivetrain(gltf.scene, box), [gltf, box]);
   const spin = useMemo(() => new DriveSpin(box), [box]);
   const drive = useGarage((state) => isDriveView(state.view) || (state.inside && isHoodOpen(state.view) && showsGearbox(state.xray)));

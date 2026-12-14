@@ -76,24 +76,25 @@ export function postGeometry(): BufferGeometry {
   return merged;
 }
 
-let postShared: BufferGeometry | null = null;
-const POST = () => (postShared ??= postGeometry());
-
-const postMaterial = new MeshStandardMaterial({ vertexColors: true, roughness: 0.65, metalness: 0.5, emissive: SODIUM, emissiveIntensity: 2.2 });
-postMaterial.onBeforeCompile = (shader) => {
-  shader.uniforms.uNight = night;
-  shader.fragmentShader = shader.fragmentShader
-    .replace('#include <common>', '#include <common>\nuniform float uNight;')
-    // Only the head (bright vertices) glows, and only at night.
-    .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance *= step(0.5, vColor.r) * uNight;');
+// The parts below are made per world (by a LampField) and disposed with it: a renderer keeps a 'dispose' listener on each
+// geometry and material it has uploaded, so module-level ones would keep every closed renderer alive.
+const makePostMaterial = () => {
+  const postMaterial = new MeshStandardMaterial({ vertexColors: true, roughness: 0.65, metalness: 0.5, emissive: SODIUM, emissiveIntensity: 2.2 });
+  postMaterial.onBeforeCompile = (shader) => {
+    shader.uniforms.uNight = night;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uNight;')
+      // Only the head (bright vertices) glows, and only at night.
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance *= step(0.5, vColor.r) * uNight;');
+  };
+  postMaterial.customProgramCacheKey = () => 'garage-lamp-post';
+  return postMaterial;
 };
-postMaterial.customProgramCacheKey = () => 'garage-lamp-post';
 
 // ---- glows: a quad per lamp, billboarded in the vertex shader, never smaller than a few pixels ----
 
-const glowUniforms = { uNight: night, uPixel: { value: 0.002 } };
-const glowMaterial = new ShaderMaterial({
-  uniforms: glowUniforms,
+const makeGlowMaterial = () => new ShaderMaterial({
+  uniforms: { uNight: night, uPixel: { value: 0.002 } },
   vertexShader: /* glsl */ `
     attribute vec3 aHead;
     attribute vec2 aSize; // the glow's size in metres, and its least size on the screen in pixels
@@ -127,9 +128,8 @@ const glowMaterial = new ShaderMaterial({
 
 // ---- pools: a soft round decal of light on the road under a lamp ----
 
-const poolUniforms = { uNight: night, uRange: { value: 250 } };
-const poolMaterial = new ShaderMaterial({
-  uniforms: poolUniforms,
+const makePoolMaterial = () => new ShaderMaterial({
+  uniforms: { uNight: night, uRange: { value: 250 } },
   vertexShader: /* glsl */ `
     uniform float uRange;
     varying vec2 vUv;
@@ -162,7 +162,7 @@ const poolMaterial = new ShaderMaterial({
 });
 
 const QUAD = new PlaneGeometry(1, 1);
-const FLAT = new PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
+const makeFlat = () => new PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
 
 /** Lamp indices by the tile they stand in. */
 export function bucketLamps(lamps: number[]): Map<string, number[]> {
@@ -195,6 +195,11 @@ class LampField {
   private glowCount = 0;
   private added = new Set<string>();
   private glowGeometry = new InstancedBufferGeometry();
+  private postGeometry = postGeometry();
+  private flat = makeFlat();
+  private postMaterial = makePostMaterial();
+  glowMaterial = makeGlowMaterial();
+  poolMaterial = makePoolMaterial();
   private heads: InstancedBufferAttribute;
   private sizes: InstancedBufferAttribute;
 
@@ -207,7 +212,7 @@ class LampField {
     this.tier = tier;
     this.buckets = buckets;
     const capacity = lamps.length / LAMPS;
-    this.pools = new InstancedMesh(FLAT, poolMaterial, capacity);
+    this.pools = new InstancedMesh(this.flat, this.poolMaterial, capacity);
     this.pools.count = 0;
     const sizes = new Map<string, number>();
     for (let index = 0; index < capacity; index++) {
@@ -216,7 +221,7 @@ class LampField {
     }
     for (const [key, size] of sizes) {
       const [bi, bj] = key.split('_').map(Number);
-      const mesh = new InstancedMesh(POST(), postMaterial, size);
+      const mesh = new InstancedMesh(this.postGeometry, this.postMaterial, size);
       mesh.count = 0;
       const centre = new Vector3((bi! + 0.5) * BLOCK, 4, (bj! + 0.5) * BLOCK);
       const radius = BLOCK * Math.SQRT1_2 + 12;
@@ -231,7 +236,7 @@ class LampField {
     this.glowGeometry.setAttribute('aHead', this.heads);
     this.glowGeometry.setAttribute('aSize', this.sizes);
     this.glowGeometry.instanceCount = 0;
-    this.glows = new Mesh(this.glowGeometry, glowMaterial);
+    this.glows = new Mesh(this.glowGeometry, this.glowMaterial);
     this.glows.renderOrder = 2;
     this.pools.renderOrder = 1;
     // Glows and pools are one cheap mesh each, and are not culled; the posts (40 triangles each) are, by block.
@@ -277,6 +282,11 @@ class LampField {
     for (const { mesh } of this.blocks.values()) mesh.dispose();
     this.pools.dispose();
     this.glowGeometry.dispose();
+    this.postGeometry.dispose();
+    this.flat.dispose();
+    this.postMaterial.dispose();
+    this.glowMaterial.dispose();
+    this.poolMaterial.dispose();
     nightQa.instances = 0;
   }
 }
@@ -301,13 +311,13 @@ export function StreetLights({ lamps, tiles, tier, state }: { lamps: number[]; t
     state.live = new Set(tiles);
   }, [tiles, field, state]);
   useEffect(() => {
-    poolUniforms.uRange.value = tier.poolRange;
-  }, [tier]);
+    field.poolMaterial.uniforms.uRange!.value = tier.poolRange;
+  }, [tier, field]);
   // Metres per pixel at a distance of one metre: the glows' least size is in pixels of the screen. And glows and pools
   // are for the night.
   useFrame(({ camera: view }) => {
     field.cull(view.position, night.value > 0.5 ? Infinity : 600);
-    glowUniforms.uPixel.value = 2 / ((camera as { projectionMatrix: Matrix4 }).projectionMatrix.elements[5]! * size.height);
+    field.glowMaterial.uniforms.uPixel!.value = 2 / ((camera as { projectionMatrix: Matrix4 }).projectionMatrix.elements[5]! * size.height);
     field.glows.visible = field.pools.visible = night.value > 0.01;
   });
   return (
@@ -333,9 +343,11 @@ type Slot = { emitter: LightEmitter | null; lamp: number; target: number; fade: 
 function LampLight({ index, slots }: { index: number; slots: RefObject<Slot[]> }) {
   const emitter = useLight({ kind: 'point', color: LIGHT.color, intensity: 0, distance: LIGHT.reach, decay: 2 });
   useEffect(() => {
-    slots.current![index]!.emitter = emitter;
+    const slot = slots.current?.[index];
+    if (slot) slot.emitter = emitter;
     return () => {
-      slots.current![index]!.emitter = null;
+      const slot = slots.current?.[index];
+      if (slot) slot.emitter = null;
     };
   }, [emitter, index, slots]);
   return <object3D ref={emitter.ref as RefObject<Object3D>} />;

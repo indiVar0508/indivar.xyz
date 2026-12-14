@@ -6,6 +6,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { getKtx2Loader } from './loaders';
 import { prepareCar, type CarRig } from './prepareCar';
+import { useReleaseOnUnmount } from '../releaseGltf';
 
 export const CAR_URL = `${import.meta.env.BASE_URL}models/m3-gtr.glb`;
 
@@ -16,5 +17,6 @@ export function useCarRig(): CarRig {
     loader.setKTX2Loader(getKtx2Loader(gl));
     loader.setMeshoptDecoder(MeshoptDecoder);
   });
+  useReleaseOnUnmount(gltf.scene);
   return useMemo(() => prepareCar(gltf.scene), [gltf]);
 }

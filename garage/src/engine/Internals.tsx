@@ -12,6 +12,7 @@ import { insideLive } from './live';
 import { slowStep } from './motion';
 import { FRAME, loadKinematics } from './p60';
 import type { EngineRig } from './prepareEngine';
+import { useReleaseOnUnmount } from '../releaseGltf';
 
 export const INTERNALS_URL = `${import.meta.env.BASE_URL}models/p60b40-internals.glb`;
 
@@ -59,6 +60,7 @@ function oilJets(): FlowPath[] {
 function MovingParts({ rig }: { rig: EngineRig }) {
   const gltf = useLoader(GLTFLoader, INTERNALS_URL, (loader) => loader.setMeshoptDecoder(MeshoptDecoder));
   const kinematics = use(loadKinematics());
+  useReleaseOnUnmount(gltf.scene);
   const parts = useMemo(() => prepareInternals(gltf.scene), [gltf]);
   const flows = useMemo(() => {
     const engine = [...Object.values(rig.parts).flatMap(readFlows), ...readFlows(parts.root), ...sprayAndSparks(rig, parts), ...oilJets()];

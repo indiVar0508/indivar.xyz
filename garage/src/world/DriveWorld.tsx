@@ -147,7 +147,9 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
   const clock = useMemo(() => (settings.time === 'live' ? clockOf(liveHours(new Date())) : CLOCKS[settings.time]), [settings.time, tick]);
   const day = sunState(resolveWorldTime(clock).hours).day;
   const { dark, moon } = useMemo(() => ({ dark: nightFactor(settings.time), moon: moonSky(settings.time) }), [settings.time, tick]);
-  const tier = useMemo(() => nightTier(quality, typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches), [quality]);
+  // Fixed for this world: its light count sizes the light pool and the lamps' slots, and the garage's frame monitor can
+  // still drop the tier while the world loads behind the door.
+  const [tier] = useState(() => nightTier(quality, typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches));
   const [lampState] = useState<LampState>(createLampState);
   const fog = useMemo(() => {
     const color = new Color(DAY_HAZE).lerp(new Color(NIGHT_SKY), dark);

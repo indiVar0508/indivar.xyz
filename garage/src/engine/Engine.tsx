@@ -17,6 +17,7 @@ import { prepareEngine, setHighlight, setXray } from './prepareEngine';
 import { beltStep, butterflyAngle } from './motion';
 import { newShake, stepShake } from './shake';
 import { TurboKit } from './TurboKit';
+import { useReleaseOnUnmount } from '../releaseGltf';
 
 const PART_IDS = new Set<string>(ENGINE_PARTS);
 
@@ -46,6 +47,7 @@ export function Engine({ origin, hood, hotspots }: { origin: Vec3; hood: Object3
     loader.setKTX2Loader(getKtx2Loader(gl));
     loader.setMeshoptDecoder(MeshoptDecoder);
   });
+  useReleaseOnUnmount(gltf.scene);
   const rig = useMemo(() => prepareEngine(gltf.scene), [gltf]);
   const view = useGarage((state) => state.view);
   const open = isHoodOpen(view);
