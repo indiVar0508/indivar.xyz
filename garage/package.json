@@ -17,6 +17,7 @@
     "build:engine": "node tools/build-engine.ts",
     "check:bundle": "node tools/check-bundle.ts",
     "qa": "playwright test",
+    "perf": "node tools/perf.ts",
     "build:wasm": "node tools/build-wasm.ts",
     "build:internals": "node tools/build-internals.ts",
     "build:turbo": "node tools/build-turbo.ts",
