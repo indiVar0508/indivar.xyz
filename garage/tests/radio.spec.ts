@@ -156,3 +156,81 @@ test('offers YouTube itself when the player can’t load', async ({ page }) => {
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute('href', /^https:\/\/www\.youtube\.com\/watch_videos\?video_ids=MhrjEWSkznM,/);
 });
+
+// R42: the radio plays on while driving. Its YouTube iframe is made once and never moved in the page (moving an iframe
+// reloads it), only placed differently by CSS, and in the drive world it stays visible and uncovered, clear of the HUD.
+
+type Box = { name: string; left: number; right: number; top: number; bottom: number };
+const overlap = (a: Box, b: Box) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+const boxes = (page: Page, selector: string): Promise<Box[]> =>
+  page.locator(selector).evaluateAll((elements) =>
+    elements
+      .filter((element) => getComputedStyle(element).display !== 'none')
+      .map((element) => {
+        const { left, right, top, bottom } = element.getBoundingClientRect();
+        return { name: element.className, left, right, top, bottom };
+      }),
+  );
+const HUD = '.drive-credit, .drive-dash, .drive-actions, .drive-hint, .touch > *, footer.credits';
+
+/** The radio's player is on screen, at least 200 x 200, uncovered, and the radio clear of the drive world's HUD. */
+async function radioClear(page: Page, size: string): Promise<void> {
+  const player = (await frame(page).boundingBox())!;
+  expect(player.width, `player width at ${size}`).toBeGreaterThanOrEqual(200);
+  expect(player.height, `player height at ${size}`).toBeGreaterThanOrEqual(200);
+  expect(await playerUncovered(page), `player uncovered at ${size}`).toBe(true);
+  const [radio] = await boxes(page, '.radio');
+  const { width, height } = page.viewportSize()!;
+  expect(radio!.left >= 0 && radio!.top >= 0 && radio!.right <= width && radio!.bottom <= height, `radio on screen at ${size}`).toBe(true);
+  for (const box of await boxes(page, HUD)) expect(overlap(radio!, box), `radio and ${box.name} at ${size}`).toBe(false);
+}
+
+test('plays on through Drive out and back: the same player, visible and uncovered in the world', async ({ page }, info) => {
+  test.setTimeout(300_000);
+  const { errors } = await open(page);
+  await page.getByRole('button', { name: 'Most Wanted radio' }).click();
+  await expect(frame(page)).toHaveCount(1);
+  await expect.poll(() => store(page).then((state) => state.radioOpen)).toBe(true);
+  await page.evaluate(() => Object.assign(window, { radioFrame: document.querySelector('.radio-player iframe') }));
+  const same = () => page.evaluate(() => document.querySelector('.radio-player iframe') === (window as unknown as { radioFrame: Element }).radioFrame);
+  const players = () => page.evaluate(() => (window as unknown as { fakePlayers: unknown[] }).fakePlayers.length);
+  // Drive out stays in reach with the radio open, on a phone too.
+  const driveOut = page.getByRole('button', { name: 'Drive out', exact: true });
+  await expect(driveOut).toBeVisible();
+  expect(await driveOut.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  })).toBe(true);
+  await driveOut.click();
+  await expect(page.locator('.drive-dash')).toBeVisible({ timeout: 120_000 });
+  await expect(page.locator('.curtain.is-dark')).toHaveCount(0);
+  expect(await same()).toBe(true);
+  expect(await players()).toBe(1);
+  await radioClear(page, info.project.name);
+  await page.screenshot({ path: info.outputPath('radio-world.png') });
+  await page.getByRole('button', { name: 'Garage', exact: true }).click();
+  await expect(driveOut).toBeEnabled({ timeout: 60_000 });
+  await expect(page.locator('.curtain.is-dark')).toHaveCount(0);
+  expect(await same()).toBe(true);
+  expect(await players()).toBe(1);
+  expect(await playerUncovered(page)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('keeps the player clear of the drive world’s HUD and touch controls at phone and landscape sizes', async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.route('https://www.youtube.com/iframe_api', (route) => route.fulfill({ contentType: 'text/javascript', body: FAKE_IFRAME_API }));
+  await page.goto('./?qa&drive&quality=low');
+  await expect(page.locator('body')).toHaveAttribute('data-world-ready', 'true');
+  await page.evaluate(() => (window as unknown as { garage: { getState(): { setRadioOpen(open: boolean): void } } }).garage.getState().setRadioOpen(true));
+  await expect(frame(page)).toHaveCount(1);
+  const sizes = info.project.name === 'phone' ? [[320, 568], [360, 740], [400, 800], [390, 844], [844, 390]] : [[1512, 789], [1440, 900], [1024, 768]];
+  for (const [width, height] of sizes) {
+    await page.setViewportSize({ width: width!, height: height! });
+    await page.waitForTimeout(300);
+    if (info.project.name === 'phone') await expect(page.locator('.touch')).toBeVisible();
+    await radioClear(page, `${width}x${height}`);
+  }
+  expect(errors).toEqual([]);
+});

@@ -21,9 +21,12 @@ function fakeCar(omit?: string): Group {
   const wheels: Record<string, [number, number, number]> = { FL: [0.8, 0.32, 1.45], FR: [-0.8, 0.32, 1.45], RL: [0.8, 0.32, -1.21], RR: [-0.8, 0.32, -1.21] };
   for (const [label, position] of Object.entries(wheels)) add(root, `Marker_Wheel_${label}`, new Object3D()).position.set(...position);
   add(root, 'Marker_EngineBay', new Object3D()).position.set(0, 0.32, 1.49);
-  for (const label of ['RL', 'RR']) {
-    const wheel = add(body, `Wheel_${label}`, new Object3D());
-    wheel.position.set(...wheels[label]!);
+  for (const label of ['FL', 'FR', 'RL', 'RR']) {
+    // A front wheel steers on its own pivot, which holds the one it spins on.
+    const holder = label.startsWith('F') ? add(body, `Steer_${label}`, new Object3D()) : body;
+    holder.position.set(...wheels[label]!);
+    const wheel = add(holder, `Wheel_${label}`, new Object3D());
+    if (holder === body) wheel.position.set(...wheels[label]!);
     add(wheel, `Tyres_${label}`, new Mesh(new BoxGeometry(), new MeshStandardMaterial()));
   }
   if (omit) root.getObjectByName(omit)!.removeFromParent();

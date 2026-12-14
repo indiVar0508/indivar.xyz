@@ -7,7 +7,8 @@ import { useGarage } from '../state/store';
 /**
  * The Most Wanted radio: YouTube's player plus the song and skip buttons. YouTube's embed rules ask for a visible
  * player of at least 200 × 200 px with nothing in front of it, so the dock is portalled to <body> and stacks above
- * the HUD and the credits.
+ * the HUD and the credits. App mounts it once for the garage and the drive world alike (R42): it plays on while
+ * driving, its player never moved in the page, and hud.css places it for each.
  */
 export function RadioDock() {
   const open = useGarage((state) => state.radioOpen);

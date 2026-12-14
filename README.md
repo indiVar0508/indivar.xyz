@@ -103,6 +103,15 @@ The car sits with its rear wheels on a rolling road. With the engine running, th
 - `npm run build:drivetrain` models the clutch, gearbox, propshaft, differential and rollers with `garage/tools/blender/build_drivetrain.py` and writes `garage/public/models/drivetrain.glb`. Each disc and plate of the clutch is its own part, so the replay can spread the pack apart, far wider than a real clutch's millimetre. The tooth counts come from `p60.wasm` and the positions from the car and engine models, and `npm test` checks the gears, the axle and the rollers agree with them.
 - `npm run prepare:car` splits the rear wheels out of the car model as pivots that turn.
 
+### Driving out into Mumbai
+
+"Drive out" in the engine dock (top right on a phone) starts the engine if it is off, raises the roller door behind the car and rolls it back, and opens a drive world of South Mumbai around Marine Drive, loaded only then from its own chunk. While it loads, the same button (or Esc) cancels. The page's copy of `p60.wasm` takes over the engine at the revs it had, with the tyres, clutch and gearbox, and the engine sound follows it. The Most Wanted radio, if it is on, plays on while you drive. "Garage" goes back, the engine still running in neutral.
+
+- Keyboard: W or ↑ throttle; S or ↓ brake, then reverse once stopped; A/D or ←/→ steer; Space handbrake; E and Q change gear in manual; C camera; R back on the road; Esc settings (time of day, gearbox, camera).
+- Gamepad (standard mapping): right trigger throttle, left trigger brake, left stick steer, A handbrake, bumpers for gears. Phones get a steering slider, pedals (held at a standstill, however lightly, the brake reverses and the accelerator turns the car round again), Handbrake, Camera and Reset (R).
+- `npm run bake:world` rebuilds the area (`garage/public/world/mumbai/`, committed) from the dated OpenStreetMap extract in `garage/world/mumbai/osm/`, using osm2streets (Apache-2.0) at build time, then checks it. Builds never fetch map data.
+- The map data is © OpenStreetMap contributors, under the Open Database License (ODbL 1.0); the baked files are under the same licence. The world shows the credit, linked to https://www.openstreetmap.org/copyright, the whole time, and the garage footer and `garage/CREDITS.md` credit it with runek (MIT), whose sky, sea and light rig the world uses; runek's licence and the local changes to its copied files are in `garage/src/world/runek/LICENSE`.
+
 ### Most Wanted radio
 
 The radio streams the game's licensed songs through YouTube's embedded player, starting with "I Am Rock"; nothing is re-hosted. The song list, pinned to official artist, label or Topic uploads, is `garage/src/music/tracks.ts`. YouTube loads only after a visitor opens the radio.

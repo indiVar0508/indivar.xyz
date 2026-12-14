@@ -1,0 +1,870 @@
+//! The M3 GTR on the road, for the page's drive world: four wheels that each spin and slip, tyres that turn slip into
+//! force inside a friction circle, coil-over suspension, the viscous limited-slip differential BMW's 2001 release
+//! names, and an automatic way of working the sequential gearbox. The page ray-casts each wheel through Rapier at
+//! 120 Hz and hands the contacts here; `Car::step` runs the engine, clutch, gearbox, differential and wheels in 1 ms
+//! sub-steps and returns each wheel's forces for the page to apply to the body. The suspension, tyre, brake, steering
+//! and differential numbers are illustrative, meant to be fun and catchable rather than taken from a source.
+//!
+//! Conventions, in the chassis' frame: y up, z forward, and x completing a right-handed frame (the car's left).
+//! - A wheel's forward axis is the chassis' +z turned by the wheel's steering angle about the chassis' +y; its side
+//!   axis is the chassis' +x turned the same way. Only the front wheels steer, and a positive angle turns them
+//!   toward +x.
+//! - `Contact::forward_speed` and `side_speed` are the wheel's velocity over the ground at its contact, along those
+//!   axes: a car rolling forward at v has forward_speed +v (the ground's velocity relative to the wheel is their
+//!   negative). The page fills them from the body's motion at the wheel even when `hit` is false.
+//! - `Force::forward` and `side` push the chassis along those axes, at the contact; `Force::suspension` pushes it away
+//!   from the ground along the contact normal.
+//! - `Contact::compression` is how far the suspension is shortened from its rest length (m, never negative), and
+//!   `compression_speed` how fast it shortens (m/s, positive while compressing).
+//! - Wheels go front left, front right, rear left, rear right. Spins are rad/s, positive rolling forward.
+
+use crate::drivetrain::{overall_ratio, Axle, Drivetrain, AXLE_INERTIA, EFFICIENCY, GEARS, TYRE_RADIUS};
+use crate::engine::{Engine, Status, IDLE_RPM, LIMIT_RPM};
+use core::f32::consts::PI;
+
+pub const FL: usize = 0;
+pub const FR: usize = 1;
+pub const RL: usize = 2;
+pub const RR: usize = 3;
+
+/// Each wheel's suspension: rest length (m), spring rate (N/m), and damping in bump and rebound (N·s/m).
+pub const SUSPENSION_REST: f32 = 0.30;
+const SPRING: f32 = 60_000.0;
+const BUMP: f32 = 4_000.0;
+const REBOUND: f32 = 6_000.0;
+
+/// The tyres: friction, and the slip ratio and slip angle (rad) at which grip peaks.
+pub const MU: f32 = 1.4;
+const PEAK_SLIP_RATIO: f32 = 0.1;
+const PEAK_SLIP_ANGLE: f32 = 0.12;
+/// Below this speed (m/s) slip blends into rolling without slipping.
+pub const BLEND_SPEED: f32 = 3.0;
+/// Rolling resistance as a share of each tyre's load: the rolling road's 165 N over the car's weight.
+const ROLLING_RESISTANCE: f32 = 0.015;
+
+/// A front wheel's inertia (kg·m²). Each rear wheel turns half of the axle's, which includes the driveline.
+const FRONT_INERTIA: f32 = 1.0;
+const REAR_INERTIA: f32 = AXLE_INERTIA / 2.0;
+
+/// Each wheel's brake torque at full pedal (N·m): enough to lock it, as there is no ABS. The handbrake works the rears.
+const FRONT_BRAKE: f32 = 3_000.0;
+const REAR_BRAKE: f32 = 2_000.0;
+const HANDBRAKE: f32 = 3_000.0;
+
+/// The viscous differential's locking torque, N·m per rad/s between the rear wheels.
+const LSD: f32 = 40.0;
+
+/// Full steering lock at rest and at 200 km/h (rad), and how quickly the wheels follow the input (s).
+const LOCK: f32 = 0.6;
+const FAST_LOCK: f32 = 0.12;
+const LOCK_FALL: f32 = (LOCK / FAST_LOCK - 1.0) / (200.0 / 3.6);
+const STEER_SECONDS: f32 = 0.1;
+
+/// Sub-steps last at most this long (s); a step longer than `MAX_STEP` is cut short.
+const SUBSTEP: f32 = 0.001;
+const MAX_STEP: f32 = 0.05;
+
+/// The automatic box changes up at between `CRUISE_UP_RPM` (the throttle barely open) and `UP_RPM` (fully open), but
+/// not with the throttle shut or the brake on; it changes down below `DOWN_RPM`, and rests in neutral below `REST_RPM`
+/// in 1st with the throttle shut.
+const CRUISE_UP_RPM: f32 = 5_000.0;
+const UP_RPM: f32 = 8_000.0;
+const DOWN_RPM: f32 = 3_500.0;
+const REST_RPM: f32 = 2_000.0;
+/// At this much throttle it kicks down, a gear at a time, while the next gear down would stay under `KICKDOWN_RPM`.
+const KICKDOWN: f32 = 0.9;
+const KICKDOWN_RPM: f32 = 7_000.0;
+/// While the rear treads run this far below the road speed (a slip ratio), above `SLIDE_SPEED` (m/s), the rears are
+/// sliding: it waits for them to roll again before changing down or engaging a gear.
+const SLIDE: f32 = 0.15;
+const SLIDE_SPEED: f32 = 5.0;
+/// Pulling away, it lets the revs rise toward this at full throttle before it engages 1st (less with less throttle),
+/// or engages after `LAUNCH_SECONDS` regardless.
+const LAUNCH_RPM: f32 = 3_500.0;
+const LAUNCH_SECONDS: f32 = 0.3;
+/// The brake held more than `TURN_PEDAL` of the way for this long (s) at a standstill, below `STOPPED_SPEED` (m/s),
+/// turns the car round.
+const TURN_SECONDS: f32 = 0.5;
+pub const STOPPED_SPEED: f32 = 0.5;
+pub const TURN_PEDAL: f32 = 0.5;
+/// A pedal pressed less than this counts as released.
+const PEDAL: f32 = 0.05;
+
+/// What the driver does.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Inputs {
+    /// The accelerator and brake pedals, 0 to 1.
+    pub throttle: f32,
+    pub brake: f32,
+    /// −1 to 1, positive turning the front wheels toward the chassis' +x.
+    pub steer: f32,
+    /// 0 to 1.
+    pub handbrake: f32,
+    /// The gear lever, used without the automatic box: 1 up, −1 down, 0 at rest. Each move away from rest is one
+    /// change.
+    pub shift: i32,
+    /// The automatic box chooses the gears.
+    pub auto: bool,
+}
+
+/// What a wheel's ray found: see the module's conventions.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Contact {
+    pub hit: bool,
+    pub compression: f32,
+    pub compression_speed: f32,
+    pub forward_speed: f32,
+    pub side_speed: f32,
+}
+
+/// A wheel's push on the body (N): see the module's conventions.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Force {
+    pub suspension: f32,
+    pub forward: f32,
+    pub side: f32,
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Wheel {
+    /// rad/s, positive rolling forward.
+    pub spin: f32,
+    /// The torque the differential sends it (N·m); none at the front.
+    pub drive: f32,
+    /// Its tyre's slip ratio in the last sub-step.
+    pub slip: f32,
+}
+
+/// A tyre's slip ratio and slip angle (rad), from its contact's speed over the ground along the wheel's forward and
+/// side axes and its tread's speed (spin × radius), all m/s. Both divide by the forward speed, but never by less than
+/// `BLEND_SPEED`: below it they become slip speeds, which the tyre drives back toward rolling without slipping,
+/// rather than blowing up toward a standstill.
+pub fn slips(forward: f32, side: f32, tread: f32) -> (f32, f32) {
+    let speed = forward.abs().max(BLEND_SPEED);
+    ((tread - forward) / speed, (side / speed).atan())
+}
+
+/// A tyre's force (N) along the wheel's forward and side axes at a slip ratio, a slip angle (rad) and a load (N). Each
+/// grows linearly with its slip up to a peak, and the two together are clipped to μ × load. A positive slip ratio (the
+/// tread outrunning the ground) drives forward; the side force pushes back against the slip angle.
+pub fn tyre_force(slip_ratio: f32, slip_angle: f32, load: f32) -> (f32, f32) {
+    if load <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let (x, y) = (slip_ratio / PEAK_SLIP_RATIO, slip_angle / PEAK_SLIP_ANGLE);
+    let grip = MU * load / x.hypot(y).max(1.0);
+    (grip * x, -grip * y)
+}
+
+/// How fast `tyre_force`'s forward force grows with the slip ratio (N per unit of slip ratio).
+fn traction_slope(slip_ratio: f32, slip_angle: f32, load: f32) -> f32 {
+    if load <= 0.0 {
+        return 0.0;
+    }
+    let (x, y) = (slip_ratio / PEAK_SLIP_RATIO, slip_angle / PEAK_SLIP_ANGLE);
+    let linear = MU * load / PEAK_SLIP_RATIO;
+    let s = x.hypot(y);
+    if s <= 1.0 {
+        linear
+    } else {
+        linear * y * y / (s * s * s)
+    }
+}
+
+/// The suspension's push on the body (N): its spring, and its damper in bump or rebound. It never pulls.
+fn suspension(contact: &Contact) -> f32 {
+    if !contact.hit {
+        return 0.0;
+    }
+    let damping = if contact.compression_speed > 0.0 { BUMP } else { REBOUND };
+    (SPRING * contact.compression.max(0.0) + damping * contact.compression_speed).max(0.0)
+}
+
+/// The most the front wheels turn (rad) at a road speed (m/s): 0.6 rad at rest, falling to 0.12 rad by 200 km/h.
+pub fn steering_lock(speed: f32) -> f32 {
+    LOCK / (1.0 + LOCK_FALL * speed.abs())
+}
+
+/// A spin after friction that can change it by at most `most` this step: it slows the wheel, and holds it still once
+/// it can.
+fn brake(spin: f32, most: f32) -> f32 {
+    if spin > most {
+        spin - most
+    } else if spin < -most {
+        spin + most
+    } else {
+        0.0
+    }
+}
+
+/// The engine speed (rpm) that the road speed (m/s) asks for in a gear, whatever the wheels are doing.
+fn road_revs(speed: f32, gear: usize) -> f32 {
+    speed / TYRE_RADIUS * overall_ratio(gear) * 30.0 / PI
+}
+
+/// The engine speed the automatic box lets the revs reach before it pulls away: more with more throttle.
+fn launch_rpm(go: f32) -> f32 {
+    IDLE_RPM + (LAUNCH_RPM - IDLE_RPM) * go * go
+}
+
+/// Works the sequential gearbox and its clutch as a driver would: changes up near the limiter at full throttle and
+/// earlier when cruising, down as the revs fall or when the throttle is floored, rests in neutral instead of creeping,
+/// pulls away with the revs up, and turns the car round when the brake is held at a standstill. It judges a gear by
+/// both the road speed and the rear wheels' speed, so a lock-up or wheelspin can't lead it into one that over-revs.
+#[derive(Default)]
+pub struct AutoBox {
+    /// Reversing: the brake pedal drives and the accelerator brakes, until the car is turned round again.
+    pub backward: bool,
+    /// Seconds the brake has been held at a standstill.
+    hold: f32,
+    /// Seconds the car has waited in neutral to pull away.
+    launch: f32,
+}
+
+impl AutoBox {
+    /// The pedals as the car takes them, (drive, brake): swapped while reversing.
+    pub fn pedals(&self, throttle: f32, brake: f32) -> (f32, f32) {
+        if self.backward {
+            (brake, throttle)
+        } else {
+            (throttle, brake)
+        }
+    }
+
+    /// Chooses the gear for the pedals as `pedals` gives them (`go` drives, `stop` brakes), at the engine's speed and
+    /// the car's (m/s, forward positive).
+    pub fn choose(&mut self, drive: &mut Drivetrain, rpm: f32, speed: f32, go: f32, stop: f32, dt: f32) {
+        if drive.reverse {
+            self.backward = true;
+        } else if drive.gear > 0 {
+            self.backward = false;
+        }
+        let pressed = go > PEDAL;
+        let stopped = speed.abs() < STOPPED_SPEED;
+        self.hold = if stopped && stop > TURN_PEDAL && !pressed { self.hold + dt } else { 0.0 };
+        if self.hold >= TURN_SECONDS && drive.set_reverse(!self.backward) {
+            self.backward = !self.backward;
+            self.hold = 0.0;
+            return;
+        }
+        self.launch = if pressed && drive.gear == 0 { self.launch + dt } else { 0.0 };
+        if self.backward {
+            if pressed && !drive.reverse {
+                drive.set_reverse(true);
+            } else if !pressed && drive.reverse && rpm < REST_RPM {
+                drive.set_reverse(false);
+            }
+            return;
+        }
+        let up = CRUISE_UP_RPM + (UP_RPM - CRUISE_UP_RPM) * go;
+        // What a gear would ask of the engine: the more of the road speed's and the rear wheels' demands.
+        let revs = |drive: &Drivetrain, gear: usize| drive.road_rpm(gear).max(road_revs(speed, gear));
+        let sliding = speed > SLIDE_SPEED && drive.wheel * TYRE_RADIUS < (1.0 - SLIDE) * speed;
+        match drive.gear {
+            0 if pressed && speed > STOPPED_SPEED => {
+                // Already rolling: the lowest gear that keeps below the change-up point, once the rears roll.
+                if !sliding {
+                    let gear = (1..=GEARS).find(|&gear| revs(drive, gear) < up).unwrap_or(GEARS);
+                    drive.change(gear, true);
+                }
+            }
+            0 if pressed => {
+                // Pulling away: the revs rise first, so a hard launch spins the tyres.
+                if rpm >= launch_rpm(go) || self.launch >= LAUNCH_SECONDS {
+                    drive.shift_up();
+                }
+            }
+            0 => {}
+            gear => {
+                // Judged by what the gears ask, not the engine's own speed, which flares while the clutch is open.
+                let now = revs(drive, gear);
+                let lower = if gear > 1 { revs(drive, gear - 1) } else { f32::INFINITY };
+                let falling = now < DOWN_RPM && lower < up;
+                let kicking = go >= KICKDOWN && lower < KICKDOWN_RPM;
+                if gear == 1 && !pressed && now < REST_RPM {
+                    drive.shift_down();
+                } else if pressed && stop < PEDAL && now > up && gear < GEARS {
+                    drive.shift_up();
+                } else if !sliding && (falling || kicking) {
+                    drive.shift_down();
+                }
+            }
+        }
+    }
+}
+
+pub struct Car {
+    /// The P60, whose drivetrain (`engine.drive`) turns the rear axle through the differential.
+    pub engine: Engine,
+    pub wheels: [Wheel; 4],
+    /// The front wheels' steering angle (rad), positive toward the chassis' +x.
+    pub steer: f32,
+    /// The automatic box is choosing the gears.
+    pub auto: bool,
+    pub gearbox: AutoBox,
+    /// The car's speed over the ground at the rear wheels (m/s, forward positive), as of the last step.
+    pub speed: f32,
+    brake: f32,
+    handbrake: f32,
+    lever: i32,
+}
+
+impl Default for Car {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Car {
+    /// Standing in neutral with the engine idling, as the garage hands it over.
+    pub fn new() -> Self {
+        let mut engine = Engine::new();
+        engine.status = Status::Running;
+        engine.rpm = IDLE_RPM;
+        engine.drive.road = true;
+        Self { engine, wheels: [Wheel::default(); 4], steer: 0.0, auto: true, gearbox: AutoBox::default(), speed: 0.0, brake: 0.0, handbrake: 0.0, lever: 0 }
+    }
+
+    /// Takes the engine over from the garage as it drives out: running at `rpm`, kept between idle and the limiter,
+    /// in neutral, standing; from there its idle control brings the revs down as the garage's would.
+    pub fn start_at(&mut self, rpm: f32) {
+        self.engine.rpm = rpm.clamp(IDLE_RPM, LIMIT_RPM);
+    }
+
+    /// −1 reverse, 0 neutral, 1 to 6 the gears.
+    pub fn gear(&self) -> i32 {
+        if self.engine.drive.reverse {
+            -1
+        } else {
+            self.engine.drive.gear as i32
+        }
+    }
+
+    /// Takes the driver's inputs before a physics step of `dt` seconds: steers (less, the faster the car goes), works
+    /// the gearbox, and sets the pedals.
+    pub fn prepare(&mut self, dt: f32, inputs: Inputs) {
+        let dt = dt.clamp(0.0, MAX_STEP);
+        let aim = steering_lock(self.speed) * inputs.steer.clamp(-1.0, 1.0);
+        self.steer += (aim - self.steer) * (dt / STEER_SECONDS).min(1.0);
+        let (throttle, brake) = (inputs.throttle.clamp(0.0, 1.0), inputs.brake.clamp(0.0, 1.0));
+        self.auto = inputs.auto;
+        let drive = &mut self.engine.drive;
+        if self.auto {
+            let (go, stop) = self.gearbox.pedals(throttle, brake);
+            self.gearbox.choose(drive, self.engine.rpm, self.speed, go, stop, dt);
+        } else {
+            if inputs.shift != self.lever {
+                match inputs.shift {
+                    1 => drive.shift_up(),
+                    -1 => drive.shift_down(),
+                    _ => false,
+                };
+            }
+            // So that the automatic box, switched back on, picks up the direction the car was left in.
+            self.gearbox.backward = drive.reverse;
+        }
+        self.lever = inputs.shift;
+        let (go, stop) = if self.auto { self.gearbox.pedals(throttle, brake) } else { (throttle, brake) };
+        self.engine.set_pedal(go);
+        self.brake = stop;
+        self.handbrake = inputs.handbrake.clamp(0.0, 1.0);
+    }
+
+    /// Runs a physics step of `dt` seconds on the wheels' contacts, in sub-steps of at most 1 ms, and returns each
+    /// wheel's push on the body: its suspension's, and its tyre's averaged over the step.
+    pub fn step(&mut self, dt: f32, contacts: &[Contact; 4]) -> [Force; 4] {
+        let dt = dt.clamp(0.0, MAX_STEP);
+        let n = ((dt / SUBSTEP).ceil() as usize).max(1);
+        let h = dt / n as f32;
+        self.speed = 0.5 * (contacts[RL].forward_speed + contacts[RR].forward_speed);
+        let loads = contacts.map(|contact| suspension(&contact));
+        let mut forces = loads.map(|load| Force { suspension: load, forward: 0.0, side: 0.0 });
+        for _ in 0..n {
+            for (force, (forward, side)) in forces.iter_mut().zip(self.substep(h, contacts, &loads)) {
+                force.forward += forward / n as f32;
+                force.side += side / n as f32;
+            }
+        }
+        forces
+    }
+
+    /// One sub-step: each tyre's force at its wheel's spin, then the wheels' new spins. Returns the tyres' forces.
+    fn substep(&mut self, h: f32, contacts: &[Contact; 4], loads: &[f32; 4]) -> [(f32, f32); 4] {
+        let mut tyres = [(0.0, 0.0); 4];
+        // How fast each tyre's torque on its wheel grows with the wheel's spin (N·m per rad/s). Adding h × this to the
+        // wheel's inertia steps the spin implicitly against the tyre, so a light wheel on a stiff tyre stays stable.
+        let mut stiffness = [0.0; 4];
+        // The torque the brakes and rolling resistance can put against each wheel's spin (N·m).
+        let mut friction = [0.0; 4];
+        for i in 0..4 {
+            let (contact, load, wheel) = (&contacts[i], loads[i], &mut self.wheels[i]);
+            let (ratio, angle) = slips(contact.forward_speed, contact.side_speed, wheel.spin * TYRE_RADIUS);
+            tyres[i] = tyre_force(ratio, angle, load);
+            let speed = contact.forward_speed.abs().max(BLEND_SPEED);
+            stiffness[i] = traction_slope(ratio, angle, load) * TYRE_RADIUS * TYRE_RADIUS / speed;
+            wheel.slip = if load > 0.0 { ratio } else { 0.0 };
+            let brakes = if i < RL { FRONT_BRAKE * self.brake } else { REAR_BRAKE * self.brake + HANDBRAKE * self.handbrake };
+            friction[i] = brakes + ROLLING_RESISTANCE * load * TYRE_RADIUS;
+        }
+        for i in [FL, FR] {
+            let inertia = FRONT_INERTIA + h * stiffness[i];
+            let wheel = &mut self.wheels[i];
+            wheel.spin = brake(wheel.spin - h * TYRE_RADIUS * tyres[i].0 / inertia, h * friction[i] / inertia);
+        }
+        self.rear_axle(h, &tyres, &stiffness, &friction);
+        tyres
+    }
+
+    /// The rear wheels: the drivetrain turns the differential against both tyres, and the viscous coupling leans
+    /// against any difference between the two wheels, sending more torque to the slower one.
+    fn rear_axle(&mut self, h: f32, tyres: &[(f32, f32); 4], stiffness: &[f32; 4], friction: &[f32; 4]) {
+        let torque = [TYRE_RADIUS * tyres[RL].0, TYRE_RADIUS * tyres[RR].0];
+        let spread = self.wheels[RL].spin - self.wheels[RR].spin;
+        // With the clutch locked the wheels turn with the engine, well clear of a standstill, so the brakes simply
+        // load the axle. Otherwise they act on each wheel after the drivetrain's step, where they can hold it still.
+        let held = self.engine.drive.locked;
+        let mut load = torque[0] + torque[1];
+        if held {
+            load += (friction[RL] + friction[RR]) * self.engine.drive.wheel.signum();
+        }
+        let inertia = AXLE_INERTIA + h * (stiffness[RL] + stiffness[RR]);
+        self.engine.step_road(h, Axle { inertia, load });
+        let drive = &mut self.engine.drive;
+        let carrier = drive.clutch * drive.ratio() * EFFICIENCY;
+        let coupling = REAR_INERTIA + h * (LSD + 0.5 * (stiffness[RL] + stiffness[RR]));
+        let spread = spread - h * (LSD * spread + torque[0] - torque[1]) / coupling;
+        let (mut left, mut right) = (drive.wheel + 0.5 * spread, drive.wheel - 0.5 * spread);
+        if !held && !drive.locked {
+            left = brake(left, h * friction[RL] / (REAR_INERTIA + h * stiffness[RL]));
+            right = brake(right, h * friction[RR] / (REAR_INERTIA + h * stiffness[RR]));
+            drive.wheel = 0.5 * (left + right);
+        }
+        let locking = LSD * (left - right);
+        self.wheels[RL].spin = left;
+        self.wheels[RR].spin = right;
+        self.wheels[RL].drive = 0.5 * (carrier - locking);
+        self.wheels[RR].drive = 0.5 * (carrier + locking);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drivetrain::MASS;
+    use crate::engine::LIMIT_RPM;
+
+    const GRAVITY: f32 = 9.81;
+
+    const HZ: f32 = 120.0;
+    const WEIGHT: f32 = MASS * GRAVITY;
+    const AUTO: Inputs = Inputs { throttle: 0.0, brake: 0.0, steer: 0.0, handbrake: 0.0, shift: 0, auto: true };
+
+    #[test]
+    fn no_slip_means_no_force() {
+        assert_eq!(tyre_force(0.0, 0.0, 3000.0), (0.0, 0.0));
+        for speed in [-30.0, -1.0, 0.0, 2.0, 50.0] {
+            assert_eq!(slips(speed, 0.0, speed), (0.0, 0.0), "rolling freely at {speed} m/s");
+        }
+    }
+
+    #[test]
+    fn the_force_grows_then_saturates_at_mu_times_the_load() {
+        let load = 3000.0;
+        let grip = MU * load;
+        let (mut traction, mut cornering) = (0.0, 0.0);
+        for k in 0..=100 {
+            let slip = 0.01 * k as f32;
+            let (forward, side) = tyre_force(slip, 0.0, load);
+            assert_eq!(side, 0.0);
+            assert!(forward >= traction, "grows: {forward} after {traction}");
+            let linear = (grip * slip / PEAK_SLIP_RATIO).min(grip);
+            assert!((forward - linear).abs() < 0.01, "{forward} N at slip ratio {slip}");
+            traction = forward;
+            let (forward, side) = tyre_force(0.0, slip, load);
+            assert_eq!(forward, 0.0);
+            assert!(-side >= cornering, "grows: {side} after {cornering}");
+            let linear = (grip * slip / PEAK_SLIP_ANGLE).min(grip);
+            assert!((-side - linear).abs() < 0.01, "{side} N at slip angle {slip}");
+            cornering = -side;
+        }
+        assert!((traction - grip).abs() < 0.01 && (cornering - grip).abs() < 0.01, "{traction}, {cornering} of {grip}");
+        assert_eq!(tyre_force(-0.5, 0.0, load).0, -grip, "a locked wheel brakes at the limit");
+        assert_eq!(tyre_force(0.5, 0.3, 0.0), (0.0, 0.0), "no load, no grip");
+    }
+
+    #[test]
+    fn the_combined_force_never_leaves_the_friction_circle() {
+        let load = 2500.0;
+        for i in -40..=40 {
+            for j in -40..=40 {
+                let (forward, side) = tyre_force(0.05 * i as f32, 0.04 * j as f32, load);
+                assert!(forward.hypot(side) <= MU * load * (1.0 + 1e-6), "{forward}, {side}");
+            }
+        }
+        // Spinning the wheel takes grip from cornering: why power oversteers.
+        let (_, gripping) = tyre_force(0.0, 0.1, load);
+        let (_, spinning) = tyre_force(0.3, 0.1, load);
+        assert!(-spinning < 0.5 * -gripping, "{spinning} N spinning, {gripping} N rolling");
+    }
+
+    #[test]
+    fn the_low_speed_blend_is_continuous() {
+        let mut last: Option<(f32, f32)> = None;
+        for k in 0..=600 {
+            let speed = 0.01 * k as f32;
+            let (ratio, angle) = slips(speed, 0.2, speed + 0.2);
+            let (forward, side) = tyre_force(ratio, angle, 3000.0);
+            assert!(forward.is_finite() && side.is_finite(), "at {speed} m/s");
+            assert!(forward > 0.0 && side < 0.0, "a slip speed still pulls at {speed} m/s");
+            if let Some((f, s)) = last {
+                assert!((forward - f).abs() < 50.0 && (side - s).abs() < 50.0, "a jump at {speed} m/s: {f} → {forward}, {s} → {side}");
+            }
+            last = Some((forward, side));
+        }
+        let below = slips(BLEND_SPEED - 1e-3, 0.5, BLEND_SPEED + 0.5);
+        let above = slips(BLEND_SPEED + 1e-3, 0.5, BLEND_SPEED + 0.5);
+        assert!((below.0 - above.0).abs() < 1e-3 && (below.1 - above.1).abs() < 1e-3, "{below:?} vs {above:?}");
+    }
+
+    /// The page's side of the car as Rapier will step it at 120 Hz: a body on flat ground that heaves, pitches and
+    /// runs straight on, each axle's two wheels alike, integrated semi-implicitly as Rapier does.
+    struct Rig {
+        /// The centre of mass's height (m) and how fast it rises (m/s).
+        height: f32,
+        climb: f32,
+        /// Nose-up pitch (rad) and its rate (rad/s).
+        pitch: f32,
+        nod: f32,
+        /// Distance (m) and speed (m/s) along the road.
+        run: f32,
+        speed: f32,
+    }
+
+    /// Illustrative: the axles' distances ahead of and behind the centre of mass, the wheel mounts' height above it
+    /// (m), and the body's pitch inertia (kg·m²).
+    const AHEAD: f32 = 1.33;
+    const BEHIND: f32 = 1.40;
+    const MOUNT: f32 = 0.13;
+    const PITCH_INERTIA: f32 = 1800.0;
+
+    fn axle(wheel: usize) -> f32 {
+        if wheel < 2 {
+            AHEAD
+        } else {
+            -BEHIND
+        }
+    }
+
+    impl Rig {
+        /// Standing with the springs at their rest length, the tyres just touching the ground.
+        fn touching() -> Self {
+            Self { height: SUSPENSION_REST + TYRE_RADIUS - MOUNT, climb: 0.0, pitch: 0.0, nod: 0.0, run: 0.0, speed: 0.0 }
+        }
+
+        fn contacts(&self) -> [Contact; 4] {
+            core::array::from_fn(|i| {
+                let z = axle(i);
+                let compression = SUSPENSION_REST + TYRE_RADIUS - (self.height + MOUNT + z * self.pitch);
+                Contact {
+                    hit: compression > 0.0,
+                    compression: compression.max(0.0),
+                    compression_speed: -(self.climb + z * self.nod),
+                    // The body's velocity at the contact patch, below the centre of mass: nodding nose-up moves it on.
+                    forward_speed: self.speed + self.height * self.nod,
+                    side_speed: 0.0,
+                }
+            })
+        }
+
+        fn apply(&mut self, forces: &[Force; 4]) {
+            let dt = 1.0 / HZ;
+            let (mut lift, mut push, mut torque) = (0.0, 0.0, 0.0);
+            for (i, force) in forces.iter().enumerate() {
+                lift += force.suspension;
+                push += force.forward;
+                torque += force.suspension * axle(i) + force.forward * self.height;
+            }
+            self.climb += (lift / MASS - GRAVITY) * dt;
+            self.height += self.climb * dt;
+            self.speed += push / MASS * dt;
+            self.run += self.speed * dt;
+            self.nod += torque / PITCH_INERTIA * dt;
+            self.pitch += self.nod * dt;
+        }
+    }
+
+    /// Drives `car` on `rig` at 120 Hz for `seconds` with `inputs`, calling `watch` after each step.
+    fn drive(car: &mut Car, rig: &mut Rig, inputs: Inputs, seconds: f32, mut watch: impl FnMut(&Car, &Rig, &[Force; 4])) {
+        for _ in 0..(seconds * HZ).round() as usize {
+            car.prepare(1.0 / HZ, inputs);
+            let forces = car.step(1.0 / HZ, &rig.contacts());
+            rig.apply(&forces);
+            watch(car, rig, &forces);
+        }
+    }
+
+    /// The car standing on the rig, idling, its springs settled.
+    fn settled() -> (Car, Rig) {
+        let (mut car, mut rig) = (Car::new(), Rig::touching());
+        drive(&mut car, &mut rig, AUTO, 3.0, |_, _, _| {});
+        (car, rig)
+    }
+
+    /// Turns every wheel (and the drivetrain's side of the axle) at `spin` rad/s.
+    fn spin_all(car: &mut Car, spin: f32) {
+        for wheel in &mut car.wheels {
+            wheel.spin = spin;
+        }
+        car.engine.drive.wheel = spin;
+    }
+
+    /// Settled, then rolling at `speed` (m/s) in `gear` with the clutch shut.
+    fn rolling(speed: f32, gear: usize) -> (Car, Rig) {
+        let (mut car, mut rig) = settled();
+        rig.speed = speed;
+        car.speed = speed;
+        spin_all(&mut car, speed / TYRE_RADIUS);
+        car.engine.drive.gear = gear;
+        car.engine.drive.locked = true;
+        car.engine.rpm = car.engine.drive.road_rpm(gear);
+        (car, rig)
+    }
+
+    #[test]
+    fn takes_the_engine_over_at_the_garage_s_revs_and_lets_them_fall_to_idle_in_neutral() {
+        let (mut car, mut rig) = settled();
+        car.start_at(5200.0);
+        assert_eq!((car.engine.status, car.engine.rpm, car.gear()), (Status::Running, 5200.0, 0));
+        let (mut lowest, mut rose) = (car.engine.rpm, 0.0f32);
+        drive(&mut car, &mut rig, AUTO, 3.0, |car, _, _| {
+            rose = rose.max(car.engine.rpm - lowest);
+            lowest = lowest.min(car.engine.rpm);
+        });
+        assert!(rose < 1.0, "the revs only fall, foot off in neutral: rose {rose} rpm");
+        assert!((car.engine.rpm - IDLE_RPM).abs() < 50.0, "back to idle: {} rpm", car.engine.rpm);
+        assert_eq!(car.gear(), 0);
+        assert!(rig.speed.abs() < 0.01, "standing still: {} m/s", rig.speed);
+        // Revs the garage can't hand over are kept between idle and the limiter.
+        car.start_at(0.0);
+        assert_eq!(car.engine.rpm, IDLE_RPM);
+        car.start_at(20_000.0);
+        assert_eq!(car.engine.rpm, LIMIT_RPM);
+    }
+
+    #[test]
+    fn full_throttle_in_first_spins_the_rears_from_a_standstill() {
+        let (mut car, mut rig) = settled();
+        let (mut rear, mut front) = (0.0f32, 0.0f32);
+        drive(&mut car, &mut rig, Inputs { throttle: 1.0, ..AUTO }, 0.5, |car, _, _| {
+            rear = rear.max(car.wheels[RL].slip.min(car.wheels[RR].slip));
+            front = front.max(car.wheels[FL].slip.abs());
+        });
+        assert_eq!(car.gear(), 1);
+        assert!(rear > 0.2, "rear slip ratio {rear}");
+        assert!(front < 0.05, "the fronts roll: {front}");
+        assert!(rig.speed > 0.5, "and it moves off: {} m/s", rig.speed);
+    }
+
+    #[test]
+    fn hard_braking_at_100_kmh_locks_the_wheels() {
+        let (mut car, mut rig) = rolling(100.0 / 3.6, 3);
+        let mut locked = None;
+        drive(&mut car, &mut rig, Inputs { brake: 1.0, ..AUTO }, 0.5, |car, rig, _| {
+            if locked.is_none() && car.wheels.iter().all(|wheel| wheel.spin == 0.0) {
+                locked = Some(rig.speed);
+            }
+        });
+        let ground = locked.expect("all four wheels lock");
+        assert!(ground > 20.0, "locked with the ground at {ground} m/s");
+    }
+
+    fn contact(compression: f32, forward: f32, side: f32) -> Contact {
+        Contact { hit: true, compression, compression_speed: 0.0, forward_speed: forward, side_speed: side }
+    }
+
+    #[test]
+    fn a_steady_corner_holds_up_to_the_friction_limit() {
+        // Leaning into the corner: the outside (right) wheels carry more than the inside ones.
+        let compressions = [0.02, 0.07, 0.025, 0.065];
+        let mut last = [0.0f32; 4];
+        for step in 0..=40 {
+            let side = 0.5 * step as f32;
+            let contacts = compressions.map(|c| contact(c, 20.0, side));
+            let mut car = Car::new();
+            spin_all(&mut car, 20.0 / TYRE_RADIUS);
+            let mut forces = [Force::default(); 4];
+            for _ in 0..24 {
+                forces = car.step(1.0 / HZ, &contacts);
+            }
+            let angle = (side / 20.0).atan();
+            for (i, force) in forces.iter().enumerate() {
+                let limit = MU * force.suspension;
+                assert!(force.suspension > 0.0);
+                assert!(force.forward.hypot(force.side) <= limit * 1.0001, "wheel {i} at {angle} rad: {force:?}");
+                assert!(force.side <= 0.0, "wheel {i} pushes back against the slide: {force:?}");
+                assert!(-force.side >= last[i] - 1e-3 * limit, "wheel {i} grows with the slip angle");
+                if angle > 2.0 * PEAK_SLIP_ANGLE {
+                    assert!(-force.side > 0.98 * limit, "wheel {i} saturates at {angle} rad: {force:?}");
+                }
+                last[i] = -force.side;
+            }
+        }
+    }
+
+    #[test]
+    fn the_lsd_sends_torque_to_the_slower_rear_wheel() {
+        // The rear left tyre barely touches; the right carries its share. Full throttle in 2nd at 10 m/s.
+        let contacts = [contact(0.045, 10.0, 0.0), contact(0.045, 10.0, 0.0), contact(0.01, 10.0, 0.0), contact(0.05, 10.0, 0.0)];
+        let mut car = Car::new();
+        spin_all(&mut car, 10.0 / TYRE_RADIUS);
+        car.engine.drive.gear = 2;
+        car.engine.drive.locked = true;
+        car.engine.rpm = car.engine.drive.road_rpm(2);
+        let inputs = Inputs { throttle: 1.0, auto: false, ..AUTO };
+        for _ in 0..60 {
+            car.prepare(1.0 / HZ, inputs);
+            car.step(1.0 / HZ, &contacts);
+        }
+        let (light, loaded) = (car.wheels[RL], car.wheels[RR]);
+        assert!(light.spin > loaded.spin + 1.0, "the light wheel spins up: {} vs {} rad/s", light.spin, loaded.spin);
+        assert!(loaded.drive > light.drive, "{} N·m to the slower wheel, {} to the faster", loaded.drive, light.drive);
+        let locking = LSD * (light.spin - loaded.spin);
+        assert!((loaded.drive - light.drive - locking).abs() < 0.01 * locking, "{} N·m apart, {locking} expected", loaded.drive - light.drive);
+    }
+
+    #[test]
+    fn stays_stable_at_120_hz_with_1_ms_substeps() {
+        // Dropped onto its tyres with the springs at rest length, then left idling for 10 s.
+        let (mut car, mut rig) = (Car::new(), Rig::touching());
+        let (mut most, mut last) = (0.0f32, [Force::default(); 4]);
+        drive(&mut car, &mut rig, AUTO, 10.0, |_, _, forces| {
+            for force in forces {
+                most = most.max(force.suspension.abs()).max(force.forward.abs()).max(force.side.abs());
+            }
+            last = *forces;
+        });
+        assert!(most < 2.0 * WEIGHT / 4.0, "no wheel pushes more than twice its share of the weight: {most} N");
+        assert!(rig.climb.abs() < 1e-3 && rig.nod.abs() < 1e-3, "settled: {} m/s, {} rad/s", rig.climb, rig.nod);
+        let carried: f32 = last.iter().map(|force| force.suspension).sum();
+        assert!((carried - WEIGHT).abs() < 0.005 * WEIGHT, "the springs carry {carried} N of {WEIGHT}");
+        assert!(last.iter().all(|force| force.forward.abs() < 1.0 && force.side == 0.0), "{last:?}");
+        assert!(rig.speed.abs() < 1e-3 && rig.run.abs() < 0.01, "stays put: {} m at {} m/s", rig.run, rig.speed);
+    }
+
+    /// The gear changes the box makes while driving with `inputs` (from, to, and the revs it changed at), and the
+    /// highest revs on the way.
+    fn changes(car: &mut Car, rig: &mut Rig, inputs: Inputs, seconds: f32) -> (Vec<(i32, i32, f32)>, f32) {
+        let (mut gear, mut rpm, mut highest, mut seen) = (car.gear(), car.engine.rpm, 0.0f32, Vec::new());
+        drive(car, rig, inputs, seconds, |car, _, _| {
+            if car.gear() != gear {
+                seen.push((gear, car.gear(), rpm));
+                gear = car.gear();
+            }
+            rpm = car.engine.rpm;
+            highest = highest.max(rpm);
+        });
+        (seen, highest)
+    }
+
+    #[test]
+    fn the_automatic_box_changes_up_at_full_throttle_and_down_as_the_revs_fall() {
+        let (mut car, mut rig) = settled();
+        assert_eq!(car.gear(), 0, "waits in neutral");
+        let (mut ups, mut highest) = (Vec::new(), 0.0f32);
+        for _ in 0..150 {
+            let (seen, high) = changes(&mut car, &mut rig, Inputs { throttle: 1.0, ..AUTO }, 0.1);
+            ups.extend(seen);
+            highest = highest.max(high);
+            if car.gear() == 4 {
+                break;
+            }
+        }
+        assert_eq!(car.gear(), 4, "{ups:?}");
+        assert_eq!((ups[0].0, ups[0].1), (0, 1), "pulls away in 1st");
+        for &(from, to, rpm) in &ups[1..] {
+            assert_eq!(to, from + 1, "{ups:?}");
+            assert!(rpm >= 8000.0, "{from} → {to} at {rpm} rpm");
+        }
+        assert!(highest < LIMIT_RPM, "never on the limiter: {highest} rpm");
+
+        let (downs, _) = changes(&mut car, &mut rig, Inputs { brake: 0.3, ..AUTO }, 15.0);
+        assert!(rig.speed.abs() < STOPPED_SPEED, "stopped: {} m/s", rig.speed);
+        assert_eq!(downs.iter().map(|&(_, to, _)| to).collect::<Vec<_>>(), [3, 2, 1, 0], "{downs:?}");
+        for &(from, to, rpm) in &downs {
+            let below = if to == 0 { REST_RPM } else { 3500.0 };
+            assert!(rpm < below, "{from} → {to} at {rpm} rpm");
+        }
+
+        let (turned, _) = changes(&mut car, &mut rig, Inputs { brake: 1.0, ..AUTO }, 0.6);
+        assert_eq!(turned.iter().map(|&(_, to, _)| to).collect::<Vec<_>>(), [-1], "held on the brake, it reverses");
+
+        let (mut car, mut rig) = settled();
+        let (ups, _) = changes(&mut car, &mut rig, Inputs { throttle: 0.5, ..AUTO }, 20.0);
+        let &(_, _, rpm) = ups.iter().find(|&&(from, _, _)| from == 1).expect("changes up from 1st");
+        assert!((6500.0..7000.0).contains(&rpm), "half throttle changes up at {rpm} rpm");
+    }
+
+    /// The engine speed (rpm) that the road speed (m/s) asks for in a gear, whatever the wheels are doing.
+    fn road_revs(speed: f32, gear: usize) -> f32 {
+        speed / TYRE_RADIUS * crate::drivetrain::overall_ratio(gear) * 30.0 / core::f32::consts::PI
+    }
+
+    /// Rolling in `gear` at the road speed that gives `rpm`, with the clutch shut.
+    fn rolling_at(gear: usize, rpm: f32) -> (Car, Rig) {
+        rolling(rpm / road_revs(1.0, gear), gear)
+    }
+
+    #[test]
+    fn after_locking_up_at_160_kmh_the_box_keeps_to_gears_the_road_speed_allows() {
+        let (mut car, mut rig) = rolling(160.0 / 3.6, 4);
+        let allowed = |car: &Car, rig: &Rig| car.gear() < 1 || road_revs(rig.speed, car.gear() as usize) <= LIMIT_RPM;
+        let mut locked = false;
+        drive(&mut car, &mut rig, Inputs { brake: 1.0, ..AUTO }, 0.7, |car, rig, _| {
+            locked |= car.wheels[RL].spin == 0.0 && car.wheels[RR].spin == 0.0;
+            assert!(allowed(car, rig), "braking: gear {} at {} m/s", car.gear(), rig.speed);
+        });
+        assert!(locked, "the rears lock");
+        // Off the brake and flat out: the rears roll again and the drivetrain doesn't drag them back into a slide.
+        let (mut seconds, mut rolling_again) = (0.0, None);
+        drive(&mut car, &mut rig, Inputs { throttle: 1.0, ..AUTO }, 2.0, |car, rig, _| {
+            seconds += 1.0 / HZ;
+            assert!(allowed(car, rig), "flat out: gear {} at {} m/s", car.gear(), rig.speed);
+            let slip = car.wheels[RL].slip.min(car.wheels[RR].slip);
+            match rolling_again {
+                None if slip > -0.15 => rolling_again = Some(seconds),
+                Some(_) => assert!(slip > -0.15, "dragged to {slip} after {seconds} s, in gear {} at {} m/s", car.gear(), rig.speed),
+                None => {}
+            }
+        });
+        let after = rolling_again.expect("the rears roll again");
+        assert!(after < 0.3, "the rears roll again after {after} s");
+    }
+
+    #[test]
+    fn lifting_off_at_high_revs_holds_the_gear() {
+        let (mut car, mut rig) = rolling_at(3, 7900.0);
+        drive(&mut car, &mut rig, AUTO, 1.0, |car, _, _| assert_eq!(car.gear(), 3, "at {} rpm", car.engine.rpm));
+    }
+
+    #[test]
+    fn flooring_it_at_low_revs_kicks_down_to_the_lowest_gear_under_7000_rpm() {
+        let (mut car, mut rig) = rolling_at(5, 4500.0);
+        let (downs, _) = changes(&mut car, &mut rig, Inputs { throttle: 1.0, ..AUTO }, 1.0);
+        assert_eq!(downs.iter().map(|&(_, to, _)| to).collect::<Vec<_>>(), [4, 3], "{downs:?}");
+        assert!(road_revs(rig.speed, 2) > 7000.0, "2nd would ask {} rpm", road_revs(rig.speed, 2));
+    }
+
+    #[test]
+    fn the_steering_lock_falls_with_speed() {
+        let mut car = Car::new();
+        for _ in 0..120 {
+            car.prepare(1.0 / HZ, Inputs { steer: 1.0, ..AUTO });
+        }
+        assert!((car.steer - 0.6).abs() < 1e-3, "{} rad at rest", car.steer);
+        car.speed = 200.0 / 3.6;
+        for _ in 0..120 {
+            car.prepare(1.0 / HZ, Inputs { steer: -1.0, ..AUTO });
+        }
+        assert!((car.steer + 0.12).abs() < 1e-3, "{} rad at 200 km/h", car.steer);
+    }
+}

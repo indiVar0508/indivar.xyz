@@ -1,12 +1,11 @@
-import { Suspense, use, useEffect, useRef } from 'react';
+import { Suspense, use, useEffect, useRef, type CSSProperties } from 'react';
 import { audio } from '../audio/controller';
 import { engineLive } from '../audio/engineSound';
 import { gearLabel, kmh } from '../drive/gears';
 import { loadKinematics } from '../engine/p60';
 import { useGarage } from '../state/store';
 import { isHoodOpen, showsGearbox, type XrayView } from '../state/view';
-
-const TACH_MAX = 9000;
+import { Tach } from './Tach';
 
 async function startEngine(): Promise<void> {
   const { setSound, setEngine, setEngineError } = useGarage.getState();
@@ -43,33 +42,6 @@ const Label = ({ long, short }: { long: string; short: string }) => (
 );
 
 const typing = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
-
-/** Engine speed (and boost, with the game turbo kit), redrawn every frame from what the audio thread last reported. */
-function Tach({ turbo }: { turbo: boolean }) {
-  const bar = useRef<HTMLSpanElement>(null);
-  const boost = useRef<HTMLSpanElement>(null);
-  const digits = useRef<HTMLSpanElement>(null);
-  useEffect(() => {
-    let shown = engineLive.rpm;
-    let last = performance.now();
-    let frame = requestAnimationFrame(function draw(now) {
-      shown += (engineLive.rpm - shown) * Math.min(1, (now - last) / 60);
-      last = now;
-      bar.current!.style.transform = `scaleX(${Math.min(1, shown / TACH_MAX)})`;
-      if (boost.current) boost.current.style.transform = `scaleX(${engineLive.boost})`;
-      digits.current!.textContent = (Math.round(shown / 10) * 10).toLocaleString('en-US');
-      frame = requestAnimationFrame(draw);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, []);
-  return (
-    <p className="tach">
-      <span className="tach-reading"><span ref={digits}>0</span> rpm</span>
-      <span className="tach-track" aria-hidden="true"><span ref={bar} className="tach-bar" /></span>
-      {turbo && <span className="tach-boost" aria-hidden="true"><span ref={boost} /></span>}
-    </p>
-  );
-}
 
 /** Opens the throttle while held: by pointer, by Space or Enter on the button, or by holding R anywhere. */
 function RevButton() {
@@ -149,7 +121,8 @@ function GearControls() {
     };
     window.addEventListener('keydown', down);
     let frame = requestAnimationFrame(function draw() {
-      speed.current!.textContent = `${Math.round(kmh(box, engineLive.wheel))} km/h`;
+      // Unmounting (the garage giving way to the drive world), React takes the element before this loop is stopped.
+      if (speed.current) speed.current.textContent = `${Math.round(kmh(box, engineLive.wheel))} km/h`;
       frame = requestAnimationFrame(draw);
     });
     return () => {
@@ -173,7 +146,35 @@ function GearControls() {
   );
 }
 
-/** Start and stop the P60B40, rev it, change gear, read the tach, and look inside it. */
+/**
+ * Drive out (spec 2026-11-28 §4): starts the engine if it is off, and the door goes up while Mumbai loads, with how far
+ * it has come shown on the button, which cancels it until it opens (as Esc does). On a phone it sits apart, top right
+ * (below the radio when that is docked there), so the dock keeps to two rows.
+ */
+function DriveOut({ stopped }: { stopped: boolean }) {
+  const leaving = useGarage((state) => state.mode === 'drive');
+  const progress = Math.round(useGarage((state) => state.worldProgress) * 100);
+  const coveredTop = useGarage((state) => state.coveredTop);
+  const press = () => {
+    const { driveOut, backToGarage } = useGarage.getState();
+    if (leaving) return backToGarage();
+    if (stopped) void startEngine();
+    driveOut();
+  };
+  return (
+    <button
+      type="button"
+      className={leaving ? 'hud-button engine-drive is-loading' : 'hud-button engine-drive'}
+      aria-label={leaving ? `Cancel: Mumbai ${progress}% loaded` : 'Drive out'}
+      style={{ '--progress': `${progress}%`, '--covered-top': `${coveredTop}px` } as CSSProperties}
+      onClick={press}
+    >
+      {leaving ? <Label long={`Cancel · Mumbai ${progress}%`} short={`Cancel ${progress}%`} /> : <Label long="Drive out" short="Drive" />}
+    </button>
+  );
+}
+
+/** Start and stop the P60B40, rev it, change gear, read the tach, look inside it, and drive it out. */
 export function EngineDock() {
   const engine = useGarage((state) => state.engine);
   const error = useGarage((state) => state.engineError);
@@ -181,8 +182,11 @@ export function EngineDock() {
   const xray = useGarage((state) => state.xray);
   const turbo = useGarage((state) => state.turbo);
   const driveNote = useGarage((state) => state.driveNote);
+  const driveError = useGarage((state) => state.driveError);
   // With the hood open, outside the x-ray, the clutch and gearbox are hidden behind the engine.
   const inGear = useGarage((state) => state.gear > 0 && isHoodOpen(state.view));
+  // Driving out, looking inside rests: the camera is on the door.
+  const leaving = useGarage((state) => state.mode === 'drive');
   const stopped = engine === 'off' || engine === 'stopping';
   const hint = turbo ? 'Game turbo kit fitted. It’s only in Most Wanted: the real P60B40 has no turbo.' : inGear && !(inside && showsGearbox(xray)) ? 'Look inside the gearbox to watch it change gear.' : '';
   return (
@@ -196,14 +200,14 @@ export function EngineDock() {
           <Label long={engine === 'starting' ? 'Starting…' : 'Stop engine'} short={engine === 'starting' ? 'Starting…' : 'Stop'} />
         </button>
       )}
-      {!stopped && <Tach key={String(turbo)} turbo={turbo} />}
+      {!stopped && <Tach key={String(turbo)} source={engineLive} boost={turbo} />}
       {engine === 'running' && <RevButton />}
       {engine === 'running' && (
         <Suspense fallback={null}>
           <GearControls />
         </Suspense>
       )}
-      <div className="engine-look" role="group" aria-label="Look inside">
+      <div className="engine-look" role="group" aria-label="Look inside" inert={leaving}>
         <span className="engine-look-caption" aria-hidden="true">Look inside</span>
         <div className="engine-look-buttons">
           {LOOKS.map(({ xray: id, name, long, short }) => (
@@ -216,8 +220,9 @@ export function EngineDock() {
       <button type="button" className="hud-button engine-turbo" aria-label="Game turbo" aria-pressed={turbo} onClick={() => useGarage.getState().setTurbo(!turbo)}>
         <Label long="Game turbo" short="Turbo" />
       </button>
+      <DriveOut stopped={stopped} />
       <p className="engine-note" role="status">
-        {error ?? driveNote ?? hint}
+        {error ?? driveError ?? driveNote ?? hint}
       </p>
     </section>
   );

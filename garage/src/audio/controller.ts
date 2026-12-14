@@ -1,5 +1,5 @@
 import { Ambience } from './ambience';
-import { EngineSound, engineLive, type EngineStatus } from './engineSound';
+import { EngineSound, engineLive, type EngineStatus, type FollowedEngine } from './engineSound';
 import { hoodClunk, uiTick } from './sfx';
 
 /** Owns the AudioContext. Created lazily, because browsers only allow audio after a user gesture. */
@@ -91,6 +91,14 @@ class AudioController {
   /** The accelerator, 0 to 1. */
   setThrottle(pedal: number): void {
     void this.engine?.then((engine) => engine.throttle(pedal));
+  }
+
+  /**
+   * While driving, the page's engine, every frame, for the sound to follow (if the engine sound has loaded); null
+   * hands the sound back to its own engine, running in neutral.
+   */
+  follow(page: FollowedEngine | null): void {
+    void this.engine?.then((engine) => engine.follow(page));
   }
 
   private resetEngine(): void {

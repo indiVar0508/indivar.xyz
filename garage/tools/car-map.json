@@ -6,6 +6,8 @@
   "tyres": "tyre",
   "wheelParts": ["tyre", "blinn1", "breka"],
   "drivenWheels": ["RL", "RR"],
+  "steeredWheels": ["FL", "FR"],
+  "steeredParts": ["1 car paint.005"],
   "paint": ["blinn3", "blinn8", "blinn9", "blinn10", "blinn12", "blinn13", "blinn14", "blinn18"],
   "rename": {
     "blinn8": "Hood_Panel",

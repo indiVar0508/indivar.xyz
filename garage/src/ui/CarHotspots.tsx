@@ -8,7 +8,9 @@ import { Hotspot } from './Hotspot';
 export function CarHotspots({ rig }: { rig: CarRig }) {
   const view = useGarage((state) => state.view);
   const dispatch = useGarage((state) => state.dispatch);
-  if (isHoodOpen(view)) return null;
+  // Driving out, the markers would ride off on the car: they go.
+  const leaving = useGarage((state) => state.mode === 'drive');
+  if (isHoodOpen(view) || leaving) return null;
   return (
     <>
       {CAR_TOPIC_IDS.map((id) => {

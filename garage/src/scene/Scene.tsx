@@ -1,5 +1,5 @@
 import { ContactShadows, Sparkles } from '@react-three/drei';
-import { Car } from '../car/Car';
+import { Car, Rolling } from '../car/Car';
 import { engineOrigin } from '../car/shots';
 import { ENGINE_TOPICS } from '../content/engine';
 import { Drivetrain } from '../drive/Drivetrain';
@@ -27,22 +27,25 @@ export function Scene() {
         {(rig) => (
           <>
             <CameraRig bay={rig.anchors.engineBay} />
-            <Engine
-              origin={engineOrigin(rig.anchors.engineBay)}
-              hood={rig.hood}
-              hotspots={(id, selected) => (
-                <Hotspot
-                  position={ENGINE_ANCHORS[id].position}
-                  normal={ENGINE_ANCHORS[id].normal}
-                  label={ENGINE_TOPICS[id].title}
-                  summary={ENGINE_TOPICS[id].summary}
-                  selected={selected}
-                  onSelect={() => useGarage.getState().dispatch({ type: 'select-part', id })}
-                />
-              )}
-            />
+            <Rolling>
+              <Engine
+                origin={engineOrigin(rig.anchors.engineBay)}
+                hood={rig.hood}
+                hotspots={(id, selected) => (
+                  <Hotspot
+                    position={ENGINE_ANCHORS[id].position}
+                    normal={ENGINE_ANCHORS[id].normal}
+                    label={ENGINE_TOPICS[id].title}
+                    summary={ENGINE_TOPICS[id].summary}
+                    selected={selected}
+                    onSelect={() => useGarage.getState().dispatch({ type: 'select-part', id })}
+                  />
+                )}
+              />
+              <CarHotspots rig={rig} />
+            </Rolling>
+            {/* The rolling road stays in the floor as the car rolls off it. */}
             <Drivetrain car={rig} />
-            <CarHotspots rig={rig} />
           </>
         )}
       </Car>

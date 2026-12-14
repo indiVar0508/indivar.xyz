@@ -3,7 +3,6 @@ import { useGarage } from '../state/store';
 import { isHoodOpen } from '../state/view';
 import { EngineDock } from './EngineDock';
 import { InfoPanel } from './InfoPanel';
-import { RadioDock } from './RadioDock';
 import { SoundControls } from './SoundControls';
 import { breadcrumbFor } from './topicFor';
 
@@ -13,10 +12,16 @@ export function Hud() {
   const dispatch = useGarage((state) => state.dispatch);
   const inside = useGarage((state) => state.inside);
   const xray = useGarage((state) => state.xray);
+  // Driving out, the hood rests: the camera is on the door, and the car rolls away with it.
+  const leaving = useGarage((state) => state.mode === 'drive');
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') useGarage.getState().dispatch({ type: 'back' });
+      if (event.key !== 'Escape') return;
+      // Driving out, Esc cancels it (as the Drive out button does until the world opens); otherwise it steps back.
+      const { mode, backToGarage, dispatch } = useGarage.getState();
+      if (mode === 'drive') backToGarage();
+      else dispatch({ type: 'back' });
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -35,7 +40,7 @@ export function Hud() {
         </ol>
       </nav>
       <div className="hud-actions">
-        <button type="button" className="hud-button" onClick={() => dispatch(hoodOpen ? { type: 'close-hood' } : { type: 'select-car', id: 'hood' })}>
+        <button type="button" className="hud-button" disabled={leaving} onClick={() => dispatch(hoodOpen ? { type: 'close-hood' } : { type: 'select-car', id: 'hood' })}>
           {hoodOpen ? 'Close the hood' : 'Open the hood'}
         </button>
         <SoundControls />
@@ -43,7 +48,6 @@ export function Hud() {
       </div>
       <p className="hint">Drag to orbit · Pick a marker · Esc to go back</p>
       <InfoPanel />
-      <RadioDock />
     </>
   );
 }

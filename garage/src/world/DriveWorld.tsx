@@ -1,0 +1,327 @@
+import { useFrame, useThree } from '@react-three/fiber';
+import { resolveWorldTime, sunState, useSun, World } from '@runek/core';
+import { Suspense, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { Object3D, type Group } from 'three';
+import { audio } from '../audio/controller';
+import { engineLive } from '../audio/engineSound';
+import { DRIVE_IO, instantiateP60, P60_CONSTANT, p60Bytes } from '../engine/p60';
+import { QA } from '../qa';
+import type { Quality } from '../state/quality';
+import { Area, area, areaFiles, useArea } from './Area';
+import { cached } from './cached';
+import { Car, DrivePhysics, type CarHandle } from './Car';
+import { driveIo } from './carPhysics';
+import { ChaseCamera } from './ChaseCamera';
+import { consumeActions, createKeys, createPad, createTouch, holdToTurn, mergeInputs, writeInputs, type PadState, type TouchState } from './input';
+import { useWorldQa } from './qa';
+import { LightRig } from './runek/LightRig';
+import { Ocean } from './runek/Ocean';
+import { Sky } from './runek/Sky';
+import { Credit } from './ui/Credit';
+import { Hud, type Dash } from './ui/Hud';
+import { DEFAULT_SETTINGS, Settings, type DriveSettings, type TimeOfDay } from './ui/Settings';
+import { TouchControls } from './ui/TouchControls';
+
+/** The settings' times of day, as runek's `<World>` takes them: a pinned clock, or Mumbai's live one. */
+const CLOCKS: Record<TimeOfDay, { time?: string; timezone?: string }> = {
+  night: { time: '21:00' },
+  day: { time: '16:00' },
+  live: { timezone: 'Asia/Kolkata' },
+};
+
+// The fog ends inside the ocean patch (400 m, following the camera), so its edge is never seen.
+const FOG = { near: 40, far: 180 };
+const NIGHT_SKY = '#04060e'; // Sky's own night colour
+const DAY_HAZE = '#b8c4cf';
+// Ocean rebuilds its material when this array changes; its default is a new one every render.
+const SEA_SUN: [number, number, number] = [80, 30, 40];
+/** The headlights' brightness and reach (m). Their light doesn't fall off with distance inside the reach, so the road
+ *  under the bumper camera isn't a glare and the road ahead isn't dark. */
+const HEADLIGHT = { intensity: 10, reach: 70 };
+
+/** The page's own p60.wasm, which runs the car while driving (spec §6.3): one instance a page, started afresh by each car. */
+const pageEngine = cached(() => p60Bytes().then(instantiateP60));
+
+/** A world opening tries again what failed to load for the last one. */
+function retryLoads() {
+  area.retry();
+  pageEngine.retry();
+}
+
+/** The settings as the driver last left them, so the world opens that way again within a visit. */
+let remembered: DriveSettings = DEFAULT_SETTINGS;
+
+/** How far the world has come: loading, its shaders compiled (R38), or its first frame drawn. */
+type Stage = 'loading' | 'compiled' | 'drawn';
+
+type DriveWorldProps = {
+  quality: Quality;
+  onExit: () => void;
+  /** Loading behind the garage while its door goes up: hidden, and still once it has drawn, until it's driven into. */
+  waiting?: boolean;
+  /** Told once the world has drawn its first frame. */
+  onReady?: () => void;
+  /** Told how far it has loaded (0 to 1) as it loads. */
+  onProgress?: (progress: number) => void;
+};
+
+/**
+ * The drive world: its own full-screen canvas inside runek's `<World>`, with the baked area, the car on its fixed-step
+ * physics and the camera after it, and over it the HUD, the settings, the touch controls and OpenStreetMap's credit.
+ * `quality` is the garage's tier; `onExit` is the HUD's Garage button. The canvas draws nothing until the world's
+ * shaders have compiled off the main thread (R38), and the world is live (driven, heard, drawn each frame) from its
+ * first frame unless it is `waiting`, and until Garage.
+ */
+export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgress }: DriveWorldProps) {
+  useState(retryLoads);
+  // A failure the world finds outside a render (its WebGL context lost, its shaders not compiling) goes to the error
+  // boundary around it, as a failed load does: thrown from here.
+  const [failure, setFailure] = useState<unknown>(null);
+  const [stage, setStage] = useState<Stage>('loading');
+  const [exiting, setExiting] = useState(false);
+  const live = stage === 'drawn' && !waiting && !exiting;
+  const [settings, setSettings] = useState(remembered);
+  useEffect(() => {
+    remembered = settings;
+  }, [settings]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  // One per visit to the world, so no finger held when it closed is still down when it opens again.
+  const [touch] = useState(createTouch);
+  const [dash] = useState<Dash>(() => ({ kmh: 0, rpm: 0, gear: 0 }));
+  const toggleCamera = useCallback(() => setSettings((settings) => ({ ...settings, camera: settings.camera === 'chase' ? 'bumper' : 'chase' })), []);
+  const toggleSettings = useCallback(() => setSettingsOpen((open) => !open), []);
+  const clock = CLOCKS[settings.time];
+  const day = sunState(resolveWorldTime(clock).hours).day;
+  const drawn = useCallback(() => {
+    setStage('drawn');
+    onReady?.();
+  }, [onReady]);
+  const exit = () => {
+    setExiting(true);
+    onExit();
+  };
+
+  useEffect(() => {
+    if (stage === 'drawn' || !onProgress) return;
+    // The files make most of the wait; the shaders the rest.
+    const report = () => onProgress(stage === 'compiled' ? 0.95 : 0.9 * Math.min(areaFiles.done / areaFiles.total, 1));
+    report();
+    const timer = setInterval(report, 100);
+    return () => clearInterval(timer);
+  }, [stage, onProgress]);
+
+  // A lost WebGL context (a phone short of GPU memory, a GPU reset) means nothing more is drawn, and a world still
+  // compiling would never be ready. Heard from the stage, capturing, so from the moment the canvas exists. R3F loses the
+  // context on purpose as the world closes, after this has stopped listening.
+  const stageRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const stage = stageRef.current!;
+    const lost = () => setFailure(new Error('The drive world lost its WebGL context'));
+    stage.addEventListener('webglcontextlost', lost, true);
+    return () => stage.removeEventListener('webglcontextlost', lost, true);
+  }, []);
+
+  if (failure) throw failure;
+  return (
+    <div ref={stageRef} className="stage" style={waiting ? { visibility: 'hidden' } : undefined}>
+      {/* The canvas suspends on its own (Rapier, the area, the car), without hiding the HUD and the credit. */}
+      <Suspense fallback={null}>
+        <World
+          {...clock}
+          paused={stage === 'loading' || (stage === 'drawn' && !live)}
+          lights={false}
+          fog={{ color: day ? DAY_HAZE : NIGHT_SKY, ...FOG }}
+          dpr={quality === 'high' ? [1, 1.5] : [0.75, 1]}
+          preserveDrawingBuffer={QA}
+        >
+          <AroundCamera>
+            <Sky />
+          </AroundCamera>
+          <LightRig shadows={false} />
+          <Ocean position={[0, -0.6, 0]} sunPosition={SEA_SUN} />
+          <DrivePhysics>
+            <Suspense fallback={null}>
+              <Area />
+              <Driving live={live} settings={settings} touch={touch} dash={dash} onCamera={toggleCamera} onSettings={toggleSettings} />
+              <WorldReady onCompiled={() => setStage((now) => (now === 'loading' ? 'compiled' : now))} onDrawn={drawn} onFailed={setFailure} />
+            </Suspense>
+          </DrivePhysics>
+        </World>
+      </Suspense>
+      {!waiting && (
+        <>
+          <Hud dash={dash} settingsOpen={settingsOpen} onSettings={toggleSettings} onExit={exit} />
+          {settingsOpen && <Settings settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} />}
+          <TouchControls touch={touch} onCamera={toggleCamera} />
+          <Credit />
+        </>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Keeps its children centred on the camera. Runek's Sky is a 1 km box (its night stars a ball of 130 m) round the
+ * origin, and the area reaches 2 km from it: out there the camera would be outside the sky. Its shader draws by the
+ * view's direction, so following the camera changes nothing else.
+ */
+function AroundCamera({ children }: { children: ReactNode }) {
+  const group = useRef<Group>(null);
+  useFrame(({ camera }) => group.current?.position.copy(camera.position));
+  return <group ref={group}>{children}</group>;
+}
+
+/** The keyboard, listening on the window while the world is live (not while the garage still has the keys). */
+function useKeys(live: boolean) {
+  const keys = useRef<ReturnType<typeof createKeys> | null>(null);
+  useEffect(() => {
+    if (!live) return;
+    const listening = createKeys(window);
+    keys.current = listening;
+    return () => {
+      listening.dispose();
+      keys.current = null;
+    };
+  }, [live]);
+  return keys;
+}
+
+/**
+ * The engine's sound while driving (spec §6.3, R40). When the world goes live the page's car takes the engine over at
+ * the revs the worklet's own engine last reported, and from then each frame the sound follows the page's: rpm, load,
+ * gear, pedal, spark cut and clutch. The sound gets its own engine back (follow null, in neutral) when the world stops
+ * being live (Garage, or closing) and when the tab hides. It follows only an engine that is running, so never one
+ * that has been stopped.
+ */
+function useEngineSound(car: RefObject<CarHandle | null>, live: boolean) {
+  const following = useRef(false);
+  useEffect(() => {
+    if (!live) return;
+    car.current?.sim.wasm.drive_start(engineLive.status === 'running' ? engineLive.rpm : 0);
+    const release = () => {
+      if (following.current) audio.follow(null);
+      following.current = false;
+    };
+    const hidden = () => document.hidden && release();
+    document.addEventListener('visibilitychange', hidden);
+    return () => {
+      document.removeEventListener('visibilitychange', hidden);
+      release();
+    };
+  }, [car, live]);
+
+  // After the frame's physics steps.
+  useFrame(() => {
+    const sim = car.current?.sim;
+    if (!live || !sim || document.hidden || engineLive.status !== 'running') return;
+    const io = driveIo(sim);
+    audio.follow({ rpm: io[DRIVE_IO.rpm]!, load: io[DRIVE_IO.load]!, gear: io[DRIVE_IO.gear]!, throttle: io[DRIVE_IO.pedal]!, cut: io[DRIVE_IO.cut]! > 0, clutch: io[DRIVE_IO.clutch]! });
+    following.current = true;
+  }, -1);
+}
+
+const firstPad = () => (typeof navigator.getGamepads === 'function' ? (navigator.getGamepads().find((pad) => pad !== null) ?? null) : null);
+
+type DrivingProps = { live: boolean; settings: DriveSettings; touch: TouchState; dash: Dash; onCamera: () => void; onSettings: () => void };
+
+/**
+ * The car at the area's spawn, driven by the keyboard, a gamepad and the touch controls (merged once a physics step),
+ * the camera after it, and the keys that aren't driving: C the camera, R back on the road, Esc the settings. Each
+ * frame it writes what the HUD shows into `dash`, and while `live` the engine's sound follows it.
+ */
+function Driving({ live, settings, touch, dash, onCamera, onSettings }: DrivingProps) {
+  const { area } = useArea();
+  const wasm = use(pageEngine.get());
+  const car = useRef<CarHandle>(null);
+  const keys = useKeys(live);
+  const readPad = useMemo(createPad, []);
+  const pad = useRef<PadState | null>(null);
+  useWorldQa(car);
+  useEngineSound(car, live);
+
+  // Before the frame's physics steps.
+  useFrame(() => {
+    pad.current = readPad(firstPad());
+    const touched = consumeActions({ state: touch });
+    if (!keys.current) return;
+    for (const action of [...consumeActions(keys.current), ...touched]) {
+      if (action === 'reset') car.current?.reset(area);
+      else if (action === 'camera') onCamera();
+      else onSettings();
+    }
+  }, -3);
+
+  // After them.
+  useFrame(() => {
+    const sim = car.current?.sim;
+    if (!sim) return;
+    const io = driveIo(sim);
+    dash.kmh = Math.abs(io[DRIVE_IO.speed]!) * 3.6;
+    dash.rpm = io[DRIVE_IO.rpm]!;
+    dash.gear = io[DRIVE_IO.gear]!;
+  }, -1);
+
+  const auto = settings.gearbox === 'automatic' ? 1 : 0;
+  const turn = useMemo(() => ({ stopped: wasm.p60_constant(P60_CONSTANT.stoppedSpeed), pedal: wasm.p60_constant(P60_CONSTANT.turnPedal) }), [wasm]);
+  const inputs = (io: Float32Array) => {
+    // The state is the last step's: how fast the car goes, and which way the automatic box has it.
+    const car = { speed: io[DRIVE_IO.speed]!, backward: io[DRIVE_IO.backward] === 1 };
+    if (keys.current) writeInputs(io, holdToTurn(mergeInputs(keys.current.state, pad.current, touch), touch, car, turn));
+    io[DRIVE_IO.auto] = auto;
+  };
+
+  return (
+    <>
+      <Car ref={car} wasm={wasm} spawn={area.spawn} inputs={inputs}>
+        <Headlights />
+      </Car>
+      <ChaseCamera target={car} mode={settings.camera} />
+    </>
+  );
+}
+
+/**
+ * The car's dipped beam while the sun is down: one spot from the nose onto the road ahead, until M2's streetlights.
+ * By day it is dark rather than gone: a light coming or going makes three recompile every material in the world.
+ */
+function Headlights() {
+  const { day } = useSun();
+  const [target] = useState(() => new Object3D());
+  return (
+    <>
+      <primitive object={target} position={[0, 0, 18]} />
+      <spotLight position={[0, 0.65, 2.2]} target={target} color="#fff2dc" intensity={day ? 0 : HEADLIGHT.intensity} distance={HEADLIGHT.reach} decay={0} angle={0.5} penumbra={0.5} />
+    </>
+  );
+}
+
+/**
+ * Mounted with the area and the car, so once both have loaded, while the world is still paused: compiles every shader
+ * the scene needs off the main thread (KHR_parallel_shader_compile), which would otherwise stall the first frame for
+ * seconds (R38), then waits for that first frame and tells the garage, and tests (`data-world-ready`), it has drawn.
+ */
+function WorldReady({ onCompiled, onDrawn, onFailed }: { onCompiled: () => void; onDrawn: () => void; onFailed: (error: unknown) => void }) {
+  const { gl, scene, camera } = useThree();
+  const first = useRef(true);
+  useEffect(() => {
+    let mounted = true;
+    gl.compileAsync(scene, camera).then(
+      () => mounted && onCompiled(),
+      (error: unknown) => mounted && onFailed(error),
+    );
+    return () => {
+      mounted = false;
+      delete document.body.dataset.worldReady;
+    };
+  }, [gl, scene, camera]);
+  useFrame(() => {
+    if (!first.current) return;
+    first.current = false;
+    // This frame's picture is drawn right after the callbacks: say so on the next.
+    requestAnimationFrame(() => {
+      document.body.dataset.worldReady = 'true';
+      onDrawn();
+    });
+  });
+  return null;
+}

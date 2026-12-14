@@ -1,17 +1,20 @@
 //! The BMW P60B40 for the garage: its timing and kinematics, and a synthesized engine sound.
 //!
 //! Built for `wasm32-unknown-unknown` with plain C exports, so the same binary runs in an AudioWorklet (the sound)
-//! and on the page (the moving parts) with no glue code. Each instance keeps one engine and one kinematics frame in
-//! static memory; JavaScript reads them through the pointers these functions return.
+//! and on the page (the moving parts, and the car while driving) with no glue code. Each instance keeps one engine,
+//! one kinematics frame and one car in static memory; JavaScript reads them through the pointers these functions
+//! return.
 
+pub mod car;
 pub mod drivetrain;
 pub mod engine;
 pub mod synth;
 pub mod timing;
 
+use car::{Car, Contact, Inputs};
 use core::cell::UnsafeCell;
 use engine::{IDLE_RPM, LIMIT_RPM};
-use synth::{Synth, MAX_FRAMES};
+use synth::{PageEngine, Synth, MAX_FRAMES};
 use timing::{KIN_LEN, CYLINDERS};
 
 /// A wasm instance runs on one thread, so a plain cell is enough.
@@ -20,9 +23,96 @@ unsafe impl<T> Sync for Slot<T> {}
 
 static SYNTH: Slot<Synth> = Slot(UnsafeCell::new(None));
 static FRAME: Slot<[f32; KIN_LEN]> = Slot(UnsafeCell::new(None));
+static DRIVE: Slot<Drive> = Slot(UnsafeCell::new(None));
 
 fn synth() -> &'static mut Synth {
     unsafe { (*SYNTH.0.get()).get_or_insert_with(|| Synth::new(48_000.0, 1)) }
+}
+
+fn drive() -> &'static mut Drive {
+    unsafe { (*DRIVE.0.get()).get_or_insert_with(Drive::new) }
+}
+
+/// Where each part of `drive_io` starts, and its length.
+const IO_INPUTS: usize = 0;
+const IO_CONTACTS: usize = 6;
+const IO_FORCES: usize = 26;
+const IO_STATE: usize = 38;
+const IO_LEN: usize = 51;
+
+/// The page's car (car.rs) and the array it shares with the page. Wheels go front left, front right, rear left, rear
+/// right; car.rs gives the axes and signs.
+///
+/// | Slots | Contents |
+/// | --- | --- |
+/// | 0–5 | inputs: throttle, brake, steer (−1…1), handbrake, shift (−1, 0, 1), auto (0/1) |
+/// | 6–25 | contacts ×4: hit (0/1), compression, compression_speed, forward_speed, side_speed |
+/// | 26–37 | forces ×4: suspension, forward, side |
+/// | 38–50 | state: steer angle, rpm, load, gear (−1 R, 0 N, 1–6), wheel spin ×4 (rad/s), speed (m/s), pedal, cut (0/1), clutch (N·m), backward (0/1) |
+///
+/// The state's load is what the engine gets from the throttle and idle control (as `synth_load`). Its pedal is the
+/// accelerator as the engine takes it, before the throttle body follows it: the brake pedal while the automatic box
+/// reverses. Cut is 1 while the limiter or an upshift cuts the spark, and clutch is the torque through the clutch. The
+/// sound follows the engine from these (`synth_follow`). Backward is 1 while the automatic box is reversing, its pedals
+/// swapped (the brake drives, the accelerator brakes and, held at a standstill, turns the car round again).
+struct Drive {
+    car: Car,
+    io: [f32; IO_LEN],
+}
+
+/// A number from the page, with anything that isn't finite taken as 0 so that it can't poison the car.
+fn finite(x: f32) -> f32 {
+    if x.is_finite() {
+        x
+    } else {
+        0.0
+    }
+}
+
+impl Drive {
+    fn new() -> Self {
+        let mut io = [0.0; IO_LEN];
+        io[IO_INPUTS + 5] = 1.0;
+        let mut drive = Self { car: Car::new(), io };
+        drive.publish();
+        drive
+    }
+
+    fn prepare(&mut self, dt: f32) {
+        let input = |k: usize| finite(self.io[IO_INPUTS + k]);
+        let inputs = Inputs {
+            throttle: input(0),
+            brake: input(1),
+            steer: input(2),
+            handbrake: input(3),
+            shift: input(4).round().clamp(-1.0, 1.0) as i32,
+            auto: input(5) != 0.0,
+        };
+        self.car.prepare(finite(dt), inputs);
+        self.publish();
+    }
+
+    fn step(&mut self, dt: f32) {
+        let contacts = core::array::from_fn(|wheel| {
+            let value = |k: usize| finite(self.io[IO_CONTACTS + 5 * wheel + k]);
+            Contact { hit: value(0) != 0.0, compression: value(1), compression_speed: value(2), forward_speed: value(3), side_speed: value(4) }
+        });
+        let forces = self.car.step(finite(dt), &contacts);
+        for (wheel, force) in forces.iter().enumerate() {
+            self.io[IO_FORCES + 3 * wheel..][..3].copy_from_slice(&[force.suspension, force.forward, force.side]);
+        }
+        self.publish();
+    }
+
+    fn publish(&mut self) {
+        let car = &self.car;
+        let spin = car.wheels.map(|wheel| wheel.spin);
+        let engine = &car.engine;
+        let cut = engine.cut || engine.drive.cutting();
+        let backward = car.gearbox.backward as u32 as f32;
+        let state = [car.steer, engine.rpm, engine.effective, car.gear() as f32, spin[0], spin[1], spin[2], spin[3], car.speed, engine.pedal(), cut as u32 as f32, engine.drive.clutch, backward];
+        self.io[IO_STATE..].copy_from_slice(&state);
+    }
 }
 
 fn cylinder(cyl: u32) -> Option<usize> {
@@ -53,14 +143,16 @@ pub extern "C" fn synth_start() {
     synth().start();
 }
 
+/// Lets the engine spin down; if it is following the page's, it is handed back first.
 #[no_mangle]
 pub extern "C" fn synth_stop() {
-    synth().engine.stop();
+    synth().stop();
 }
 
+/// Stops dead; if it is following the page's engine, it is handed back first.
 #[no_mangle]
 pub extern "C" fn synth_reset() {
-    synth().engine.reset();
+    synth().reset();
 }
 
 /// The accelerator, 0 to 1.
@@ -106,10 +198,30 @@ pub extern "C" fn synth_shift(up: u32) -> u32 {
     (if up != 0 { drive.shift_up() } else { drive.shift_down() }) as u32
 }
 
-/// 0 neutral, 1 to 6 the gears.
+/// −1 reverse (only while following the page's car), 0 neutral, 1 to 6 the gears.
 #[no_mangle]
-pub extern "C" fn synth_gear() -> u32 {
-    synth().engine.drive.gear as u32
+pub extern "C" fn synth_gear() -> i32 {
+    let drive = &synth().engine.drive;
+    if drive.reverse {
+        -1
+    } else {
+        drive.gear as i32
+    }
+}
+
+/// While driving, the sound follows the page's engine instead of its own: every frame the page sends its rpm, load,
+/// gear (−1 reverse, 0 neutral, 1 to 6), pedal, spark cut (0/1) and clutch torque (N·m), from the car's state in
+/// `drive_io`. The drivetrain here stands still, as the page's is the one that turns. After a quarter of a second
+/// without a frame the engine drops back to idle on its own, until frames resume. See `Synth::follow`.
+#[no_mangle]
+pub extern "C" fn synth_follow(rpm: f32, load: f32, gear: i32, pedal: f32, cut: u32, clutch: f32) {
+    synth().follow(PageEngine { rpm: finite(rpm), load: finite(load), gear, pedal: finite(pedal), cut: cut != 0, clutch: finite(clutch) });
+}
+
+/// Hands the engine back to its own dynamics after `synth_follow`: running in neutral from the page's last revs.
+#[no_mangle]
+pub extern "C" fn synth_unfollow() {
+    synth().unfollow();
 }
 
 /// The rear wheels' speed on the rollers, rad/s.
@@ -181,9 +293,50 @@ pub extern "C" fn p60_pin_phase(cyl: u32) -> f32 {
     cylinder(cyl).map_or(f32::NAN, timing::pin_phase)
 }
 
+/// Starts the page's car afresh: standing in neutral with the engine idling, the automatic box on.
+#[no_mangle]
+pub extern "C" fn drive_init() {
+    unsafe { *DRIVE.0.get() = Some(Drive::new()) }
+}
+
+/// Hands the page's car the engine as the garage leaves it on Drive out: running at `rpm` (what the sound's own
+/// engine last reported, kept between idle and the limiter), in neutral, standing. Call it after `drive_init`.
+#[no_mangle]
+pub extern "C" fn drive_start(rpm: f32) {
+    let drive = drive();
+    drive.car.start_at(finite(rpm));
+    drive.publish();
+}
+
+/// The array the page shares with its car; see `Drive` for the layout.
+#[no_mangle]
+pub extern "C" fn drive_io() -> *mut f32 {
+    drive().io.as_mut_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn drive_io_len() -> u32 {
+    IO_LEN as u32
+}
+
+/// Takes the inputs before a physics step of `dt` seconds: steering, gears and pedals. The page can then read the
+/// steering angle to aim the front wheels' rays.
+#[no_mangle]
+pub extern "C" fn drive_prepare(dt: f32) {
+    drive().prepare(dt);
+}
+
+/// Runs a physics step of `dt` seconds on the contacts, and writes the wheels' forces and the car's state.
+#[no_mangle]
+pub extern "C" fn drive_step(dt: f32) {
+    drive().step(dt);
+}
+
 /// Named constants, by index: crank radius, rod length, compression height, valve lift, valve duration, cam base
 /// radius (metres and crank degrees), idle and limiter rpm, the rear tyres' rolling radius (m), the seconds a gear
-/// change takes, and the share of the clutch's torque that reaches the wheels.
+/// change takes, the share of the clutch's torque that reaches the wheels, the suspension's rest length (m), the
+/// car's mass (kg), and the speed (m/s) below which, and the pedal (0 to 1) over which, the automatic box turns the car
+/// round.
 #[no_mangle]
 pub extern "C" fn p60_constant(id: u32) -> f32 {
     match id {
@@ -198,6 +351,40 @@ pub extern "C" fn p60_constant(id: u32) -> f32 {
         8 => drivetrain::TYRE_RADIUS,
         9 => drivetrain::SHIFT_SECONDS,
         10 => drivetrain::EFFICIENCY,
+        11 => car::SUSPENSION_REST,
+        12 => drivetrain::MASS,
+        13 => car::STOPPED_SPEED,
+        14 => car::TURN_PEDAL,
         _ => f32::NAN,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(k: usize) -> f32 {
+        unsafe { *drive_io().add(IO_STATE + k) }
+    }
+
+    // One test: they share the instance's car.
+    #[test]
+    fn drive_start_hands_over_the_revs_and_the_state_says_when_the_box_turns_round() {
+        drive_init();
+        drive_start(4321.0);
+        assert_eq!((state(1), state(3)), (4321.0, 0.0), "rpm, and neutral");
+        drive_start(f32::NAN);
+        assert_eq!(state(1), IDLE_RPM);
+
+        drive_init();
+        assert_eq!(state(12), 0.0, "going forward");
+        let io = unsafe { core::slice::from_raw_parts_mut(drive_io(), IO_LEN) };
+        io[IO_INPUTS + 1] = 1.0;
+        for _ in 0..72 {
+            drive_prepare(1.0 / 120.0);
+            drive_step(1.0 / 120.0);
+        }
+        assert_eq!((state(12), state(3)), (1.0, -1.0), "held on the brake at a standstill, it turns round into reverse");
+        assert_eq!((p60_constant(13), p60_constant(14)), (0.5, 0.5), "stopped below 0.5 m/s, on a pedal over half way");
     }
 }
