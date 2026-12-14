@@ -1,7 +1,7 @@
 import { useFrame, useThree } from '@react-three/fiber';
-import { resolveWorldTime, sunState, useSun, useWorld, World, type Vec3 } from '@runek/core';
+import { resolveWorldTime, useSun, World } from '@runek/core';
 import { Suspense, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { Color, Object3D, SpotLight, type Group } from 'three';
+import { ACESFilmicToneMapping, Object3D, SpotLight, type Group } from 'three';
 import { audio } from '../audio/controller';
 import { engineLive } from '../audio/engineSound';
 import { DRIVE_IO, instantiateP60, P60_CONSTANT, p60Bytes } from '../engine/p60';
@@ -17,8 +17,10 @@ import { Moon } from './components/Moon';
 import { mark } from './driveMarks';
 import { compileBatch, compileStarted, loadEvent, startTrip, watchProgress } from './loadMarks';
 import type { LoadProgress } from './loadProgress';
-import { liveHours, night, nightFactor, nightTier } from './night';
-import { moonSky, type MoonSky } from './sky/moonSky';
+import { lampLevel, liveHours, night, nightTier } from './night';
+import { envKey, presetFor, type SkyPreset } from './sky/presets';
+import { envBaker, type EnvBaker } from './sky/environment';
+import { windowLevel } from './windows';
 import { driveIo, STEP } from './carPhysics';
 import { ChaseCamera } from './ChaseCamera';
 import { consumeActions, createKeys, createPad, createTouch, holdToTurn, mergeInputs, rampKeys, restSource, writeInputs, type PadState, type TouchState } from './input';
@@ -37,8 +39,11 @@ import { trafficFromQuery, trafficTarget } from './traffic/setting';
 
 /** The settings' times of day, as runek's `<World>` takes them: a pinned clock. Live's is worked out from the real sun (`liveHours`). */
 const CLOCKS: Record<TimeOfDay, { time?: string }> = {
-  night: { time: '21:00' },
+  // Runek's clock has no place and one sun path, so the pinned presets give it the hour whose light they imitate: golden
+  // hour is late afternoon (its own sun direction, not runek's, does the lighting), Day is 16:00, Night is 21:00.
+  golden: { time: '17:30' },
   day: { time: '16:00' },
+  night: { time: '21:00' },
   live: {},
 };
 
@@ -48,22 +53,11 @@ function clockOf(hours: number): { time: string } {
   return { time: `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}` };
 }
 
-// By day the fog ends inside the ocean patch (400 m, following the camera), so its edge and the world's are never seen.
-// At night it reaches across the bay (3.5 km), so the necklace of lamps shows from afar, and the ocean's far plane, in the
-// same colours, goes on to the horizon; the camera's far plane (5 km) is past it.
-const FOG_DAY = { near: 40, far: 180 };
-const FOG_NIGHT = { near: 150, far: 3500 };
-const NIGHT_SKY = '#04060e'; // Sky's own night colour
-const DAY_HAZE = '#b8c4cf';
-/** The camera's range: a near plane that keeps the road markings from z-fighting. By night it reaches 5 km, past the fog and the
- *  moon; by day the fog hides everything past 180 m, so it stops at 600 m and the far tiles aren't drawn for nothing. */
+// The fog, its colour and the camera's far plane all come from the time of day's preset (sky/presets.ts): by day the fog
+// ends inside the ocean patch (400 m, following the camera), so its edge and the world's are never seen; at night it
+// reaches across the bay (3.5 km), so the necklace of lamps shows from afar, and the ocean's far plane, in the same
+// colours, goes on to the horizon. The far plane is past the fog either way.
 const CAMERA_NEAR = 0.25;
-const CAMERA_FAR = { day: 600, night: 5000 };
-// The sea's colours and the sky's tint on it, by day (the world's palette, and the shader's own tint) and by night.
-const SEA_NIGHT = { deep: new Color('#02060d'), shallow: new Color('#06121f') };
-const SKY_DAY: Vec3 = [0.62, 0.78, 0.9];
-const SKY_NIGHT: Vec3 = [0.04, 0.07, 0.13];
-const MOON_GLINT: Vec3 = [0.5, 0.68, 1.0];
 /** The headlights' brightness and reach (m). Their light doesn't fall off with distance inside the reach, so the road
  *  under the bumper camera isn't a glare and the road ahead isn't dark. */
 const HEADLIGHT = { intensity: 3, reach: 70 };
@@ -147,19 +141,15 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
   const [dash] = useState<Dash>(() => ({ kmh: 0, rpm: 0, gear: 0 }));
   const toggleCamera = useCallback(() => setSettings((settings) => ({ ...settings, camera: settings.camera === 'chase' ? 'bumper' : 'chase' })), []);
   const toggleSettings = useCallback(() => setSettingsOpen((open) => !open), []);
-  // Live is read afresh each minute: its clock, how dark it is (through dusk), and the moon.
+  // Live is read afresh each minute: its clock, its sun and moon, and its palette through dusk.
   const tick = useMinute(settings.time === 'live');
   const clock = useMemo(() => (settings.time === 'live' ? clockOf(liveHours(new Date())) : CLOCKS[settings.time]), [settings.time, tick]);
-  const day = sunState(resolveWorldTime(clock).hours).day;
-  const { dark, moon } = useMemo(() => ({ dark: nightFactor(settings.time), moon: moonSky(settings.time) }), [settings.time, tick]);
+  // Everything light: the sun and moon directions, the colours, the exposure, the fog, the lamps, the windows, the sea.
+  const preset = useMemo(() => presetFor(settings.time, new Date()), [settings.time, tick]);
   // Fixed for this world: its light count sizes the light pool and the lamps' slots, and the garage's frame monitor can
   // still drop the tier while the world loads behind the door.
   const [tier] = useState(() => nightTier(quality, typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches));
   const [lampState] = useState<LampState>(createLampState);
-  const fog = useMemo(() => {
-    const color = new Color(DAY_HAZE).lerp(new Color(NIGHT_SKY), dark);
-    return { color: `#${color.getHexString()}`, near: FOG_DAY.near + (FOG_NIGHT.near - FOG_DAY.near) * dark, far: FOG_DAY.far + (FOG_NIGHT.far - FOG_DAY.far) * dark };
-  }, [dark]);
   const drawn = useCallback(() => {
     // L1: the first frame is drawn, and the load is at its end.
     loadEvent({ kind: 'frame' });
@@ -192,23 +182,38 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
           {...clock}
           paused={stage === 'loading' || (stage === 'drawn' && !live)}
           lights={false}
-          fog={fog}
+          fog={preset.fog}
           lightBudget={{ point: tier.lights, spot: 0 }}
           dpr={quality === 'high' ? [1, 1.5] : [0.75, 1]}
           preserveDrawingBuffer={QA}
         >
-          {/* The sky's colour behind everything, and the fog's: Sky's own (attached to its wrapper, not the scene) leaves the canvas clear. */}
-          <color attach="background" args={[fog.color]} />
-          <AroundCamera>
-            <Sky />
-          </AroundCamera>
-          <LightRig shadows={false} moon={{ direction: moon.direction, light: moon.light }} />
-          <Night target={dark} />
-          <CameraRange far={dark > 0.15 ? CAMERA_FAR.night : CAMERA_FAR.day} />
-          <Moon moon={moon} />
-          <Sea dark={dark} moon={moon} />
-          <LampLights count={tier.lights} state={lampState} />
+          {/* The one tone mapping for the drive, and the exposure of the preset: both before anything compiles. */}
+          <ToneMapping exposure={preset.exposure} />
+          {/* Before anything compiles (the environment's first bake included): no synchronous shader checks off QA (G1 fix 9). */}
           <FastShaders />
+          {/* The sky's colour behind everything, and the fog's: Sky's own (attached to its wrapper, not the scene) leaves the canvas clear. */}
+          <color attach="background" args={[preset.fog.color]} />
+          {/* The environment the PBR materials reflect: one PMREM, baked before the first compile and kept. */}
+          <SkyEnvironment preset={preset} />
+          <AroundCamera>
+            <Sky sunPosition={at100(preset.sun.direction)} turbidity={preset.sky.turbidity} rayleigh={preset.sky.rayleigh} mieCoefficient={preset.sky.mieCoefficient} stars={preset.stars} />
+          </AroundCamera>
+          <LightRig
+            shadows={false}
+            sunPosition={at100(preset.key.direction)}
+            sunColor={preset.key.color}
+            sunIntensity={preset.key.intensity}
+            ambient={preset.ambient.intensity}
+            ambientColor={preset.ambient.color}
+            hemisphere={preset.hemisphere.intensity}
+            skyColor={preset.hemisphere.sky}
+            groundColor={preset.hemisphere.ground}
+          />
+          <Atmosphere preset={preset} />
+          <CameraRange far={preset.far} />
+          <Moon moon={preset.moon} />
+          <Sea preset={preset} />
+          <LampLights count={tier.lights} state={lampState} />
           <ReleaseDfgLut />
           <EarlyCompile />
           <DrivePhysics>
@@ -296,17 +301,80 @@ function useMinute(on: boolean): number {
   return tick;
 }
 
-/** Drives the night factor the world's shaders read (`night`): at once the first time, then smoothly. */
-function Night({ target }: { target: number }) {
+/**
+ * Writes the preset into the uniforms the world's shaders read: how dark it is (`night`), the lamps' brightness
+ * (`lampLevel`, from the preset, never from the fog or the daylight factor) and the lit windows' share and glow
+ * (`windowLevel`). The first preset is set at once; after that they follow smoothly, so a change of time of day never
+ * pops. Uniforms only: no material is rebuilt and no program is linked.
+ */
+function Atmosphere({ preset }: { preset: SkyPreset }) {
   const first = useRef(true);
   if (first.current) {
     first.current = false;
-    night.value = target;
+    night.value = preset.dark;
+    lampLevel.value = preset.lamps;
+    windowLevel.share.value = preset.windows.share;
+    windowLevel.glow.value = preset.windows.glow;
   }
   useFrame((_, dt) => {
-    night.value += (target - night.value) * Math.min(1, dt * 4);
-    if (Math.abs(target - night.value) < 0.002) night.value = target;
+    const k = Math.min(1, dt * 4);
+    const ease = (current: number, target: number): number => {
+      const next = current + (target - current) * k;
+      return Math.abs(target - next) < 0.002 ? target : next;
+    };
+    night.value = ease(night.value, preset.dark);
+    lampLevel.value = ease(lampLevel.value, preset.lamps);
+    windowLevel.share.value = ease(windowLevel.share.value, preset.windows.share);
+    windowLevel.glow.value = ease(windowLevel.glow.value, preset.windows.glow);
   });
+  return null;
+}
+
+/** A direction as the position of a light a hundred metres off: Sky's sun position and a directional light both take one. */
+const at100 = (direction: [number, number, number]): [number, number, number] => [direction[0] * 100, direction[1] * 100, direction[2] * 100];
+
+/** The drive's one tone mapping: ACES, chosen against AgX in screenshots (see task G1's report). It is set before any
+ *  material compiles; only the exposure follows the preset, and that is a uniform, so nothing is ever linked again. */
+function ToneMapping({ exposure }: { exposure: number }) {
+  const gl = useThree((state) => state.gl);
+  useLayoutEffect(() => {
+    gl.toneMapping = ACESFilmicToneMapping;
+    gl.toneMappingExposure = exposure;
+  }, [gl, exposure]);
+  return null;
+}
+
+/**
+ * The environment map (M3 §3): a PMREM of a small gradient dome, set as `scene.environment`, so the car's paint and glass
+ * and every other PBR material reflect a sky rather than a black void. It is baked before the first compile, at a fixed
+ * size and format (two 64² cubes into two RGBA half-float PMREMs, written alternately), and kept for every preset: a
+ * change of preset only re-bakes its content into the same size and format, so the program keys never move. Live
+ * re-bakes at most once a minute, because that is how often its preset is re-read.
+ */
+function SkyEnvironment({ preset }: { preset: SkyPreset }) {
+  const gl = useThree((state) => state.gl);
+  const scene = useThree((state) => state.scene);
+  const baker = useRef<EnvBaker | null>(null);
+  const baked = useRef<string | null>(null);
+  const { env, lightDirection } = preset;
+  const key = envKey(preset);
+  useLayoutEffect(() => {
+    // A layout effect, so the scene has its environment before EarlyCompile's compile starts.
+    baker.current ??= envBaker(gl);
+    scene.environmentIntensity = preset.environment;
+    if (baked.current === key) return;
+    baked.current = key;
+    scene.environment = baker.current.update(env, lightDirection);
+  }, [gl, scene, key, env, lightDirection, preset.environment]);
+  useEffect(
+    () => () => {
+      scene.environment = null;
+      baker.current?.dispose();
+      baker.current = null;
+      baked.current = null;
+    },
+    [gl, scene],
+  );
   return null;
 }
 
@@ -321,29 +389,23 @@ function CameraRange({ far }: { far: number }) {
 }
 
 /**
- * The sea, by the time of day: its palette by day, a dark one at night; the glint from the sun by day (as the sky draws it)
- * and, at night, a cool path from the moon, tighter or broader with the moon's height.
+ * The sea, from the preset: its palette and the sky's tint on it, and the glint's colour, tightness and ripple — the warm
+ * sun path by day, the cool moon's path on the bay at night (the moon's path is longer and broken up by `glintRipple`).
+ * The Ocean writes these into its own uniforms each frame, so a change of preset never rebuilds its material.
  */
-function Sea({ dark, moon }: { dark: number; moon: MoonSky }) {
-  const { palette } = useWorld();
-  const sun = useSun();
-  const colours = useMemo(() => {
-    const [deep, shallow] = [new Color(palette.waterDeep).lerp(SEA_NIGHT.deep, dark), new Color(palette.waterShallow).lerp(SEA_NIGHT.shallow, dark)];
-    return { deep: `#${deep.getHexString()}`, shallow: `#${shallow.getHexString()}` };
-  }, [palette, dark]);
-  const byMoon = dark > 0.5;
-  const skyTint = useMemo(() => SKY_DAY.map((c, k) => c + (SKY_NIGHT[k]! - c) * dark) as Vec3, [dark]);
+function Sea({ preset }: { preset: SkyPreset }) {
+  const { sea } = preset;
   return (
     <Ocean
       position={[0, WATER_LEVEL, 0]}
-      colorDeep={colours.deep}
-      colorShallow={colours.shallow}
-      skyColor={skyTint}
-      sunPosition={byMoon ? moon.direction : sun.position}
-      glintColor={byMoon ? MOON_GLINT : undefined}
-      glintPower={byMoon ? 200 : 80}
-      glintStrength={byMoon ? (moon.visible ? 1.5 + 1.4 * moon.light : 0) : 0.8}
-      glintRipple={byMoon ? 0.09 : 0}
+      colorDeep={sea.deep}
+      colorShallow={sea.shallow}
+      skyColor={sea.tint}
+      sunPosition={preset.lightDirection}
+      glintColor={sea.glint}
+      glintPower={sea.glintPower}
+      glintStrength={sea.glintStrength}
+      glintRipple={sea.glintRipple}
     />
   );
 }

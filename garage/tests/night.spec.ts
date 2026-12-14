@@ -4,16 +4,28 @@ import { expect, test, type Page } from '@playwright/test';
 
 type NightQa = {
   garageNight: { lampInstances(): number; lights(): { count: number; assigned: number; at: [number, number][] } };
-  garageWorld: { programs(): number; carPosition(): [number, number, number] | null; render(): { calls: number; triangles: number }; placeCar(x: number, z: number, yaw: number): void; groundAt(x: number, z: number): number | null; carDrive(): { kmh: number } | null };
+  garageWorld: { programs(): number; carPosition(): [number, number, number] | null; render(): { calls: number; triangles: number }; placeCar(x: number, z: number, yaw: number): void; groundAt(x: number, z: number): number | null; carDrive(): { kmh: number } | null; worldTime(): number };
   garageArea: { attachedTiles(): number; totalTiles(): number };
 };
 
+/**
+ * Opens the drive, which now defaults to golden hour, and selects Night from the settings: these tests are about the
+ * night look and its cost. Returns the console errors seen along the way.
+ */
 async function open(page: Page, query = '?qa&drive'): Promise<string[]> {
   const errors: string[] = [];
   page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(`./${query}`);
   await expect(page.locator('body')).toHaveAttribute('data-world-ready', 'true');
+  await page.keyboard.press('Escape');
+  const settings = page.getByRole('region', { name: 'Settings' });
+  await expect(settings).toBeVisible();
+  await settings.getByRole('button', { name: 'Night', exact: true }).click();
+  // Runek's clock is the Night preset's 21:00 once it has taken.
+  await expect.poll(() => page.evaluate(() => (window as unknown as NightQa).garageWorld.worldTime())).toBeCloseTo(21, 2);
+  await page.keyboard.press('Escape');
+  await expect(settings).toHaveCount(0);
   return errors;
 }
 
@@ -73,6 +85,7 @@ test('draws at most 350 calls and 600k triangles at the night start and at the d
   await page.keyboard.press('Escape');
   await page.getByText('Day', { exact: true }).click();
   await page.keyboard.press('Escape');
+  await expect(page.getByRole('region', { name: 'Settings' })).toHaveCount(0);
   await page.waitForTimeout(1500);
   const day = await render(page);
   expect(day.calls).toBeLessThanOrEqual(350);

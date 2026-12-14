@@ -8,6 +8,10 @@ export interface LightRigProps {
   sunColor?: string
   sunIntensity?: number
   ambient?: number
+  /** The ambient light's colour (the preset's tint): the fill that keeps shadowed faces from going flat black. */
+  ambientColor?: string
+  /** The hemisphere light's intensity; by default it follows the world's time of day. */
+  hemisphere?: number
   skyColor?: string
   groundColor?: string
   shadows?: boolean
@@ -40,6 +44,8 @@ export function LightRig({
   sunColor,
   sunIntensity,
   ambient,
+  ambientColor,
+  hemisphere,
   skyColor = '#bcd4ff',
   groundColor = '#4a4030',
   shadows = true,
@@ -54,12 +60,12 @@ export function LightRig({
   const color = sunColor ?? sunTint(sun.day, e)
   const intensity = sunIntensity ?? (sun.day ? 0.3 + 1.4 * e : byMoon ? 0.06 + 0.4 * moon.light : 0.08)
   const amb = ambient ?? (sun.day ? 0.18 + 0.22 * e : 0.07)
-  const hemiIntensity = sun.day ? 0.25 + 0.45 * e : 0.105
+  const hemiIntensity = hemisphere ?? (sun.day ? 0.25 + 0.45 * e : 0.105)
 
   return (
     <>
       <hemisphereLight color={skyColor} groundColor={groundColor} intensity={hemiIntensity} />
-      <ambientLight intensity={amb} />
+      <ambientLight color={ambientColor} intensity={amb} />
       <directionalLight
         position={position}
         color={color}

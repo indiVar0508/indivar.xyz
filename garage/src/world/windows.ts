@@ -1,8 +1,14 @@
-// Lit windows on the buildings (M2 N2): a grid of windows on the shared building material, from the world position alone,
-// so there is no new draw call and no new texture. Storeys of 3.3 m, bays of 2.6 m, a window 60% of each; by night about
-// 40% of them are lit (hashed per window), mostly warm and a few cool; by day only a faint darker grid.
+// Lit windows on the buildings (M2 N2, M3 G1): a grid of windows on the shared building material, from the world position
+// alone, so there is no new draw call and no new texture. Storeys of 3.3 m, bays of 2.6 m, a window 60% of each. The share
+// that is lit and how brightly are uniform, from the time of day's preset (`windowLevel`): 40% at night, a few at golden
+// hour, none by day. Only uniforms change between presets, so nothing recompiles.
 import type { Material, MeshStandardMaterial } from 'three';
 import { LIT_SHARE, night } from './night';
+
+/** The windows' share that is lit (0 to 1) and its brightness, written by the world when the preset changes (`uLitShare`,
+ *  `uWinGlow`): the shader's per-window hash is compared to the share, so a change of preset relights the city without a
+ *  recompile. */
+export const windowLevel = { share: { value: LIT_SHARE }, glow: { value: 1 } };
 
 /** The shader's copy of `windowHash` (night.ts): float-only, so it gives the same numbers on any GPU. */
 const HASH = /* glsl */ `
@@ -21,6 +27,8 @@ const VERTEX_DECL = /* glsl */ `
 
 const FRAGMENT_DECL = /* glsl */ `
   uniform float uNight;
+  uniform float uLitShare;
+  uniform float uWinGlow;
   varying vec3 vWinPos;
   varying vec3 vWinNrm;
   ${HASH}
@@ -42,14 +50,14 @@ const FRAGMENT_BODY = /* glsl */ `
     // The wall's plane (to the half metre), so two walls with the same column and storey differ.
     float plane = floor(dot(vWinPos.xz, face) * 2.0 + 0.5);
     vec3 key = vec3(id.x, id.y, plane);
-    float lit = step(windowHash(key, 0.0), ${LIT_SHARE.toFixed(2)});
+    float lit = step(windowHash(key, 0.0), uLitShare);
     float cool = step(windowHash(key, 1.0), 0.12);
     float level = 0.55 + 0.45 * windowHash(key, 2.0);
     vec3 warm = vec3(1.0, 0.62, 0.30);
     vec3 pale = vec3(0.78, 0.88, 1.0);
     // Glass is a little darker than the wall, more so at night when the lit ones are bright against it.
     diffuseColor.rgb *= 1.0 - pane * mix(0.12, 0.35, uNight);
-    totalEmissiveRadiance += mix(warm, pale, cool) * level * 1.2 * lit * pane * uNight;
+    totalEmissiveRadiance += mix(warm, pale, cool) * level * 1.2 * lit * pane * uWinGlow;
   }
 `;
 
@@ -60,6 +68,8 @@ export function lightWindows(material: Material): void {
   standard.userData.windows = true;
   standard.onBeforeCompile = (shader) => {
     shader.uniforms.uNight = night;
+    shader.uniforms.uLitShare = windowLevel.share;
+    shader.uniforms.uWinGlow = windowLevel.glow;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\n${VERTEX_DECL}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n  vWinPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vWinNrm = normalize(mat3(modelMatrix) * objectNormal);`);

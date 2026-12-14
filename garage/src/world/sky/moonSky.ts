@@ -43,9 +43,9 @@ const light = (fraction: number, altitude: number): number => {
   return fraction * t * t * (3 - 2 * t);
 };
 
-/** The moon for the time of day: `now` is read only by Live. */
+/** The moon for the time of day: `now` is read only by Live. Golden hour and Day are daylight, and have no moon. */
 export function moonSky(time: TimeOfDay, now: Date = new Date()): MoonSky {
-  if (time === 'day') return { visible: false, direction: skyDirection(PRESET.moon.azimuth, PRESET.moon.altitude), fraction: 0, limb: [1, 0], light: 0 };
+  if (time === 'day' || time === 'golden') return { visible: false, direction: skyDirection(PRESET.moon.azimuth, PRESET.moon.altitude), fraction: 0, limb: [1, 0], light: 0 };
   if (time === 'night') {
     const direction = skyDirection(PRESET.moon.azimuth, PRESET.moon.altitude);
     return { visible: true, direction, fraction: PRESET.fraction, limb: limbOf(direction, skyDirection(PRESET.sun.azimuth, PRESET.sun.altitude)), light: light(PRESET.fraction, PRESET.moon.altitude) };

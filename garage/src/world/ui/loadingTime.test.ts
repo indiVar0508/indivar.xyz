@@ -5,7 +5,8 @@ import { istDate } from '../sky/moon';
 import { timeLabel } from './loadingTime';
 
 describe('timeLabel', () => {
-  it('names the two pinned times of day as the world does', () => {
+  it('names the three pinned times of day as the world does, golden hour first', () => {
+    expect(timeLabel('golden')).toBe('17:30 · Golden hour');
     expect(timeLabel('night')).toBe('21:00 · Night');
     expect(timeLabel('day')).toBe('16:00 · Day');
   });
@@ -18,6 +19,7 @@ describe('timeLabel', () => {
   });
 
   it('ignores the moment for the pinned times of day', () => {
+    expect(timeLabel('golden', istDate('2026-12-14', '09:07'))).toBe('17:30 · Golden hour');
     expect(timeLabel('night', istDate('2026-12-14', '09:07'))).toBe('21:00 · Night');
     expect(timeLabel('day', istDate('2026-12-14', '21:45'))).toBe('16:00 · Day');
   });

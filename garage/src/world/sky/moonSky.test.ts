@@ -32,8 +32,10 @@ describe('the Night preset\'s moon', () => {
 });
 
 describe('the other times', () => {
-  it('has no moon by day', () => {
+  it('has no moon by day, nor at golden hour (both are daylight skies)', () => {
     expect(moonSky('day', istDate('2026-12-14', '16:00')).visible).toBe(false);
+    expect(moonSky('golden', istDate('2026-12-14', '17:30')).visible).toBe(false);
+    expect(moonSky('golden', istDate('2026-12-14', '17:30')).light).toBe(0);
   });
 
   it('follows the real moon in Live: full on 2025-01-13 22:27 UTC, up at 02:00 IST on the 14th', () => {

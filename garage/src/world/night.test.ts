@@ -1,6 +1,6 @@
 // The night factor, and the hash that lights the buildings' windows (M2 N2).
 import { describe, expect, it } from 'vitest';
-import { liveHours, nightFactor, nightTier, windowHash, windowLit, LIT_SHARE } from './night';
+import { liveHours, nightFactor, nightTier, PRESET_DARK, windowHash, windowLit, LIT_SHARE } from './night';
 import { istDate } from './sky/moon';
 
 describe('the night factor', () => {
@@ -8,6 +8,14 @@ describe('the night factor', () => {
     for (const now of [istDate('2026-12-14', '03:00'), istDate('2026-12-14', '13:00')]) {
       expect(nightFactor('night', now)).toBe(1);
       expect(nightFactor('day', now)).toBe(0);
+    }
+  });
+
+  it('is a fixed half-light at golden hour, whatever the clock says', () => {
+    for (const now of [istDate('2026-12-14', '03:00'), istDate('2026-12-14', '13:00')]) {
+      expect(nightFactor('golden', now)).toBe(PRESET_DARK.golden);
+      expect(nightFactor('golden', now)).toBeGreaterThan(0);
+      expect(nightFactor('golden', now)).toBeLessThan(1);
     }
   });
 

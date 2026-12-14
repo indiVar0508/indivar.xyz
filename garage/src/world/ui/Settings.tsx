@@ -4,13 +4,13 @@ import type { Quality } from '../../state/quality';
 import type { CameraMode } from '../ChaseCamera';
 import { DEFAULT_TRAFFIC, trafficOptions, type TrafficSetting } from '../traffic/setting';
 
-export type TimeOfDay = 'night' | 'day' | 'live';
+export type TimeOfDay = 'golden' | 'day' | 'night' | 'live';
 export type Gearbox = 'automatic' | 'manual';
 export type DriveSettings = { time: TimeOfDay; gearbox: Gearbox; assists: boolean; camera: CameraMode; traffic: TrafficSetting };
 
-/** The spec's defaults (§14): Night, the automatic box, the assists on (they are what makes the car planted), the chase
- *  camera. Assists off is the raw car. */
-export const DEFAULT_SETTINGS: DriveSettings = { time: 'night', gearbox: 'automatic', assists: true, camera: 'chase', traffic: DEFAULT_TRAFFIC };
+/** The defaults (M3 spec §3): golden hour, the automatic box, the assists on (they are what makes the car planted), the
+ *  chase camera. Assists off is the raw car. */
+export const DEFAULT_SETTINGS: DriveSettings = { time: 'golden', gearbox: 'automatic', assists: true, camera: 'chase', traffic: DEFAULT_TRAFFIC };
 
 type Choice = { [K in keyof DriveSettings]: { key: K; label: string; options: [DriveSettings[K], string][] } }[keyof DriveSettings];
 
@@ -19,8 +19,9 @@ const CHOICES: Choice[] = [
     key: 'time',
     label: 'Time of day',
     options: [
-      ['night', 'Night'],
+      ['golden', 'Golden hour'],
       ['day', 'Day'],
+      ['night', 'Night'],
       ['live', 'Live Mumbai time'],
     ],
   },
@@ -72,7 +73,7 @@ export function Settings({ settings, onChange, onClose, quality = 'high' }: { se
           </div>
         </fieldset>
       ))}
-      <p className="panel-hint">Manual: E and Q, or a gamepad’s bumpers, change gear. Assists off gives the raw car, with no steering help. Live follows the time in Mumbai now.</p>
+      <p className="panel-hint">Manual: E and Q, or a gamepad’s bumpers, change gear. Assists off gives the raw car, with no steering help. Live follows the real sun and moon over Mumbai now.</p>
     </section>
   );
 }

@@ -149,13 +149,14 @@ test('credits OpenStreetMap with a link clear of the HUD and the touch controls'
   expect(errors).toEqual([]);
 });
 
-test("switches runek's world to Day from the settings, which start at Night, Automatic, Assists On and Chase", async ({ page }) => {
+test('starts at golden hour by default, and switches the time of day from the settings to Day', async ({ page }) => {
   const errors = await open(page);
-  expect(await worldTime(page)).toBeCloseTo(21, 2);
+  // Runek's clock carries the preset's hour: golden hour is 17:30, Day 16:00, Night 21:00.
+  expect(await worldTime(page)).toBeCloseTo(17.5, 2);
   await page.keyboard.press('Escape');
   const settings = page.getByRole('region', { name: 'Settings' });
   await expect(settings).toBeVisible();
-  for (const name of ['Night', 'Automatic', 'On', 'Chase']) await expect(settings.getByRole('button', { name, exact: true })).toHaveAttribute('aria-pressed', 'true');
+  for (const name of ['Golden hour', 'Automatic', 'On', 'Chase']) await expect(settings.getByRole('button', { name, exact: true })).toHaveAttribute('aria-pressed', 'true');
   await settings.getByRole('button', { name: 'Day', exact: true }).click();
   await expect.poll(() => worldTime(page)).toBeCloseTo(16, 2);
   await expect(settings.getByRole('button', { name: 'Day', exact: true })).toHaveAttribute('aria-pressed', 'true');

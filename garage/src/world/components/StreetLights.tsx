@@ -1,5 +1,6 @@
 // Marine Drive's streetlights (M2 N2): the 4,573 lamps baked into area.json, drawn with their tile.
-//   - Posts: low-poly, instanced in blocks of 2 x 2 tiles (culled by block), each lamp joining with its tile. Sodium heads.
+//   - Posts: low-poly, instanced in blocks of 2 x 2 tiles (culled by block), each lamp joining with its tile. Warm yellow
+//     LED heads (about 2700 K), not sodium orange: the necklace today.
 //   - Glows: additive camera-facing quads at the heads, never fogged, with a minimum size on the screen, so the Queen's
 //     Necklace reads as a string of lights across the bay from 3 km.
 //   - Pools: additive decals of light on the road under the lamps near the camera.
@@ -34,14 +35,17 @@ import {
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { LAMPS, TILE, tileName } from '../format';
 import { createLampGrid, headOf, LAMP, nearestLamps, scaleOf, type LampGrid } from '../lampGrid';
-import { night, type NightTier } from '../night';
+import { lampLevel, night, type NightTier } from '../night';
 import { nightQa } from '../qa';
 
 /** What the lamp lights and the posts share: the grid for the nearest lamps, and the tiles whose posts are in the scene. */
 export type LampState = { grid: LampGrid | null; live: Set<string> };
 export const createLampState = (): LampState => ({ grid: null, live: new Set() });
 
-const SODIUM = new Color(1.0, 0.62, 0.2);
+/** The lamps' colour: warm yellow LED, about 2700 K (the Queen's Necklace today), not the old sodium orange.
+ *  sRGB #ffd27a reads as warm yellow-white; set as a linear `Color` for the shaders, which tone-map once at the end. */
+export const LAMP_COLOR = '#ffd27a';
+const LAMP_TINT = new Color(LAMP_COLOR);
 
 // ---- the post: one geometry of 40 triangles, with vertex colours (a head is bright, so it glows) ----
 
@@ -71,7 +75,7 @@ export function postGeometry(): BufferGeometry {
   const reach = limb(new Vector3(0, top + 0.6, -0.9), new Vector3(0, top + 0.55, -LAMP.arm + 0.3), 0.04, 0.035, 4, steel); // 8
   const head = new BoxGeometry(0.4, 0.14, 0.95); // 12
   head.translate(0, LAMP.height - 0.1, -LAMP.arm);
-  const merged = mergeGeometries([pole, rise, reach, paint(head, new Color(1.0, 0.72, 0.32))])!;
+  const merged = mergeGeometries([pole, rise, reach, paint(head, LAMP_TINT)])!;
   merged.computeBoundingSphere();
   return merged;
 }
@@ -79,13 +83,13 @@ export function postGeometry(): BufferGeometry {
 // The parts below are made per world (by a LampField) and disposed with it: a renderer keeps a 'dispose' listener on each
 // geometry and material it has uploaded, so module-level ones would keep every closed renderer alive.
 const makePostMaterial = () => {
-  const postMaterial = new MeshStandardMaterial({ vertexColors: true, roughness: 0.65, metalness: 0.5, emissive: SODIUM, emissiveIntensity: 2.2 });
+  const postMaterial = new MeshStandardMaterial({ vertexColors: true, roughness: 0.65, metalness: 0.5, emissive: LAMP_TINT, emissiveIntensity: 2.2 });
   postMaterial.onBeforeCompile = (shader) => {
-    shader.uniforms.uNight = night;
+    shader.uniforms.uLamps = lampLevel;
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uNight;')
-      // Only the head (bright vertices) glows, and only at night.
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance *= step(0.5, vColor.r) * uNight;');
+      .replace('#include <common>', '#include <common>\nuniform float uLamps;')
+      // Only the head (bright vertices) glows, and only as brightly as the preset's lamps.
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance *= step(0.5, vColor.r) * uLamps;');
   };
   postMaterial.customProgramCacheKey = () => 'garage-lamp-post';
   return postMaterial;
@@ -93,8 +97,15 @@ const makePostMaterial = () => {
 
 // ---- glows: a quad per lamp, billboarded in the vertex shader, never smaller than a few pixels ----
 
+/** The glow's profile, authored as a display shape (G1 fix 3): a small core and a much smaller halo, squared to a display
+ *  response before the colour. The halo is cut so the far necklace stays a string of points, not a continuous white line. */
+export const GLOW = { coreGain: 1.6, corePower: 3, haloGain: 0.04, haloPower: 2, gamma: 2.2 };
+/** The glow's brightness at radius `r` (0 at the centre, 1 at the rim): the same profile the shader draws. */
+export const glowProfile = (r: number): number =>
+  Math.pow(GLOW.coreGain * Math.pow(Math.max(1 - r, 0), GLOW.corePower) + GLOW.haloGain * Math.pow(Math.max(1 - r, 0), GLOW.haloPower), GLOW.gamma);
+
 const makeGlowMaterial = () => new ShaderMaterial({
-  uniforms: { uNight: night, uPixel: { value: 0.002 } },
+  uniforms: { uLamps: lampLevel, uColor: { value: LAMP_TINT }, uPixel: { value: 0.002 } },
   vertexShader: /* glsl */ `
     attribute vec3 aHead;
     attribute vec2 aSize; // the glow's size in metres, and its least size on the screen in pixels
@@ -111,13 +122,17 @@ const makeGlowMaterial = () => new ShaderMaterial({
     }
   `,
   fragmentShader: /* glsl */ `
-    uniform float uNight;
+    uniform float uLamps;
+    uniform vec3 uColor;
     varying vec2 vUv;
     void main() {
       float r = length(vUv);
-      float core = pow(max(1.0 - r, 0.0), 3.0);
-      float halo = 0.18 * pow(max(1.0 - r, 0.0), 1.5);
-      gl_FragColor = vec4(vec3(1.0, 0.66, 0.26) * (core * 1.6 + halo) * uNight, 1.0);
+      float core = pow(max(1.0 - r, 0.0), ${GLOW.corePower.toFixed(1)});
+      float halo = ${GLOW.haloGain.toFixed(2)} * pow(max(1.0 - r, 0.0), ${GLOW.haloPower.toFixed(1)});
+      float profile = pow(core * ${GLOW.coreGain.toFixed(1)} + halo, ${GLOW.gamma.toFixed(1)});
+      gl_FragColor = vec4(uColor * profile * uLamps, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
     }
   `,
   blending: AdditiveBlending,
@@ -129,7 +144,7 @@ const makeGlowMaterial = () => new ShaderMaterial({
 // ---- pools: a soft round decal of light on the road under a lamp ----
 
 const makePoolMaterial = () => new ShaderMaterial({
-  uniforms: { uNight: night, uRange: { value: 250 } },
+  uniforms: { uLamps: lampLevel, uColor: { value: LAMP_TINT }, uRange: { value: 250 } },
   vertexShader: /* glsl */ `
     uniform float uRange;
     varying vec2 vUv;
@@ -143,13 +158,16 @@ const makePoolMaterial = () => new ShaderMaterial({
     }
   `,
   fragmentShader: /* glsl */ `
-    uniform float uNight;
+    uniform float uLamps;
+    uniform vec3 uColor;
     varying vec2 vUv;
     varying float vFade;
     void main() {
       float r2 = dot(vUv, vUv);
       float pool = pow(max(1.0 - r2, 0.0), 2.0);
-      gl_FragColor = vec4(vec3(1.0, 0.58, 0.2) * pool * 0.6 * uNight * vFade, 1.0);
+      gl_FragColor = vec4(uColor * pool * 0.18 * uLamps * vFade, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
     }
   `,
   blending: AdditiveBlending,
@@ -318,7 +336,7 @@ export function StreetLights({ lamps, tiles, tier, state }: { lamps: number[]; t
   useFrame(({ camera: view }) => {
     field.cull(view.position, night.value > 0.5 ? Infinity : 600);
     field.glowMaterial.uniforms.uPixel!.value = 2 / ((camera as { projectionMatrix: Matrix4 }).projectionMatrix.elements[5]! * size.height);
-    field.glows.visible = field.pools.visible = night.value > 0.01;
+    field.glows.visible = field.pools.visible = lampLevel.value > 0.01;
   });
   return (
     <>
@@ -331,7 +349,9 @@ export function StreetLights({ lamps, tiles, tier, state }: { lamps: number[]; t
 
 // ---- the real lights ----
 
-const LIGHT = { color: '#ffb866', intensity: 40, reach: 24 };
+/** The real lights' brightness: 25, the old 40 read once Night's exposure (1.3) and the LED colour's luminance (×1.21)
+ *  are counted (G1 fix 3). Their reach is unchanged. */
+export const LIGHT = { color: LAMP_COLOR, intensity: 25, reach: 24 };
 /** How often the lights are given to the lamps nearest the camera (s). */
 const REASSIGN_EVERY = 0.25;
 /** How fast a light goes out and comes on as it moves to another lamp (1 per second: a full change in this many). */
@@ -377,7 +397,7 @@ export function LampLights({ count, state }: { count: number; state: LampState }
   useFrame(({ camera }, dt) => {
     const { grid, live } = state;
     since.current += dt;
-    if (grid && night.value > 0.01 && since.current >= REASSIGN_EVERY) {
+    if (grid && lampLevel.value > 0.01 && since.current >= REASSIGN_EVERY) {
       since.current = 0;
       camera.getWorldDirection(forward);
       const flat = Math.hypot(forward.x, forward.z) || 1;
@@ -397,7 +417,7 @@ export function LampLights({ count, state }: { count: number; state: LampState }
         slot.target = next.done ? -1 : next.value;
         if (!next.done) wanted.delete(next.value);
       }
-    } else if (night.value <= 0.01) {
+    } else if (lampLevel.value <= 0.01) {
       for (const slot of slots.current) slot.target = -1;
     }
     for (const slot of slots.current) {
@@ -413,7 +433,7 @@ export function LampLights({ count, state }: { count: number; state: LampState }
           }
         }
       } else if (slot.lamp >= 0) slot.fade = Math.min(1, slot.fade + dt * FADE_PER_SECOND);
-      emitter.intensity = LIGHT.intensity * slot.fade * night.value;
+      emitter.intensity = LIGHT.intensity * slot.fade * lampLevel.value;
     }
   });
 

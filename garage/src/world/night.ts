@@ -7,20 +7,26 @@ export const LIT_SHARE = 0.4;
 
 const clamp01 = (value: number): number => Math.min(1, Math.max(0, value));
 
+/** How dark each pinned preset is: how the fog, the glass and the sky's stars are read off the time of day. */
+export const PRESET_DARK = { golden: 0.42, day: 0, night: 1 } as const;
+
 /**
- * How night it looks, 0 (day) to 1 (night): the presets are one or the other; Live follows the real sun over Mumbai,
+ * How night it looks, 0 (day) to 1 (night): the pinned presets are one or the other; Live follows the real sun over Mumbai,
  * from the sun's setting (where runek's own day turns to night) to about 6 degrees below, so the lamps come on as it sets and nothing pops.
  */
 export function nightFactor(time: TimeOfDay, now: Date = new Date()): number {
-  if (time === 'night') return 1;
-  if (time === 'day') return 0;
+  if (time !== 'live') return PRESET_DARK[time];
   const { altitude } = sunPosition(now, MUMBAI.lat, MUMBAI.lon);
   const t = clamp01((HORIZON - altitude) / 0.105);
   return t * t * (3 - 2 * t);
 }
 
-/** The factor the world's shaders read (`uNight`): one uniform shared by the windows, the lamps and the glows. */
+/** The factor the world's shaders read (`uNight`): how dark it is, shared by the windows' glass and the culling. */
 export const night = { value: 1 };
+
+/** The lamps' brightness, 0 to 1, from the preset (`uLamps`): their heads, glows, pools and real lights, never the fog
+ *  or the daylight factor. */
+export const lampLevel = { value: 1 };
 
 const fract = (value: number): number => value - Math.floor(value);
 

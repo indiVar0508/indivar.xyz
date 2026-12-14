@@ -11,6 +11,12 @@ export const MOON_DISTANCE = 4500;
 /** The disc's angular radius (rad): the moon's real one is 0.0045; this is a pleasant, larger one (about 1.4 degrees). */
 const RADIUS = 0.024;
 
+/** The moon's authored colours, treated as display values (G1 fix 2): the rock is converted to linear in the shader, the
+ *  earthshine is a display 0.025 lowered so it no longer lifts the dark side, and the halo's authored radiance is cut. */
+export const MOON_SHADE = { rock: [0.96, 0.93, 0.84] as const, earthshine: 0.006, haloGain: 0.2 };
+/** A display value (sRGB) as linear light: the moon's rock was authored on screen, before the one tone mapping. */
+export const displayToLinear = (value: number): number => Math.pow(value, 2.2);
+
 const VERTEX = /* glsl */ `
   varying vec2 vUv;
   void main() {
@@ -38,11 +44,14 @@ const DISC = /* glsl */ `
     // A few maria, and some mottling, over pale rock.
     float sea = max(max(blob(vUv, vec2(-0.28, 0.32), 0.32), blob(vUv, vec2(0.3, 0.22), 0.22)), max(blob(vUv, vec2(-0.05, -0.08), 0.26), blob(vUv, vec2(0.18, -0.45), 0.22)));
     float mottle = 0.5 + 0.5 * sin(vUv.x * 23.0 + sin(vUv.y * 17.0) * 2.0) * sin(vUv.y * 19.0 - vUv.x * 7.0);
-    vec3 rock = vec3(0.96, 0.93, 0.84) * (1.0 - 0.3 * sea) * (0.93 + 0.07 * mottle);
+    // The authored rock is a display colour: one conversion to linear, then the output chunks encode it once.
+    vec3 rock = pow(vec3(${MOON_SHADE.rock.join(', ')}) * (1.0 - 0.3 * sea) * (0.93 + 0.07 * mottle), vec3(2.2));
     // The dark side keeps a trace of earthshine.
-    vec3 col = rock * (lit + 0.025);
+    vec3 col = rock * (lit + ${MOON_SHADE.earthshine});
     float edge = 1.0 - smoothstep(0.97, 1.0, r);
     gl_FragColor = vec4(col * 1.25, edge * uFade);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
@@ -53,7 +62,9 @@ const GLOW = /* glsl */ `
   void main() {
     float r = length(vUv);
     float halo = exp(-r * r * 9.0) * 0.28 + exp(-r * 3.2) * 0.07;
-    gl_FragColor = vec4(vec3(0.62, 0.74, 1.0) * halo * (0.35 + 0.65 * uFraction) * uFade, 1.0);
+    gl_FragColor = vec4(vec3(0.62, 0.74, 1.0) * halo * ${MOON_SHADE.haloGain} * (0.35 + 0.65 * uFraction) * uFade, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 

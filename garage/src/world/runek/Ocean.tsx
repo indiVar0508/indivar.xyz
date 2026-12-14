@@ -176,12 +176,17 @@ const FRAGMENT = /* glsl */ `
 
     float alpha = 0.86 + fresnel * 0.14;
 
-    // Blend into the world's distance fog so the far sea melts into the sky/horizon.
-    float fogF = smoothstep(uFogNear, uFogFar, distance(cameraPosition, vWorldPos));
-    col = mix(col, uFogColor, fogF);
-    alpha = mix(alpha, 1.0, fogF);
-
     gl_FragColor = vec4(col, alpha);
+    // The one tone mapping (G1), applied once: the sea is drawn through the same pipeline as the world.
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+
+    // The fog is mixed AFTER both chunks, in the renderer's output space, as three's standard materials do: uFogColor
+    // is uploaded already in that space (getRGB with outputColorSpace), so the far sea meets the background exactly
+    // instead of being tone-mapped a second time. The radial distance stays until G2 matches three's own depth.
+    float fogF = smoothstep(uFogNear, uFogFar, distance(cameraPosition, vWorldPos));
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogColor, fogF);
+    gl_FragColor.a = mix(gl_FragColor.a, 1.0, fogF);
   }
 `
 
@@ -290,7 +295,9 @@ export function Ocean({
     const fog = state.scene.fog
     if (fog && 'near' in fog) {
       const linear = fog as THREE.Fog
-      uniforms.uFogColor.value.copy(linear.color)
+      // The shader mixes the fog after its output chunks, so the colour must be in the renderer's output space (as
+      // WebGLMaterials uploads three's own `fogColor`), not in the linear working space.
+      linear.color.getRGB(uniforms.uFogColor.value, state.gl.outputColorSpace)
       uniforms.uFogNear.value = linear.near
       uniforms.uFogFar.value = linear.far
     }
