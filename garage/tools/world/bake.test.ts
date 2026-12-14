@@ -52,23 +52,71 @@ const headingOf = (line: Point[]) => {
 }
 const landAt = (p: Point) => land.some((ring) => contains(ring, p))
 const length = (line: Point[]) => line.slice(1).reduce((sum, b, i) => sum + Math.hypot(b[0] - line[i][0], b[1] - line[i][1]), 0)
+const centroid = (ring: Point[]): Point => [
+  ring.reduce((sum, p) => sum + p[0], 0) / ring.length,
+  ring.reduce((sum, p) => sum + p[1], 0) / ring.length,
+]
+// The nearest point on a polyline: how far along it, how far away, and which side (positive = right of its direction).
+const nearestOn = (p: Point, line: Point[]) => {
+  let best = { along: 0, distance: Infinity, side: 0 }
+  let walked = 0
+  for (let i = 0; i + 1 < line.length; i++) {
+    const [a, b] = [line[i], line[i + 1]]
+    const [dx, dz] = [b[0] - a[0], b[1] - a[1]]
+    const span = Math.hypot(dx, dz)
+    if (span === 0) continue
+    const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (span * span)))
+    const [qx, qz] = [a[0] + dx * t, a[1] + dz * t]
+    const distance = Math.hypot(p[0] - qx, p[1] - qz)
+    if (distance < best.distance) best = { along: walked + t * span, distance, side: ((p[0] - qx) * -dz + (p[1] - qz) * dx) / span }
+    walked += span
+  }
+  return best
+}
+const lateralOf = (p: Point, line: Point[]) => nearestOn(p, line).side
+// The sea-side carriageway's edges walked end to end as one line; its ends are the only nodes used once.
+const seaSideChain = (edges: Roads['graph']['edges']): Point[] => {
+  const degree = new Map<number, number>()
+  for (const e of edges) for (const n of [e.from, e.to]) degree.set(n, (degree.get(n) ?? 0) + 1)
+  const ends = [...degree].filter(([, d]) => d === 1)
+  expect(ends).toHaveLength(2)
+  const chain: Point[] = []
+  const used = new Set<number>()
+  let at = ends[0][0]
+  for (;;) {
+    const i = edges.findIndex((e, k) => !used.has(k) && (e.from === at || e.to === at))
+    if (i < 0) break
+    used.add(i)
+    const edge = edges[i]
+    const points = edge.from === at ? edge.points : [...edge.points].reverse()
+    chain.push(...(chain.length ? points.slice(1) : points))
+    at = edge.from === at ? edge.to : edge.from
+  }
+  expect(used.size).toBe(edges.length)
+  return chain
+}
 
 describe('driving on the left', () => {
   it('shifts the area east so osm2streets lays its lanes out for the left', () => {
     expect(roads.drivingSide).toBe('Left')
   })
 
-  it("keeps way 1495384684's baked centre line on the OSM way it came from", () => {
+  it("puts way 1495384684's centre line half a lane to the right of the way", () => {
+    // Way 1495384684 is two-way with lanes=3: two lanes forward and one back, the way itself the carriageway's
+    // centre. Driving on the left, the two forward lanes are on the left of the way's direction, so the line between
+    // the directions lies half a 3 m lane (1.5 m) to the RIGHT of the way. Driving on the right it lies 1.5 m to the
+    // left. The markings are osm2streets' own, shifted back by unshift(); a dropped shift moves them 100 km.
     const way = osm.ways.find((w) => w.id === 1495384684)!
+    expect([way.tags.oneway, way.tags.lanes]).toEqual(['no', '3'])
+    expect(roads.graph.edges.filter((e) => e.way === 1495384684).length).toBeGreaterThan(0)
     const line = way.nodes.map(local)
-    const edges = roads.graph.edges.filter((e) => e.way === 1495384684)
-    expect(edges.length).toBeGreaterThan(0)
-    for (const edge of edges) {
-      expect(edge.oneway).toBe(false)
-      for (const p of edge.points) {
-        expect(distanceToLine(p, line)).toBeLessThan(0.5)
-        expect(onRoad(p)).toBe(true)
-      }
+    const centre = roads.markings.filter((m) => m.type === 'center line' && distanceToLine(centroid(m.ring), line) < 3)
+    expect(centre.length).toBeGreaterThanOrEqual(5)
+    for (const marking of centre) {
+      // 1.5 ± 0.3 m: 0.3 m covers the markings' own width and the way's bends.
+      const offset = lateralOf(centroid(marking.ring), line)
+      expect(offset).toBeGreaterThan(1.2)
+      expect(offset).toBeLessThan(1.8)
     }
   })
 })
@@ -133,6 +181,28 @@ describe('street lamps', () => {
     for (const lamp of necklace) {
       expect(Math.min(...seaSide.map((e) => distanceToLine([lamp.x, lamp.z], e.points)))).toBeLessThan(20)
     }
+  })
+
+  it('leaves no gap over 100 m between necklace lamps, and only one over 50 m', () => {
+    // The necklace runs the sea-side kerb every 25 m, but a lamp cannot stand where a junction's kerb breaks or
+    // another road's kerb takes over. The one long gap is at the Marine Lines Flyover interchange (96 m); the next
+    // largest is 46 m. This pins both.
+    const seaSide = roads.graph.edges.filter((e) => SEA_SIDE_WAYS.has(e.way))
+    expect(seaSide.length).toBeGreaterThan(0)
+    const chain = seaSideChain(seaSide)
+    const necklace = lamps
+      .filter((lamp) => lamp.kind === 0)
+      .map((lamp) => ({ lamp, ...nearestOn([lamp.x, lamp.z], chain) }))
+      .sort((a, b) => a.along - b.along)
+    expect(necklace.length).toBeGreaterThan(100)
+    expect(Math.max(...necklace.map((l) => l.distance))).toBeLessThan(7)
+    const gaps = necklace.slice(1).map((lamp, i) => ({ gap: lamp.along - necklace[i].along, from: necklace[i], to: lamp }))
+    const largest = gaps.reduce((a, b) => (b.gap > a.gap ? b : a))
+    const [lat, lon] = proj.toLatLon(largest.from.lamp.x, largest.from.lamp.z)
+    const next = gaps.filter((g) => g !== largest).reduce((a, b) => Math.max(a, b.gap), 0)
+    console.log(`necklace gaps: largest ${largest.gap.toFixed(1)} m at ${largest.from.along.toFixed(0)} m along the carriageway (${lat.toFixed(5)}, ${lon.toFixed(5)}); next ${next.toFixed(1)} m`)
+    expect(largest.gap).toBeLessThanOrEqual(100)
+    expect(next).toBeLessThanOrEqual(50)
   })
 
   it("adds the snapshot's one street_lamp node as a major-road lamp", () => {

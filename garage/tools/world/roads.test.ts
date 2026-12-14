@@ -81,7 +81,7 @@ describe('buildRoads', () => {
       expect(area(s)).toBeGreaterThan(0)
     }
     expect(roads.markings.length).toBeGreaterThan(0)
-    for (const m of roads.markings) expect(area(m)).toBeGreaterThan(0)
+    for (const m of roads.markings) expect(area(m.ring)).toBeGreaterThan(0)
   })
 
   it('runs kerbs along both sides of a road, but never across one short of its dead end', () => {

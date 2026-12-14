@@ -50,9 +50,15 @@ export interface RoadEdge {
   points: Point[]
 }
 
+// A marking is a thin polygon along a lane boundary; osm2streets names its type, which survives the clip.
+export interface Marking {
+  type: string // "center line" between the two directions, or "lane separator" between same-direction lanes
+  ring: Polygon
+}
+
 export interface Roads {
   surfaces: Polygon[]
-  markings: Polygon[]
+  markings: Marking[]
   kerbs: Polyline[] // each with the road on its left (seen from above, facing along it)
   graph: { nodes: Point[]; edges: RoadEdge[] }
   drivingSide: string // as osm2streets read it ("Left" for India)
@@ -82,13 +88,18 @@ export function buildRoads(osm: Osm, proj: Projection, area: Area = AREA, buildi
   const under = underAny(buildings)
   const line = (way: Way) => way.nodes.flatMap((id) => osm.nodes.get(id) ?? []).map((n) => proj.toLocal(n.lat, n.lon))
   const ways = drivableWays(osm, (way) => isHidden(way.tags) && under(line(way)))
-  const { plain, markings, drivingSide } = runOsm2streets(toXml(ways, osm), area)
-  const polygons = (fc: FeatureCollection, keep: (f: Feature) => boolean) =>
+  const { plain, markings: markingLines, drivingSide } = runOsm2streets(toXml(ways, osm), area)
+  const rings = (fc: FeatureCollection, keep: (f: Feature) => boolean): Marking[] =>
     fc.features
       .filter((f) => f.geometry.type === 'Polygon' && keep(f))
-      .flatMap((f) => untangle(clipRing(f.geometry.coordinates[0].slice(0, -1), area).map(([lon, lat]) => proj.toLocal(lat, lon))))
+      .flatMap((f) =>
+        untangle(clipRing(f.geometry.coordinates[0].slice(0, -1), area).map(([lon, lat]) => proj.toLocal(lat, lon))).map((ring) => ({
+          type: f.properties.type,
+          ring,
+        })),
+      )
 
-  const surfaces = polygons(plain, () => true)
+  const surfaces = rings(plain, () => true).map((marking) => marking.ring)
   const onRoad = coverage(surfaces)
   const inArea = ([x, z]: Point) => {
     const [lat, lon] = proj.toLatLon(x, z)
@@ -96,7 +107,7 @@ export function buildRoads(osm: Osm, proj: Projection, area: Area = AREA, buildi
   }
   return {
     surfaces,
-    markings: polygons(markings, (f) => MARKINGS.has(f.properties.type)),
+    markings: rings(markingLines, (f) => MARKINGS.has(f.properties.type)),
     kerbs: kerbsOf(surfaces, onRoad, inArea),
     graph: graphOf(ways, osm, proj, area, onRoad),
     drivingSide,

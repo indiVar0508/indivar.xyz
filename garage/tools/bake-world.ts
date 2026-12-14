@@ -77,9 +77,10 @@ const edgeFaces = inland.map((line) => offset(line, BARRIER_THICKNESS)) // the e
 const roadMesh = flat(roads.surfaces, ROAD_Y, 'a road surface', where)
 // Pavements stop at the shore, at the barrier's land face, and at the area's edge (for a kerb that ends under the barrier).
 const pavement = pavements(roads.kerbs, { roads: roads.surfaces, buildings: footprints, shore: [...shore, ...edgeFaces, ...edges] })
+const markingRings = roads.markings.map((marking) => marking.ring)
 const render: [WorldMesh, Mesh][] = [
   ['road', roadMesh],
-  ['marking', flat(roads.markings, MARKING_Y, 'a lane marking', where)],
+  ['marking', flat(markingRings, MARKING_Y, 'a lane marking', where)],
   ['pavement', pavement.render],
   ['building', buildings.walls],
   ['roof', buildings.roofs],
@@ -153,7 +154,7 @@ const areaFile: Area = {
   spawn: { position: [round(sx, 3), spawn.position[1], round(sz, 3)], heading: round(spawn.heading, 4) },
   roads: centrelines.map((line) => line.map(([x, z]): [number, number] => [round(x), round(z)])),
   roadInfo: roads.graph.edges.flatMap((edge) => [edge.dir, edge.lanesForward, edge.lanesBackward, edge.cls]),
-  lamps: lamps.flatMap((lamp) => [lamp.x, lamp.z, lamp.yaw, lamp.kind]),
+  lamps: lamps.flatMap((lamp) => [round(lamp.x, 1), round(lamp.z, 1), round(lamp.yaw), lamp.kind]),
   credit: CREDIT,
 }
 // One tile and one road per line, so a re-bake diffs readably; the flat arrays wrap at a readable width too.
