@@ -1,6 +1,7 @@
 // Controls as pure state: no React, no browser. Key events are plain events on an EventTarget, as the page's window is.
 import { describe, expect, it } from 'vitest';
-import { consumeActions, createKeys, createPad, createTouch, holdToTurn, mergeInputs, touchDown, touchMove, touchUp, writeInputs } from './input';
+import { consumeActions, createKeys, createPad, createTouch, holdToTurn, mergeInputs, rampKeys, restSource, touchDown, touchMove, touchUp, writeInputs } from './input';
+import { createRamps, STEER_IN, STEER_OUT, THROTTLE } from './ramps';
 import { DRIVE_IO } from '../engine/p60';
 
 const key = (target: EventTarget, type: 'keydown' | 'keyup', k: string, extra: object = {}) =>
@@ -201,6 +202,74 @@ describe('merging, further', () => {
     touchUp(s.touch, 4);
     expect(merged(s)).toMatchObject({ steer: 0, throttle: 0 });
     expect(s.touch.pointers.size).toBe(0);
+  });
+});
+
+describe('the keyboard through its ramps', () => {
+  const STEP = 1 / 120;
+  /** One fixed step of the keyboard's ramps into the source the merge takes, merged with a pad and a touch screen. */
+  const stepped = (s: ReturnType<typeof setup>, ramps = createRamps(), into = restSource(), steps = 1, assists = true, pad = null as ReturnType<ReturnType<typeof createPad>> | null) => {
+    for (let i = 0; i < steps; i++) rampKeys(s.keys.state, ramps, into, STEP, assists);
+    return mergeInputs(into, pad, s.touch);
+  };
+
+  it('winds the keyboard’s steering on over its ramp, and the merge sees the ramped value', () => {
+    const s = setup();
+    const ramps = createRamps();
+    const into = restSource();
+    key(s.target, 'keydown', 'a');
+    // One step of the way in, not all the way.
+    expect(stepped(s, ramps, into, 1).steer).toBeCloseTo(STEP / STEER_IN, 5);
+    stepped(s, ramps, into, Math.round(STEER_IN / STEP) - 1);
+    expect(mergeInputs(into, null, s.touch).steer).toBeCloseTo(1, 6);
+    // Released, it comes back over the quicker return, a step at a time.
+    key(s.target, 'keyup', 'a');
+    stepped(s, ramps, into, Math.round(STEER_OUT / STEP / 2));
+    expect(into.steer).toBeLessThan(0.6);
+    expect(into.steer).toBeGreaterThan(0.3);
+    stepped(s, ramps, into, Math.round(STEER_OUT / STEP));
+    expect(into.steer).toBeCloseTo(0, 6);
+  });
+
+  it('ramps the throttle, so a key pressed is not full throttle at once', () => {
+    const s = setup();
+    key(s.target, 'keydown', 'w');
+    expect(stepped(s).throttle).toBeCloseTo(STEP / THROTTLE, 5);
+    expect(stepped(s, createRamps(), restSource(), Math.round(THROTTLE / STEP)).throttle).toBeCloseTo(1, 6);
+  });
+
+  it('with the assists off, the keys go straight through', () => {
+    const s = setup();
+    key(s.target, 'keydown', 'a');
+    key(s.target, 'keydown', 'w');
+    expect(stepped(s, createRamps(), restSource(), 1, false)).toMatchObject({ steer: 1, throttle: 1 });
+  });
+
+  it('keeps the arbitration: a pad that moved after the key steers, and a new key press takes it back', () => {
+    const s = setup();
+    const read = createPad();
+    const pad = { buttons: Array.from({ length: 16 }, () => ({ value: 0, pressed: false })), axes: [0] };
+    const centred = read(pad);
+    key(s.target, 'keydown', 'a');
+    const ramps = createRamps();
+    const into = restSource();
+    expect(stepped(s, ramps, into, Math.round(STEER_IN / STEP), true, centred).steer).toBeCloseTo(1, 6);
+    // The stick, moved after the key, steers: right, which the stick's positive x gives (input.ts inverts it).
+    const pushed = read({ ...pad, axes: [1] });
+    expect(mergeInputs(into, pushed, s.touch).steer).toBe(-1);
+    // A key pressed after it takes the steering back, through its ramp again.
+    key(s.target, 'keyup', 'a');
+    key(s.target, 'keydown', 'a');
+    expect(stepped(s, ramps, into, Math.round(STEER_IN / STEP), true, read({ ...pad, axes: [1] })).steer).toBeCloseTo(1, 6);
+  });
+
+  it('still takes one shift however many steps the ramps run', () => {
+    const s = setup();
+    key(s.target, 'keydown', 'e');
+    const ramps = createRamps();
+    const into = restSource();
+    expect(Array.from({ length: 4 }, () => stepped(s, ramps, into).shift)).toEqual([1, 0, 0, 0]);
+    expect(s.keys.state.shift).toBe(0);
   });
 });
 

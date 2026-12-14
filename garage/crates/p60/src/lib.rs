@@ -35,20 +35,20 @@ fn drive() -> &'static mut Drive {
 
 /// Where each part of `drive_io` starts, and its length.
 const IO_INPUTS: usize = 0;
-const IO_CONTACTS: usize = 6;
-const IO_FORCES: usize = 26;
-const IO_STATE: usize = 38;
-const IO_LEN: usize = 51;
+const IO_CONTACTS: usize = 7;
+const IO_FORCES: usize = 27;
+const IO_STATE: usize = 39;
+const IO_LEN: usize = 52;
 
 /// The page's car (car.rs) and the array it shares with the page. Wheels go front left, front right, rear left, rear
 /// right; car.rs gives the axes and signs.
 ///
 /// | Slots | Contents |
 /// | --- | --- |
-/// | 0–5 | inputs: throttle, brake, steer (−1…1), handbrake, shift (−1, 0, 1), auto (0/1) |
-/// | 6–25 | contacts ×4: hit (0/1), compression, compression_speed, forward_speed, side_speed |
-/// | 26–37 | forces ×4: suspension, forward, side |
-/// | 38–50 | state: steer angle, rpm, load, gear (−1 R, 0 N, 1–6), wheel spin ×4 (rad/s), speed (m/s), pedal, cut (0/1), clutch (N·m), backward (0/1) |
+/// | 0–6 | inputs: throttle, brake, steer (−1…1), handbrake, shift (−1, 0, 1), auto (0/1), assists (0/1) |
+/// | 7–26 | contacts ×4: hit (0/1), compression, compression_speed, forward_speed, side_speed |
+/// | 27–38 | forces ×4: suspension, forward, side |
+/// | 39–51 | state: steer angle, rpm, load, gear (−1 R, 0 N, 1–6), wheel spin ×4 (rad/s), speed (m/s), pedal, cut (0/1), clutch (N·m), backward (0/1) |
 ///
 /// The state's load is what the engine gets from the throttle and idle control (as `synth_load`). Its pedal is the
 /// accelerator as the engine takes it, before the throttle body follows it: the brake pedal while the automatic box
@@ -73,6 +73,7 @@ impl Drive {
     fn new() -> Self {
         let mut io = [0.0; IO_LEN];
         io[IO_INPUTS + 5] = 1.0;
+        io[IO_INPUTS + 6] = 1.0;
         let mut drive = Self { car: Car::new(), io };
         drive.publish();
         drive
@@ -87,6 +88,7 @@ impl Drive {
             handbrake: input(3),
             shift: input(4).round().clamp(-1.0, 1.0) as i32,
             auto: input(5) != 0.0,
+            assists: input(6) != 0.0,
         };
         self.car.prepare(finite(dt), inputs);
         self.publish();

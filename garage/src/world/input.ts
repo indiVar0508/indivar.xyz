@@ -3,13 +3,19 @@
 // it in the page engine's drive_io). Nothing here needs React or a browser's globals, so the tests run on an
 // EventTarget and plain objects.
 //
+// The keyboard is the digital one, so its steer, throttle and brake go through ramps.ts first (rampKeys, once a fixed
+// step, before the merge): a key is a switch, a hand is not. The pad and the touch screen are analogue and pass
+// straight through, and with the assists off there are no ramps at all.
+//
 // Conventions (the crate's, crates/p60/src/car.rs): steer +1 yaws the car left, so A and the left arrow give +1; the
 // crate scales steering by speed, so nothing here does. Reverse is the crate's too (its automatic box engages R when
 // the brake is held at a standstill), so S is simply the brake. A gear shift is a pulse: +1 or -1 for one step.
 
 import { DRIVE_IO } from '../engine/p60';
+import type { Ramps } from './ramps';
 
-/** What the car takes each step (drive_io slots 0-4; `auto`, slot 5, is the settings' gearbox choice). */
+/** What the car takes each step (drive_io slots 0-4; `auto`, slot 5, is the settings' gearbox choice, and `assists`,
+ *  slot 6, which the drive world writes each step too). */
 export type Inputs = { throttle: number; brake: number; steer: number; handbrake: 0 | 1; shift: -1 | 0 | 1 };
 
 /** Things the player asks for that are not driving: the UI acts on them once each. */
@@ -100,6 +106,28 @@ export function createKeys(target: EventTarget): { state: KeyState; dispose(): v
 export function consumeActions({ state }: { state: { actions: Action[] } }): Action[] {
   return state.actions.splice(0);
 }
+
+/**
+ * The keyboard's state as one physics step's source: its steer, throttle and brake through `ramps` (which move toward
+ * what the keys ask at the rates in ramps.ts, or pass them straight through with the assists off), and everything else
+ * as the keys have it. It runs once per fixed step, before mergeInputs, so the pad and the touch screen keep their
+ * own quickness and the merge still picks whichever source steered last. The shift pulse moves onto `into`, which the
+ * merge takes, so each press still reaches exactly one step.
+ */
+export function rampKeys(keys: KeyState, ramps: Ramps, into: Source, dt: number, assists = true): Source {
+  const ramped = ramps.step(dt, keys, assists);
+  into.throttle = ramped.throttle;
+  into.brake = ramped.brake;
+  into.steer = ramped.steer;
+  into.handbrake = keys.handbrake;
+  into.steerAt = keys.steerAt;
+  into.shift = keys.shift;
+  keys.shift = 0;
+  return into;
+}
+
+/** A source for `rampKeys` to fill: all at rest. */
+export const restSource = (): Source => empty();
 
 // Gamepad -------------------------------------------------------------------------------------------------------
 
@@ -192,9 +220,9 @@ export function touchUp(touch: TouchState, id: number): void {
 /**
  * One step's inputs: the larger of each source's throttle and brake, the steering of whichever source moved last (a source at centre has let go and takes it only when all are), the
  * handbrake if any holds it. A shift pulse is taken here (and cleared), so each press reaches exactly one step: call
- * this once per physics step.
+ * this once per physics step. `keys` is the keyboard's source as `rampKeys` leaves it: the ramps' values, not the keys'.
  */
-export function mergeInputs(keys: KeyState, pad: PadState | null, touch: TouchState): Inputs {
+export function mergeInputs(keys: Source, pad: PadState | null, touch: TouchState): Inputs {
   const sources: Source[] = pad ? [keys, pad, touch] : [keys, touch];
   const shift = sources.reduce((s, source) => s || source.shift, 0 as -1 | 0 | 1);
   for (const source of sources) source.shift = 0;
@@ -219,7 +247,8 @@ export function holdToTurn(inputs: Inputs, touch: TouchState, car: { speed: numb
   return touch[stop] > 0 ? { ...inputs, [stop]: Math.max(inputs[stop], 1) } : inputs;
 }
 
-/** Puts the inputs where the page engine reads them (`driveIo(sim)`). */
+/** Puts the inputs where the page engine reads them (`driveIo(sim)`): slots 0-4. `auto` and `assists` are the drive
+ *  world's own, and it writes them itself. */
 export function writeInputs(io: Float32Array, inputs: Inputs): void {
   io[DRIVE_IO.throttle] = inputs.throttle;
   io[DRIVE_IO.brake] = inputs.brake;

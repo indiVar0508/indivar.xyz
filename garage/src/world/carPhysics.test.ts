@@ -1,74 +1,10 @@
 // The car's body in a real Rapier world (Rapier's normal build, as the page runs it) on its own page engine
-// (p60.wasm), over a flat ground at y = 0.
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import * as RAPIER from '@dimforge/rapier3d/rapier.js';
+// (p60.wasm), over a flat floor at y = 0 (testRig.ts).
 import { describe, expect, it } from 'vitest';
-import { DRIVE_IO, instantiateP60, P60_CONSTANT, type P60Exports } from '../engine/p60';
-import type { Vec3 } from '../math';
+import { DRIVE_IO, P60_CONSTANT } from '../engine/p60';
 import type { Area } from './format';
-import { CHASSIS, chassisMass, createCarSim, driveIo, fixedSteps, MAX_STEPS, resetCar, REST_HEIGHT, restartEngine, spawnCar, SPRING, STEP, stepCar, type CarSim } from './carPhysics';
-
-const WASM = readFileSync(resolve(import.meta.dirname, '../../public/wasm/p60.wasm'));
-/** The car model's Marker_Wheel_* (m3-gtr.glb): front left, front right, rear left, rear right. */
-const MARKERS: Vec3[] = [
-  [0.8158, 0.3133, 1.4474],
-  [-0.8158, 0.3133, 1.4474],
-  [0.8018, 0.3219, -1.1987],
-  [-0.8018, 0.3219, -1.1987],
-];
-
-type Rig = { world: RAPIER.World; body: RAPIER.RigidBody; sim: CarSim; io: () => Float32Array; run(seconds: number): void; time: number };
-
-/**
- * A car on its wheels at rest height (raised by `drop`), facing +z, in a world with a flat ground unless `ground` is
- * false, and a pavement 0.15 m high from z = 10 on with `kerb`.
- */
-async function rig({ drop = 0, ground = true, gravity = -9.81, kerb = false } = {}): Promise<Rig> {
-  const wasm: P60Exports = await instantiateP60(WASM);
-  const world = new RAPIER.World({ x: 0, y: gravity, z: 0 });
-  world.timestep = STEP;
-  if (ground) {
-    const floor = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
-    world.createCollider(RAPIER.ColliderDesc.cuboid(500, 1, 500).setTranslation(0, -1, 0), floor);
-    if (kerb) world.createCollider(RAPIER.ColliderDesc.cuboid(20, 0.075, 20).setTranslation(0, 0.075, 30), floor);
-  }
-  const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setCanSleep(false).setCcdEnabled(true).setTranslation(0, REST_HEIGHT + drop, 0));
-  const sim = createCarSim(wasm, MARKERS);
-  // As @react-three/rapier builds the collider from its props: the shape, then its mass properties.
-  const collider = world.createCollider(RAPIER.ColliderDesc.cuboid(...CHASSIS.half).setTranslation(...CHASSIS.centre), body);
-  const mass = chassisMass(sim);
-  collider.setMassProperties(mass.mass, mass.centerOfMass, mass.principalAngularInertia, mass.angularInertiaLocalFrame);
-  // Rapier would take the collider's mass into the body only at its first step, after the car's first push.
-  body.recomputeMassPropertiesFromColliders();
-  const state: Rig = {
-    world,
-    body,
-    sim,
-    io: () => driveIo(sim),
-    time: 0,
-    run(seconds) {
-      for (let i = 0; i < Math.round(seconds / STEP); i++) {
-        stepCar(sim, world, body, STEP);
-        world.step();
-        state.time += STEP;
-      }
-    },
-  };
-  return state;
-}
-
-/** The body's axes in the world: its forward (+z), left (+x) and up (+y). */
-function axes(body: RAPIER.RigidBody) {
-  const { x, y, z, w } = body.rotation();
-  const turn = (v: Vec3): Vec3 => {
-    // v + 2w(q × v) + 2q × (q × v)
-    const t = [2 * (y * v[2] - z * v[1]), 2 * (z * v[0] - x * v[2]), 2 * (x * v[1] - y * v[0])];
-    return [v[0] + w * t[0]! + (y * t[2]! - z * t[1]!), v[1] + w * t[1]! + (z * t[0]! - x * t[2]!), v[2] + w * t[2]! + (x * t[1]! - y * t[0]!)];
-  };
-  return { forward: turn([0, 0, 1]), left: turn([1, 0, 0]), up: turn([0, 1, 0]) };
-}
-const dot = (a: Vec3, b: { x: number; y: number; z: number }) => a[0] * b.x + a[1] * b.y + a[2] * b.z;
+import { CHASSIS, createCarSim, driveIo, fixedSteps, MAX_STEPS, resetCar, REST_HEIGHT, restartEngine, spawnCar, SPRING, STEP } from './carPhysics';
+import { axes, dot, MARKERS, rig } from './testRig';
 
 describe('the fixed step', () => {
   it('runs 1/120 s steps, at most eight a frame, and drops the time beyond them', () => {

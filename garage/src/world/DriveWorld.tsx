@@ -15,9 +15,10 @@ import { LampLights, createLampState, type LampState } from './components/Street
 import { Moon } from './components/Moon';
 import { liveHours, night, nightFactor, nightTier } from './night';
 import { moonSky, type MoonSky } from './sky/moonSky';
-import { driveIo } from './carPhysics';
+import { driveIo, STEP } from './carPhysics';
 import { ChaseCamera } from './ChaseCamera';
-import { consumeActions, createKeys, createPad, createTouch, holdToTurn, mergeInputs, writeInputs, type PadState, type TouchState } from './input';
+import { consumeActions, createKeys, createPad, createTouch, holdToTurn, mergeInputs, rampKeys, restSource, writeInputs, type PadState, type TouchState } from './input';
+import { createRamps } from './ramps';
 import { useWorldQa } from './qa';
 import { LightRig } from './runek/LightRig';
 import { Ocean } from './runek/Ocean';
@@ -453,12 +454,20 @@ function Driving({ live, focus, settings, traffic, touch, dash, onCamera, onSett
   }, -1);
 
   const auto = settings.gearbox === 'automatic' ? 1 : 0;
+  const assists = settings.assists;
+  // The keyboard's ramped source: one fixed step each, and the same object throughout (see input.ts).
+  const ramps = useMemo(createRamps, []);
+  const keyed = useMemo(restSource, []);
   const turn = useMemo(() => ({ stopped: wasm.p60_constant(P60_CONSTANT.stoppedSpeed), pedal: wasm.p60_constant(P60_CONSTANT.turnPedal) }), [wasm]);
   const inputs = (io: Float32Array) => {
     // The state is the last step's: how fast the car goes, and which way the automatic box has it.
     const car = { speed: io[DRIVE_IO.speed]!, backward: io[DRIVE_IO.backward] === 1 };
-    if (keys.current) writeInputs(io, holdToTurn(mergeInputs(keys.current.state, pad.current, touch), touch, car, turn));
+    if (keys.current) {
+      const keyboard = rampKeys(keys.current.state, ramps, keyed, STEP, assists);
+      writeInputs(io, holdToTurn(mergeInputs(keyboard, pad.current, touch), touch, car, turn));
+    }
     io[DRIVE_IO.auto] = auto;
+    io[DRIVE_IO.assists] = assists ? 1 : 0;
   };
 
   return (

@@ -58,7 +58,14 @@ const LSD: f32 = 40.0;
 const LOCK: f32 = 0.6;
 const FAST_LOCK: f32 = 0.12;
 const LOCK_FALL: f32 = (LOCK / FAST_LOCK - 1.0) / (200.0 / 3.6);
+/// How quickly the wheels follow the input without the assists (s). With them on they follow at once: the page ramps
+/// the keyboard's input itself (ramps.ts), and this lag on top of that only made the car answer late.
 const STEER_SECONDS: f32 = 0.1;
+/// With the assists on, the lock asks the tyres for about a g of sideways acceleration at every speed: the bicycle
+/// model's `atan(L·a/v²)`, with `L` the wheelbase (m) and `a` 9.81 m/s². `ASSIST_SLIP` adds the slip angle the tyres
+/// run at in a corner, near the peak of their curve, and the lock never goes past the mechanical `LOCK`.
+const ASSIST_AIM: f32 = 2.646;
+const ASSIST_SLIP: f32 = 0.014;
 
 /// Sub-steps last at most this long (s); a step longer than `MAX_STEP` is cut short.
 const SUBSTEP: f32 = 0.001;
@@ -105,6 +112,8 @@ pub struct Inputs {
     pub shift: i32,
     /// The automatic box chooses the gears.
     pub auto: bool,
+    /// The driving assists are on: the steering lock follows the tyres' grip (see `steering_lock`). Off is the raw car.
+    pub assists: bool,
 }
 
 /// What a wheel's ray found: see the module's conventions.
@@ -180,9 +189,18 @@ fn suspension(contact: &Contact) -> f32 {
     (SPRING * contact.compression.max(0.0) + damping * contact.compression_speed).max(0.0)
 }
 
-/// The most the front wheels turn (rad) at a road speed (m/s): 0.6 rad at rest, falling to 0.12 rad by 200 km/h.
-pub fn steering_lock(speed: f32) -> f32 {
-    LOCK / (1.0 + LOCK_FALL * speed.abs())
+/// The most the front wheels turn (rad) at a road speed (m/s). With the assists off it is the car as it always was:
+/// 0.6 rad at rest, falling to 0.12 rad by 200 km/h, which asks the tyres for far more slip angle than they have grip
+/// for. With them on it is the lock the tyres can use: `min(LOCK, atan(ASSIST_AIM·9.81/v²) + ASSIST_SLIP)`, with the
+/// speed floored at 1 m/s, which keeps the car near the peak of its tyre curve at every speed instead of sliding past
+/// it.
+pub fn steering_lock(speed: f32, assists: bool) -> f32 {
+    let v = speed.abs();
+    if assists {
+        LOCK.min((ASSIST_AIM * 9.81 / v.max(1.0).powi(2)).atan() + ASSIST_SLIP)
+    } else {
+        LOCK / (1.0 + LOCK_FALL * v)
+    }
 }
 
 /// A spin after friction that can change it by at most `most` this step: it slows the wheel, and holds it still once
@@ -344,8 +362,12 @@ impl Car {
     /// the gearbox, and sets the pedals.
     pub fn prepare(&mut self, dt: f32, inputs: Inputs) {
         let dt = dt.clamp(0.0, MAX_STEP);
-        let aim = steering_lock(self.speed) * inputs.steer.clamp(-1.0, 1.0);
-        self.steer += (aim - self.steer) * (dt / STEER_SECONDS).min(1.0);
+        let aim = steering_lock(self.speed, inputs.assists) * inputs.steer.clamp(-1.0, 1.0);
+        if inputs.assists {
+            self.steer = aim;
+        } else {
+            self.steer += (aim - self.steer) * (dt / STEER_SECONDS).min(1.0);
+        }
         let (throttle, brake) = (inputs.throttle.clamp(0.0, 1.0), inputs.brake.clamp(0.0, 1.0));
         self.auto = inputs.auto;
         let drive = &mut self.engine.drive;
@@ -457,7 +479,7 @@ mod tests {
 
     const HZ: f32 = 120.0;
     const WEIGHT: f32 = MASS * GRAVITY;
-    const AUTO: Inputs = Inputs { throttle: 0.0, brake: 0.0, steer: 0.0, handbrake: 0.0, shift: 0, auto: true };
+    const AUTO: Inputs = Inputs { throttle: 0.0, brake: 0.0, steer: 0.0, handbrake: 0.0, shift: 0, auto: true, assists: true };
 
     #[test]
     fn no_slip_means_no_force() {
@@ -857,14 +879,50 @@ mod tests {
     #[test]
     fn the_steering_lock_falls_with_speed() {
         let mut car = Car::new();
+        let raw = Inputs { steer: 1.0, assists: false, ..AUTO };
         for _ in 0..120 {
-            car.prepare(1.0 / HZ, Inputs { steer: 1.0, ..AUTO });
+            car.prepare(1.0 / HZ, raw);
         }
         assert!((car.steer - 0.6).abs() < 1e-3, "{} rad at rest", car.steer);
         car.speed = 200.0 / 3.6;
         for _ in 0..120 {
-            car.prepare(1.0 / HZ, Inputs { steer: -1.0, ..AUTO });
+            car.prepare(1.0 / HZ, Inputs { steer: -1.0, ..raw });
         }
         assert!((car.steer + 0.12).abs() < 1e-3, "{} rad at 200 km/h", car.steer);
+    }
+
+    #[test]
+    fn with_the_assists_off_the_lock_is_the_car_s_own() {
+        // LOCK / (1 + LOCK_FALL·|v|): 0.6 rad standing still, 0.12 rad at 200 km/h, and the same either way along the road.
+        for kmh in [0.0, 40.0, 60.0, 100.0, 200.0] {
+            let speed = kmh / 3.6;
+            let expected = LOCK / (1.0 + LOCK_FALL * speed);
+            assert!((steering_lock(speed, false) - expected).abs() < 1e-6, "{kmh} km/h: {}", steering_lock(speed, false));
+            assert!((steering_lock(-speed, false) - expected).abs() < 1e-6, "reversing at {kmh} km/h");
+        }
+        assert!((steering_lock(0.0, false) - 0.6).abs() < 1e-6);
+        assert!((steering_lock(200.0 / 3.6, false) - 0.12).abs() < 1e-6);
+    }
+
+    #[test]
+    fn with_the_assists_on_the_lock_is_what_the_tyres_can_use() {
+        // min(LOCK, atan(2.646·9.81/v²) + 0.014), with the speed floored at 1 m/s: full lock at a crawl.
+        let aim = |v: f32| LOCK.min((ASSIST_AIM * 9.81 / v.max(1.0).powi(2)).atan() + ASSIST_SLIP);
+        for kmh in [0.0, 1.0, 40.0, 60.0, 100.0, 200.0] {
+            let speed = kmh / 3.6;
+            assert!((steering_lock(speed, true) - aim(speed)).abs() < 1e-6, "{kmh} km/h: {}", steering_lock(speed, true));
+        }
+        assert_eq!(steering_lock(0.0, true), LOCK, "full lock standing still");
+        // Near the tyre's peak slip angle at 60 km/h (0.12 rad), and well under it at 100: no more lock than grip for.
+        assert!((steering_lock(60.0 / 3.6, true) - 0.1071).abs() < 0.001, "{} rad at 60 km/h", steering_lock(60.0 / 3.6, true));
+        assert!((steering_lock(100.0 / 3.6, true) - 0.0476).abs() < 0.001, "{} rad at 100 km/h", steering_lock(100.0 / 3.6, true));
+        assert!(steering_lock(100.0 / 3.6, true) < 0.4 * steering_lock(100.0 / 3.6, false), "far tighter than the raw car");
+        // It falls all the way up, and never goes past the mechanical lock.
+        let mut last = f32::INFINITY;
+        for k in 0..=200 {
+            let lock = steering_lock(k as f32 / 3.6, true);
+            assert!(lock <= LOCK && lock <= last + 1e-6, "falls with speed: {lock} after {last} at {k} km/h");
+            last = lock;
+        }
     }
 }

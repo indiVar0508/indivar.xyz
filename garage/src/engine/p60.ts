@@ -53,7 +53,8 @@ export const FRAME = {
  * left), a wheel's forward axis is +z turned by its steering angle about +y, and its side axis +x turned the same way;
  * positive steering turns the front wheels toward +x.
  * - Inputs, written before `drive_prepare`: pedals 0 to 1, steer −1 to 1, shift −1, 0 or 1 (each move away from 0 is
- *   one change, used without the automatic box), auto 0 or 1.
+ *   one change, used without the automatic box), auto 0 or 1 (the automatic box chooses the gears), assists 0 or 1 (the
+ *   driving assists: off leaves the raw car).
  * - Contacts, written before `drive_step`: hit 0 or 1; compression, metres shortened from the suspension's rest length
  *   (never negative); compressionSpeed, m/s, positive while compressing; forwardSpeed and sideSpeed, the wheel's
  *   velocity over the ground at its contact along its axes (forward at v gives +v), filled even when it doesn't hit.
@@ -73,25 +74,26 @@ export const DRIVE_IO = {
   handbrake: 3,
   shift: 4,
   auto: 5,
-  hit: (wheel: number) => 6 + wheel * 5,
-  compression: (wheel: number) => 7 + wheel * 5,
-  compressionSpeed: (wheel: number) => 8 + wheel * 5,
-  forwardSpeed: (wheel: number) => 9 + wheel * 5,
-  sideSpeed: (wheel: number) => 10 + wheel * 5,
-  suspension: (wheel: number) => 26 + wheel * 3,
-  forward: (wheel: number) => 27 + wheel * 3,
-  side: (wheel: number) => 28 + wheel * 3,
-  steerAngle: 38,
-  rpm: 39,
-  load: 40,
-  gear: 41,
-  spin: (wheel: number) => 42 + wheel,
-  speed: 46,
-  pedal: 47,
-  cut: 48,
-  clutch: 49,
-  backward: 50,
-  length: 51,
+  assists: 6,
+  hit: (wheel: number) => 7 + wheel * 5,
+  compression: (wheel: number) => 8 + wheel * 5,
+  compressionSpeed: (wheel: number) => 9 + wheel * 5,
+  forwardSpeed: (wheel: number) => 10 + wheel * 5,
+  sideSpeed: (wheel: number) => 11 + wheel * 5,
+  suspension: (wheel: number) => 27 + wheel * 3,
+  forward: (wheel: number) => 28 + wheel * 3,
+  side: (wheel: number) => 29 + wheel * 3,
+  steerAngle: 39,
+  rpm: 40,
+  load: 41,
+  gear: 42,
+  spin: (wheel: number) => 43 + wheel,
+  speed: 47,
+  pedal: 48,
+  cut: 49,
+  clutch: 50,
+  backward: 51,
+  length: 52,
 } as const;
 
 /** The gearbox behind the engine, from the crate (crates/p60/src/drivetrain.rs). */
