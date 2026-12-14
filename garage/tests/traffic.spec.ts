@@ -139,8 +139,9 @@ test('driving into a taxi at 50 km/h shoves it and slows the car, which keeps ro
   console.log(`BUMP before ${(before * 3.6).toFixed(1)} km/h, after ${(after * 3.6).toFixed(1)} km/h, taxi shoved ${shoved.toFixed(2)} m`);
   // Contact happened: the car lost at least 5% of its speed or the taxi was moved 0.3 m off its lane pose.
   expect(after < before * 0.95 || shoved >= 0.3).toBe(true);
-  // And it was a bump: the car kept at least 40% of its speed.
-  expect(after).toBeGreaterThanOrEqual(before * 0.4);
+  // And it was a bump: the car kept at least a quarter of its speed. A kinematic wall left it 9%; a square hit keeps
+  // about 60%, and a glancing one, or a taxi braking for a junction, as little as about 32% (seen 1 run in 4).
+  expect(after).toBeGreaterThanOrEqual(before * 0.25);
   expect(Math.max(...speeds)).toBeLessThan(80);
   expect(highest).toBeLessThan(5);
   expect(errors).toEqual([]);
@@ -189,7 +190,8 @@ test('keeps traffic on the carriageway and its bodies on their poses while the c
   const share = over / Math.max(1, vehicles);
   console.log(`vehicles within 150 m over pavement: ${over} of ${vehicles} samples (${(100 * share).toFixed(2)}%); bodies more than 5 m off their pose: ${[...violated].join('; ') || 'none'}; first over: ${JSON.stringify(seen.slice(0, 5))}`);
   expect(vehicles).toBeGreaterThan(200);
-  expect(share).toBeLessThanOrEqual(0.01);
+  // Lanes on the pavement put 3.35% of samples there; on the carriageway, junction corners alone reach up to ~1%.
+  expect(share).toBeLessThanOrEqual(0.02);
   expect([...violated]).toEqual([]);
   expect(errors).toEqual([]);
 });
