@@ -96,6 +96,9 @@ function StreamNotice() {
 /** The settings as the driver last left them, so the world opens that way again within a visit. */
 let remembered: DriveSettings = { ...DEFAULT_SETTINGS, traffic: (QA && trafficFromQuery(location.search)) || DEFAULT_SETTINGS.traffic };
 
+/** The time of day the drive last opened with: the loading screen names it while the city comes in. */
+export const driveTime = (): TimeOfDay => remembered.time;
+
 /** How far the world has come: loading, its shaders compiled (R38), or its first frame drawn. */
 type Stage = 'loading' | 'compiled' | 'drawn';
 

@@ -16,6 +16,9 @@ import { RadioDock } from './ui/RadioDock';
 // one the next Drive out starts a new one.
 const loadWorld = () => import('./world').then((world) => ({ default: world.DriveWorld }));
 let DriveWorld = lazy(loadWorld);
+// The loading screen over the open door: the world chunk's, loaded the same way, so the garage's stays small.
+const loadLoading = () => import('./world').then((world) => ({ default: world.WorldLoading }));
+const WorldLoading = lazy(loadLoading);
 
 /** How long the picture takes to fade to black, and back (ms): as `.curtain` in hud.css. */
 const FADE_MS = 400;
@@ -64,6 +67,8 @@ export function App() {
   const mode = useGarage((state) => state.mode);
   const leftAt = useGarage((state) => state.leftAt);
   const reducedMotion = useGarage((state) => state.reducedMotion);
+  const worldProgress = useGarage((state) => state.worldProgress);
+  const coveredTop = useGarage((state) => state.coveredTop);
   // Each the Drive out (its leftAt) it happened for: the door is up; the world has drawn.
   const [doorUp, setDoorUp] = useState(-1);
   const [drawn, setDrawn] = useState(-1);
@@ -77,6 +82,8 @@ export function App() {
   }, [mode, leftAt, reducedMotion]);
 
   const out = mode === 'drive' && !arrived && doorUp === leftAt && drawn === leftAt;
+  // The door is up and the world has not drawn yet: the city is still coming in behind it.
+  const loading = mode === 'drive' && doorUp === leftAt && drawn !== leftAt;
   useEffect(() => {
     if (!out) return;
     setDark(true);
@@ -141,6 +148,11 @@ export function App() {
         </>
       )}
       <Loader />
+      {loading && (
+        <Suspense fallback={null}>
+          <WorldLoading progress={worldProgress} coveredTop={coveredTop} onCancel={() => backToGarage()} />
+        </Suspense>
+      )}
       <RadioDock />
       <div className={dark ? 'curtain is-dark' : 'curtain'} aria-hidden="true" />
     </>

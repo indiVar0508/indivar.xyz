@@ -157,6 +157,25 @@ export function prefetchArea(): void {
 /** The loaded area. Suspends while it loads. */
 export const useArea = (): LoadedArea => use(area.get());
 
+/**
+ * area.json alone, from the same shared promise the world's own load counts and caches: the loading screen draws its map
+ * from it. Null until it has arrived (or if it failed, which the world reports); nothing suspends, so the door stays.
+ */
+export function useAreaFile(): AreaFile | null {
+  const [file, setFile] = useState<AreaFile | null>(null);
+  useEffect(() => {
+    let mounted = true;
+    loadAreaJson().then(
+      (loaded) => mounted && setFile(loaded),
+      () => undefined,
+    );
+    return () => {
+      mounted = false;
+    };
+  }, []);
+  return file;
+}
+
 // Streamed tiles that failed for good, for the notice.
 let failures = 0;
 const listeners = new Set<() => void>();

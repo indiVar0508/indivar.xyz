@@ -7,7 +7,7 @@
    its right. Phone: the dock holds the top, the copy sits at the bottom, and the map gets everything between them. */
 /* Two columns on a wide screen: the copy's own width, then the map, which takes everything that is left (with a floor
    of 160 px, so a window too narrow for both shrinks the text rather than the map). */
-.loading { position: fixed; inset: 0; z-index: 18; display: grid; grid-template-columns: minmax(0, auto) minmax(160px, 1fr); grid-template-rows: minmax(0, 1fr); background: radial-gradient(ellipse at 50% 55%, #0b1430, #05070f 72%); color: var(--ink); font-family: var(--font); }
+.loading { position: fixed; inset: 0; z-index: 18; display: grid; grid-template-columns: minmax(0, auto) minmax(160px, 1fr); grid-template-rows: minmax(0, 1fr); background: radial-gradient(ellipse at 50% 55%, #0b1430, #05070f 72%); color: var(--ink); font-family: var(--font); animation: loading-in 0.3s ease-out both; }
 /* The map is a picture, so it takes no clicks; it is drawn to fill its cell (preserveAspectRatio meets the rest). */
 .loading-map { grid-area: 1 / 2 / 2 / 3; display: block; width: 100%; height: 100%; pointer-events: none; }
 .loading-roads { stroke: rgba(140, 170, 220, 0.22); stroke-width: 1; stroke-linecap: round; stroke-linejoin: round; }
@@ -26,11 +26,16 @@
 /* The live status: the same sentence for a screen reader, off the page for everyone else. */
 .loading-said { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; white-space: nowrap; clip-path: inset(50%); border: 0; }
 .loading-cancel { justify-self: start; margin-top: 12px; }
+@keyframes loading-in { from { opacity: 0; } }
 @keyframes loading-dot-in { from { opacity: 0.15; } }
 @keyframes loading-start-pulse { 50% { opacity: 0.4; transform: scale(1.45); } }
 @media (prefers-reduced-motion: reduce) {
   /* Nothing animates: the lamps are simply on or off, and the start ring is simply there. */
   .loading-dot.is-lit, .loading-start { animation: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* And the screen is simply up: no fade in. */
+  .loading { animation: none; }
 }
 @media (min-width: 721px) {
   /* The radio dock keeps the bottom left corner of a wide screen (hud.css .radio: 16 px from the left, at most 388
