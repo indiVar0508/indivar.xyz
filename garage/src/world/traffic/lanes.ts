@@ -1,7 +1,8 @@
 // The traffic core's lane graph (M2 T1). Roads are centrelines; lanes are the polylines vehicles drive, one per lane
 // per travel direction, offset to the left of the direction of travel as India drives. Road ends closer than the snap
-// distance become one junction, and a lane connects to the lanes leaving that junction, never against a one-way road
-// and never with a U-turn unless the junction is a dead end.
+// distance become one junction. Every lane is trimmed back from its junctions and joined to the lanes leaving them by
+// a short connector lane (a quadratic Bezier, tangent to both), so vehicles never jump at a junction. Lanes never
+// connect against a one-way road and never U-turn unless the junction is a dead end.
 import { ROAD_CLASSES } from '../format';
 
 /** The width of one lane, in metres. */
@@ -26,6 +27,8 @@ export type Lane = {
   to: number; // junction ids
   next: number[]; // lane ids
   limit: Float32Array; // speed limit per point from curvature, m/s
+  /** A connector is a short lane inside one junction, from a lane's trimmed end to its next lane's trimmed start. */
+  connector?: boolean;
 };
 
 /** One junction: a cluster of road ends. */
@@ -41,6 +44,19 @@ export type Junction = {
 /** The lane graph the simulation drives. */
 export type LaneGraph = { lanes: Lane[]; junctions: Junction[] };
 
+/** Roads shorter than this are dropped: they are snap-cluster artefacts and cannot hold a vehicle. */
+const MIN_ROAD_LENGTH = 3;
+/** How far a lane is trimmed back from a junction, at a junction of two or more roads and at any other. */
+const JUNCTION_TRIM = 6;
+const MINOR_TRIM = 2;
+/** Trimming never takes more than this fraction of a lane. */
+const MAX_TRIM_FRACTION = 0.3;
+/** The tangent intersection is ignored when it is farther than this many times the gap between the trimmed ends. */
+const MAX_CONTROL_RATIO = 3;
+/** Connector sampling: about a metre, but never coarse enough to turn more than this per vertex. */
+const CONNECTOR_STEP = 0.5;
+const MAX_TURN_PER_POINT = (9 * Math.PI) / 180;
+
 const KMH: Record<string, number> = {
   motorway: 70,
   primary: 50,
@@ -54,6 +70,13 @@ const KMH: Record<string, number> = {
 };
 
 const desiredSpeed = (cls: number): number => (KMH[ROAD_CLASSES[cls]] ?? 25) / 3.6;
+
+/** The length of a centreline. */
+function roadLength(points: [number, number][]): number {
+  let total = 0;
+  for (let i = 1; i < points.length; i++) total += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+  return total;
+}
 
 /** A signed offset polyline: each vertex moves along the miter of its two segments' left normals, clamped to 2x. */
 function offsetPoints(points: Float32Array, offset: number): Float32Array {
@@ -112,7 +135,7 @@ function offsetPoints(points: Float32Array, offset: number): Float32Array {
   return out;
 }
 
-/** Cumulative arc length per point, lengths[0] = 0; returns the total to the last point. */
+/** Cumulative arc length per point, lengths[0] = 0; the total is the last entry. */
 function cumulative(points: Float32Array): Float32Array {
   const count = points.length / 2;
   const lengths = new Float32Array(count);
@@ -122,8 +145,52 @@ function cumulative(points: Float32Array): Float32Array {
   return lengths;
 }
 
+/** The point and direction at arc length s on an offset polyline. */
+function pointOn(points: Float32Array, s: number): { x: number; z: number; dx: number; dz: number } {
+  const count = points.length / 2;
+  if (count === 0) return { x: 0, z: 0, dx: 1, dz: 0 };
+  if (count === 1) return { x: points[0], z: points[1], dx: 1, dz: 0 };
+  let acc = 0;
+  let best = { x: points[0], z: points[1], dx: 1, dz: 0 };
+  for (let i = 1; i < count; i++) {
+    const dx = points[2 * i] - points[2 * i - 2];
+    const dz = points[2 * i + 1] - points[2 * i - 1];
+    const len = Math.hypot(dx, dz);
+    if (acc + len >= s) {
+      const t = len > 1e-12 ? Math.max(0, Math.min(1, (s - acc) / len)) : 0;
+      return {
+        x: points[2 * i - 2] + dx * t,
+        z: points[2 * i - 1] + dz * t,
+        dx: len > 1e-12 ? dx / len : 1,
+        dz: len > 1e-12 ? dz / len : 0,
+      };
+    }
+    acc += len;
+    best = { x: points[2 * i], z: points[2 * i + 1], dx: len > 1e-12 ? dx / len : 1, dz: len > 1e-12 ? dz / len : 0 };
+  }
+  return best;
+}
+
+/** The part of an offset polyline between two arc lengths, with endpoints inserted. */
+function slicePolyline(points: Float32Array, total: number, start: number, end: number): Float32Array {
+  const a = Math.max(0, Math.min(total, start));
+  const b = Math.max(a, Math.min(total, end));
+  const out: number[] = [];
+  const first = pointOn(points, a);
+  out.push(first.x, first.z);
+  let acc = 0;
+  for (let i = 1; i < points.length / 2; i++) {
+    acc += Math.hypot(points[2 * i] - points[2 * i - 2], points[2 * i + 1] - points[2 * i - 1]);
+    if (acc > a + 1e-6 && acc < b - 1e-6) out.push(points[2 * i], points[2 * i + 1]);
+  }
+  const last = pointOn(points, b);
+  const n = out.length;
+  if (Math.hypot(out[n - 2] - last.x, out[n - 1] - last.z) > 1e-6) out.push(last.x, last.z);
+  return Float32Array.from(out);
+}
+
 /** The curvature limit per point: min(speed, sqrt(2.5 / curvature)); ends use the speed. */
-function limits(points: Float32Array, lengths: Float32Array, speed: number): Float32Array {
+function limits(points: Float32Array, speed: number): Float32Array {
   const count = points.length / 2;
   const limit = new Float32Array(count);
   if (count === 0) return limit;
@@ -154,6 +221,146 @@ function find(parent: Int32Array, i: number): number {
   return root;
 }
 
+/** A lane's direction in its first or last segment. */
+function directionAt(lane: Lane, atEnd: boolean): [number, number] {
+  const count = lane.points.length / 2;
+  if (count < 2) return [1, 0];
+  const i = atEnd ? count - 2 : 0;
+  const dx = lane.points[2 * i + 2] - lane.points[2 * i];
+  const dz = lane.points[2 * i + 3] - lane.points[2 * i + 1];
+  const len = Math.hypot(dx, dz);
+  return len > 1e-9 ? [dx / len, dz / len] : [1, 0];
+}
+
+/** Sample a parametric curve, about a metre apart or finely enough to keep each vertex's turn under the cap. */
+function sampleCurve(
+  evaluate: (t: number) => [number, number],
+  approxLength: number,
+  totalTurn: number,
+  minimum: number,
+): Float32Array {
+  const count = Math.max(2, minimum, Math.ceil(approxLength / CONNECTOR_STEP), Math.ceil(totalTurn / MAX_TURN_PER_POINT));
+  const xs: number[] = [];
+  const zs: number[] = [];
+  for (let k = 0; k <= count; k++) {
+    const [x, z] = evaluate(k / count);
+    const n = xs.length;
+    if (n > 0 && Math.hypot(xs[n - 1] - x, zs[n - 1] - z) < 1e-7) continue;
+    xs.push(x);
+    zs.push(z);
+  }
+  if (xs.length < 2) return Float32Array.from([xs[0] ?? 0, zs[0] ?? 0, xs[0] ?? 0, zs[0] ?? 0]);
+  // Resample by arc length. Uniform t can bunch samples where the curve starts slowly, making the first
+  // segment a few centimetres long and its direction nearly random; uniform metres keeps the tangent honest.
+  const cum: number[] = [0];
+  for (let i = 1; i < xs.length; i++) cum.push(cum[i - 1] + Math.hypot(xs[i] - xs[i - 1], zs[i] - zs[i - 1]));
+  const total = cum[cum.length - 1];
+  if (total < 1e-6) return Float32Array.from([xs[0], zs[0], xs[xs.length - 1], zs[zs.length - 1]]);
+  const out: number[] = [];
+  let segment = 0;
+  for (let k = 0; k <= count; k++) {
+    const target = (total * k) / count;
+    while (segment + 2 < cum.length && cum[segment + 1] < target) segment++;
+    const span = cum[segment + 1] - cum[segment];
+    const t = span > 1e-12 ? Math.max(0, Math.min(1, (target - cum[segment]) / span)) : 0;
+    const x = xs[segment] + (xs[segment + 1] - xs[segment]) * t;
+    const z = zs[segment] + (zs[segment + 1] - zs[segment]) * t;
+    const n = out.length;
+    if (n >= 2 && Math.hypot(out[n - 2] - x, out[n - 1] - z) < 1e-7) continue;
+    out.push(x, z);
+  }
+  return Float32Array.from(out);
+}
+
+/** A cubic Hermite connector: tangent to both lanes, used when a straight quadratic control point would be behind. */
+function cubicPoints(
+  p0: { x: number; z: number },
+  p2: { x: number; z: number },
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  gap: number,
+): Float32Array {
+  const d = Math.max(gap / 2, 0.4);
+  const p1x = p0.x + ax * d;
+  const p1z = p0.z + az * d;
+  const p3x = p2.x - bx * d;
+  const p3z = p2.z - bz * d;
+  const polygon = Math.hypot(p1x - p0.x, p1z - p0.z) + Math.hypot(p3x - p1x, p3z - p1z) + Math.hypot(p2.x - p3x, p2.z - p3z);
+  return sampleCurve(
+    (t) => {
+      const u = 1 - t;
+      const a = u * u * u;
+      const b = 3 * u * u * t;
+      const c = 3 * u * t * t;
+      const e = t * t * t;
+      return [a * p0.x + b * p1x + c * p3x + e * p2.x, a * p0.z + b * p1z + c * p3z + e * p2.z];
+    },
+    polygon,
+    Math.PI,
+    24,
+  );
+}
+
+/** The points of the connector from the end of `from` to the start of `to`, tangent to both. */
+function connectorPoints(from: Lane, to: Lane): Float32Array {
+  const p0 = pointOn(from.points, from.length);
+  const p2 = pointOn(to.points, 0);
+  const [ax, az] = directionAt(from, true);
+  const [bx, bz] = directionAt(to, false);
+  const gap = Math.hypot(p2.x - p0.x, p2.z - p0.z);
+  const dot = ax * bx + az * bz;
+  const cross = ax * bz - az * bx;
+
+  // Collinear ends: a straight connector is exactly tangent. A parallel but sideways shift needs the cubic.
+  if (Math.abs(cross) < 1e-6 && dot > 0.9) {
+    const lateral = Math.abs((p2.x - p0.x) * -az + (p2.z - p0.z) * ax);
+    const ahead = (p2.x - p0.x) * ax + (p2.z - p0.z) * az;
+    if ((lateral < 0.2 && ahead > 0) || gap < 1e-6) {
+      const mx = (p0.x + p2.x) / 2;
+      const mz = (p0.z + p2.z) / 2;
+      return sampleCurve(
+        (t) => {
+          const u = 1 - t;
+          return [u * u * p0.x + 2 * u * t * mx + t * t * p2.x, u * u * p0.z + 2 * u * t * mz + t * t * p2.z];
+        },
+        gap,
+        0,
+        2,
+      );
+    }
+  }
+
+  // The intersection of the two tangent lines is the quadratic's control point, when it is ahead of both.
+  if (Math.abs(cross) > 1e-6) {
+    const rx = p2.x - p0.x;
+    const rz = p2.z - p0.z;
+    const t = (rx * bz - rz * bx) / cross;
+    const u = (rz * ax - rx * az) / cross;
+    // A control point hugging an end makes the quadratic start almost stationary: the first sampled chord can
+    // point back across the corner. Keep it well away from both ends, or let the cubic handle the turn.
+    const away = 0.1 * Math.max(gap, 1e-6);
+    if (t > away && u > away && t <= MAX_CONTROL_RATIO * Math.max(gap, 1e-6)) {
+      const cx = p0.x + ax * t;
+      const cz = p0.z + az * t;
+      const turn = Math.abs(Math.atan2(cross, dot));
+      return sampleCurve(
+        (t2) => {
+          const w = 1 - t2;
+          return [w * w * p0.x + 2 * w * t2 * cx + t2 * t2 * p2.x, w * w * p0.z + 2 * w * t2 * cz + t2 * t2 * p2.z];
+        },
+        Math.hypot(cx - p0.x, cz - p0.z) + Math.hypot(p2.x - cx, p2.z - cz),
+        turn,
+        2,
+      );
+    }
+  }
+
+  // Parallel with a sideways shift, or an intersection behind one end: a cubic keeps the tangents.
+  return cubicPoints(p0, p2, ax, az, bx, bz, gap);
+}
+
 /** Build the lane graph of a set of roads and their `roadInfo` (stride 4: dir, lanesForward, lanesBackward, cls). */
 export function buildLanes(
   roads: [number, number][][],
@@ -164,16 +371,20 @@ export function buildLanes(
   const snap = opts.snap ?? 2;
   const cell = Math.max(snap, 1e-6);
 
-  // Road ends, in endpoint order: road r contributes its first point at 2r and its last at 2r + 1.
-  const ends = roads.length * 2;
+  // Drop roads too short to hold a vehicle; their ends must not become junctions either.
+  const kept: number[] = [];
+  for (let road = 0; road < roads.length; road++) if (roadLength(roads[road]) >= MIN_ROAD_LENGTH) kept.push(road);
+  const ends = kept.length * 2;
+
+  // Road ends, in endpoint order: kept road k contributes its first point at 2k and its last at 2k + 1.
   const endX = new Float64Array(ends);
   const endZ = new Float64Array(ends);
-  for (let road = 0; road < roads.length; road++) {
-    const points = roads[road];
-    endX[2 * road] = points[0][0];
-    endZ[2 * road] = points[0][1];
-    endX[2 * road + 1] = points[points.length - 1][0];
-    endZ[2 * road + 1] = points[points.length - 1][1];
+  for (let k = 0; k < kept.length; k++) {
+    const points = roads[kept[k]];
+    endX[2 * k] = points[0][0];
+    endZ[2 * k] = points[0][1];
+    endX[2 * k + 1] = points[points.length - 1][0];
+    endZ[2 * k + 1] = points[points.length - 1][1];
   }
 
   const parent = new Int32Array(ends);
@@ -226,8 +437,8 @@ export function buildLanes(
   const endpointJunction = new Int32Array(ends);
   for (let i = 0; i < ends; i++) endpointJunction[i] = rootToJunction.get(find(parent, i))!;
 
-  const lanes: Lane[] = [];
-  const backward: boolean[] = []; // whether a lane runs against its road's points
+  type Candidate = { lane: Lane; backward: boolean };
+  const candidates: Candidate[] = [];
 
   const add = (
     road: number,
@@ -242,25 +453,27 @@ export function buildLanes(
     const points = offsetPoints(source, offset);
     const lengths = cumulative(points);
     const speed = desiredSpeed(cls);
-    const lane: Lane = {
-      id: lanes.length,
-      road,
-      index,
-      points,
-      lengths,
-      length: lengths.length ? lengths[lengths.length - 1] : 0,
-      speed,
-      cls,
-      from,
-      to,
-      next: [],
-      limit: limits(points, lengths, speed),
-    };
-    lanes.push(lane);
-    backward.push(isBackward);
+    candidates.push({
+      backward: isBackward,
+      lane: {
+        id: candidates.length,
+        road,
+        index,
+        points,
+        lengths,
+        length: lengths.length ? lengths[lengths.length - 1] : 0,
+        speed,
+        cls,
+        from,
+        to,
+        next: [],
+        limit: limits(points, speed),
+      },
+    });
   };
 
-  for (let road = 0; road < roads.length; road++) {
+  for (let k = 0; k < kept.length; k++) {
+    const road = kept[k];
     const at = road * 4;
     const dir = roadInfo[at];
     const lanesForward = Math.max(1, roadInfo[at + 1] || 0);
@@ -272,8 +485,8 @@ export function buildLanes(
       flat[2 * i] = source[i][0];
       flat[2 * i + 1] = source[i][1];
     }
-    const from = endpointJunction[2 * road];
-    const to = endpointJunction[2 * road + 1];
+    const from = endpointJunction[2 * k];
+    const to = endpointJunction[2 * k + 1];
 
     for (let index = 0; index < lanesForward; index++) {
       const offset =
@@ -293,6 +506,20 @@ export function buildLanes(
     }
   }
 
+  // A lane that starts and ends at the same junction is a tiny loop: drop it, it would be its own next lane.
+  const real = candidates.filter((candidate) => candidate.lane.from !== candidate.lane.to);
+  const lanes: Lane[] = [];
+  const backward: boolean[] = [];
+  for (const candidate of real) {
+    candidate.lane.id = lanes.length;
+    lanes.push(candidate.lane);
+    backward.push(candidate.backward);
+  }
+
+  for (const junction of junctions) {
+    junction.in.length = 0;
+    junction.out.length = 0;
+  }
   for (const lane of lanes) {
     junctions[lane.from].out.push(lane.id);
     junctions[lane.to].in.push(lane.id);
@@ -302,6 +529,26 @@ export function buildLanes(
     for (const id of junction.in) roads.add(lanes[id].road);
     junction.roadsIn = roads.size;
   }
+
+  // Trim each lane back from its junctions, so a connector has room to bend.
+  for (const lane of lanes) {
+    const trimAt = (junctionId: number): number => {
+      const base = junctions[junctionId].roadsIn >= 2 ? JUNCTION_TRIM : MINOR_TRIM;
+      return Math.min(base, lane.length * MAX_TRIM_FRACTION);
+    };
+    const start = trimAt(lane.from);
+    const end = trimAt(lane.to);
+    if (start > 1e-6 || end > 1e-6) {
+      const points = slicePolyline(lane.points, lane.length, start, lane.length - end);
+      lane.points = points;
+      lane.lengths = cumulative(points);
+      lane.length = lane.lengths.length ? lane.lengths[lane.lengths.length - 1] : 0;
+      lane.limit = limits(points, lane.speed);
+    }
+  }
+
+  // Every connection gets its own connector lane. A lane's next are its connectors; a connector's next is its target.
+  const connectors: Lane[] = [];
   for (const lane of lanes) {
     const junction = junctions[lane.to];
     const uturn: number[] = [];
@@ -311,8 +558,34 @@ export function buildLanes(
       if (other.road === lane.road && backward[id] !== backward[lane.id]) uturn.push(id);
       else through.push(id);
     }
-    lane.next = through.length ? through : uturn;
+    const targets = through.length ? through : uturn;
+    const ids: number[] = [];
+    for (const target of targets) {
+      const to = lanes[target];
+      const points = connectorPoints(lane, to);
+      const lengths = cumulative(points);
+      const speed = Math.min(lane.speed, to.speed);
+      const connector: Lane = {
+        id: lanes.length + connectors.length,
+        road: to.road,
+        index: to.index,
+        points,
+        lengths,
+        length: lengths.length ? lengths[lengths.length - 1] : 0,
+        speed,
+        cls: to.cls,
+        from: lane.to,
+        to: to.from,
+        next: [target],
+        limit: limits(points, speed),
+        connector: true,
+      };
+      connectors.push(connector);
+      ids.push(connector.id);
+    }
+    lane.next = ids;
   }
+  for (const connector of connectors) lanes.push(connector);
 
   return { lanes, junctions };
 }

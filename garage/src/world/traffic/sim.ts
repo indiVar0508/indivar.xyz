@@ -1,6 +1,8 @@
 // The traffic simulation (M2 T1): lanes full of drivers following the Intelligent Driver Model, giving way at
 // junctions first come first served with a 4 s deadlock timeout, and a seeded population that spawns out of view
-// around the player and despawns far behind. One step is O(N) after a per-lane ordering.
+// around the player and despawns far behind. Lanes are joined by connector lanes, so a leader is looked for through
+// the connectors, and vehicles merging into one lane see each other ordered by distance to the merge. One step is
+// O(N) after a per-lane ordering.
 import { forward, ROAD_CLASSES } from '../format';
 import { pointAt, type Lane, type LaneGraph } from './lanes';
 import { mulberry32 } from './random';
@@ -63,29 +65,12 @@ const SPAWN_CLEARANCE = 25;
 const NEXT_LEADER_RANGE = 80;
 const JUNCTION_REQUEST = 12;
 const JUNCTION_CLEAR = 8;
-const STOP_LINE = 3;
 const JUNCTION_TIMEOUT = 4;
 const PLAYER_AHEAD = 40;
 const PLAYER_LATERAL = 2.0;
 const UNSAFE_BRAKING = -0.5;
-
-/** The yaw of a lane's first or last segment, in the forward() heading convention. */
-function segmentYaw(lane: Lane, atEnd: boolean): number {
-  const count = lane.points.length / 2;
-  if (count < 2) return 0;
-  const i = atEnd ? count - 2 : 0;
-  const dx = lane.points[2 * i + 2] - lane.points[2 * i];
-  const dz = lane.points[2 * i + 3] - lane.points[2 * i + 1];
-  return dx === 0 && dz === 0 ? 0 : Math.atan2(-dx, -dz);
-}
-
-/** The angle between two headings, in [0, π]. */
-function turn(a: number, b: number): number {
-  let d = (b - a) % (Math.PI * 2);
-  if (d > Math.PI) d -= Math.PI * 2;
-  if (d < -Math.PI) d += Math.PI * 2;
-  return Math.abs(d);
-}
+/** The most a vehicle turns in one step: a real road can have a sharp vertex, but a car cannot snap round it. */
+const MAX_YAW_STEP = (22 * Math.PI) / 180;
 
 /** A running traffic population on a lane graph. */
 export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
@@ -113,6 +98,7 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
   // Junction holding, indexed by junction id; `activeHolders` keeps the few live ones cheap to scan.
   const holderId = new Int32Array(junctionCount).fill(-1);
   const holderLane = new Int32Array(junctionCount);
+  const holderTarget = new Int32Array(junctionCount).fill(-1);
   const activeHolders: number[] = [];
   const bestSeq = new Float64Array(junctionCount).fill(Infinity);
   const bestIdx = new Int32Array(junctionCount);
@@ -120,22 +106,21 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
   let stamp = 0;
   let activeRequests: number[] = [];
 
-  /** Lane selection weights: length, with index 0 twice as likely as the road's other lanes. */
+  // The lanes feeding each lane (the inverse of `next`), for merges and spawn clearance.
+  const feeders: number[][] = Array.from({ length: lanes.length }, () => []);
+  for (let id = 0; id < lanes.length; id++) {
+    for (const next of lanes[id].next) if (next >= 0) feeders[next].push(id);
+  }
+
+  /** Lane selection weights: length, with index 0 twice as likely; connectors are never a spawn point. */
   const weights = new Float64Array(lanes.length);
   let totalWeight = 0;
   for (let i = 0; i < lanes.length; i++) {
-    weights[i] = lanes[i].length * (lanes[i].index === 0 ? 2 : 1);
+    weights[i] = lanes[i].connector ? 0 : lanes[i].length * (lanes[i].index === 0 ? 2 : 1);
     totalWeight += weights[i];
   }
   const cumulative = new Float64Array(lanes.length + 1);
   for (let i = 0; i < lanes.length; i++) cumulative[i + 1] = cumulative[i] + weights[i];
-
-  const startYaw = new Float64Array(lanes.length);
-  const endYaw = new Float64Array(lanes.length);
-  for (let i = 0; i < lanes.length; i++) {
-    startYaw[i] = segmentYaw(lanes[i], false);
-    endYaw[i] = segmentYaw(lanes[i], true);
-  }
 
   const buckets: number[][] = Array.from({ length: lanes.length }, () => []);
   const used: number[] = [];
@@ -147,6 +132,23 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
   let requestJunction = new Int32Array(0);
   let isRequesting = new Uint8Array(0);
   const at: number[] = []; // vehicle id -> index in `vehicles`
+
+  /** The lane a route choice actually enters: a connector leads to its one target, a lane to itself. */
+  function targetOf(id: number): number {
+    const lane = lanes[id];
+    return lane.connector ? (lane.next[0] ?? -1) : id;
+  }
+
+  /** A lane's choices without the ones that lead into a dead end, unless every choice is one. */
+  function viable(laneId: number): number[] {
+    const options = lanes[laneId].next;
+    if (!options.length) return options;
+    const good = options.filter((id) => {
+      const target = targetOf(id);
+      return target >= 0 && lanes[target].next.length > 0;
+    });
+    return good.length ? good : options;
+  }
 
   function pickLane(): Lane | null {
     if (totalWeight <= 0) return null;
@@ -164,7 +166,7 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
   /** A random next lane, preferring the same index on the chosen road (clamped to that road's lanes). */
   function chooseNext(laneId: number): number {
     const lane = lanes[laneId];
-    const candidates = lane.next;
+    const candidates = viable(laneId);
     if (!candidates.length) return -1;
     const pick = candidates[Math.min(candidates.length - 1, Math.floor(rng() * candidates.length))];
     const road = lanes[pick].road;
@@ -182,6 +184,36 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
     return best;
   }
 
+  /** A next lane without using the random stream, for looking a short way down a vehicle's route. */
+  function deterministicNext(laneId: number): number {
+    const lane = lanes[laneId];
+    const candidates = viable(laneId);
+    if (!candidates.length) return -1;
+    if (lane.connector) return candidates[0];
+    let best = candidates[0];
+    let bestDelta = Infinity;
+    for (const id of candidates) {
+      const other = lanes[id];
+      if (other.road !== lane.road) continue;
+      const delta = Math.abs(other.index - lane.index);
+      if (delta < bestDelta) {
+        best = id;
+        bestDelta = delta;
+      }
+    }
+    return best;
+  }
+
+  /** The first real lane a route reaches, following connectors; -1 if it never does. */
+  function realTarget(laneId: number): number {
+    let cur = laneId;
+    for (let guard = 0; guard < 8 && cur >= 0; guard++) {
+      if (!lanes[cur].connector) return cur;
+      cur = lanes[cur].next[0] ?? -1;
+    }
+    return -1;
+  }
+
   /** The lane's chosen next lane is valid for the lane it is on, or a fresh choice is made. */
   function ensureRoute(id: number, laneId: number): number {
     const current = route[id];
@@ -192,6 +224,48 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       return next;
     }
     return current;
+  }
+
+  /** True when no vehicle is within SPAWN_CLEARANCE of the point, including across connected lanes. */
+  function spawnClear(laneId: number, s: number): boolean {
+    for (const vehicle of vehicles) {
+      if (vehicle.lane === laneId && Math.abs(vehicle.s - s) < SPAWN_CLEARANCE) return false;
+    }
+    // Back along the feeders: `back` is how far the spawn is from the current lane's start.
+    let stack: { lane: number; back: number }[] = [{ lane: laneId, back: s }];
+    let seen = new Set<number>([laneId]);
+    while (stack.length) {
+      const { lane: cur, back } = stack.pop()!;
+      for (const f of feeders[cur]) {
+        if (seen.has(f)) continue;
+        seen.add(f);
+        const feeder = lanes[f];
+        // Feeder f ends where cur starts, so a vehicle on f at v is `back + (f.length - v)` behind the spawn.
+        for (const vehicle of vehicles) {
+          if (vehicle.lane !== f) continue;
+          if (back + (feeder.length - vehicle.s) < SPAWN_CLEARANCE) return false;
+        }
+        const nextBack = back + feeder.length;
+        if (nextBack < SPAWN_CLEARANCE) stack.push({ lane: f, back: nextBack });
+      }
+    }
+    // Forward along the next lanes: `fwd` is how far the spawn is from the current lane's end.
+    let forwardStack: { lane: number; fwd: number }[] = [{ lane: laneId, fwd: lanes[laneId].length - s }];
+    seen = new Set<number>([laneId]);
+    while (forwardStack.length) {
+      const { lane: cur, fwd } = forwardStack.pop()!;
+      for (const n of lanes[cur].next) {
+        if (n < 0 || seen.has(n)) continue;
+        seen.add(n);
+        for (const vehicle of vehicles) {
+          if (vehicle.lane !== n) continue;
+          if (fwd + vehicle.s < SPAWN_CLEARANCE) return false;
+        }
+        const nextFwd = fwd + lanes[n].length;
+        if (nextFwd < SPAWN_CLEARANCE) forwardStack.push({ lane: n, fwd: nextFwd });
+      }
+    }
+    return true;
   }
 
   function spawn(player: Player): Vehicle | null {
@@ -208,14 +282,7 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       const [fx, fz] = forward(player.heading);
       const facing = distance > 1e-6 ? (dx * fx + dz * fz) / distance : 1;
       if (!(distance > clearOfView || facing < viewCos)) continue;
-      let clear = true;
-      for (const vehicle of vehicles) {
-        if (vehicle.lane === lane.id && Math.abs(vehicle.s - s) < SPAWN_CLEARANCE) {
-          clear = false;
-          break;
-        }
-      }
-      if (!clear) continue;
+      if (!spawnClear(lane.id, s)) continue;
 
       const name = ROAD_CLASSES[lane.cls];
       const busLane = lane.index === 0 && (name === 'primary' || name === 'secondary' || name === 'link');
@@ -259,25 +326,30 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
 
   const distanceTo = (vehicle: Vehicle, player: Player): number => Math.hypot(vehicle.x - player.x, vehicle.z - player.z);
 
-  /** The lowest limit over the next LOOKAHEAD metres of the vehicle's path, including its next lane. */
+  /** The lowest limit over the next LOOKAHEAD metres of the vehicle's actual route, connectors included. */
   function limitAhead(laneId: number, s: number, next: number): number {
     let best = Infinity;
     let remaining = LOOKAHEAD;
+    let cur = laneId;
+    let at = s;
+    let hop = next;
     let guard = 0;
-    while (remaining > 1e-6 && laneId >= 0 && guard++ < 8) {
-      const lane = lanes[laneId];
-      const end = Math.min(lane.length, s + remaining);
+    while (remaining > 1e-6 && cur >= 0 && guard++ < 10) {
+      const lane = lanes[cur];
+      const end = Math.min(lane.length, at + remaining);
       const lengths = lane.lengths;
       let k = 0;
-      while (k + 1 < lengths.length && lengths[k + 1] < s - 1e-6) k++;
+      while (k + 1 < lengths.length && lengths[k + 1] < at - 1e-6) k++;
       for (; k < lengths.length && lengths[k] <= end + 1e-6; k++) {
         if (lane.limit[k] < best) best = lane.limit[k];
       }
-      const usedMetres = end - s;
-      remaining -= usedMetres;
-      if (end < lane.length || usedMetres <= 1e-9) break;
-      laneId = next;
-      s = 0;
+      const used = end - at;
+      remaining -= used;
+      if (end < lane.length || used <= 1e-9) break;
+      cur = hop;
+      at = 0;
+      if (cur < 0) break;
+      hop = lanes[cur].connector ? (lanes[cur].next[0] ?? -1) : deterministicNext(cur);
     }
     return best;
   }
@@ -290,6 +362,17 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
     accs = new Float64Array(size);
     requestJunction = new Int32Array(size);
     isRequesting = new Uint8Array(size);
+  }
+
+  /** True when the next lane's first (vehicle length + s0) metres hold a vehicle from a point entryS into it. */
+  function entryBlocked(i: number, laneId: number, entryS: number): boolean {
+    const vehicle = vehicles[i];
+    const bucket = buckets[laneId];
+    for (let k = 0; k < bucket.length; k++) {
+      const other = vehicles[bucket[k]];
+      if (other.s - other.length / 2 < entryS + vehicle.length + S0) return true;
+    }
+    return false;
   }
 
   function step(dt: number, player: Player): void {
@@ -333,7 +416,7 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
     for (const laneId of used) buckets[laneId].sort((a, b) => vehicles[a].s - vehicles[b].s);
     for (let i = 0; i < count; i++) at[vehicles[i].id] = i;
 
-    // Junction requests, in vehicle order, first come first served.
+    // Junction requests, in vehicle order, first come first served. Connectors are inside a junction.
     stamp++;
     const requesters: number[] = [];
     const requestingIds: number[] = [];
@@ -342,8 +425,9 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       requestJunction[i] = -1;
       const vehicle = vehicles[i];
       const lane = lanes[vehicle.lane];
-      if (lane.length <= 0 || lane.next.length === 0) continue;
-      if (vehicle.s > lane.length || lane.length - vehicle.s > JUNCTION_REQUEST) continue;
+      if (lane.connector || lane.length <= 0 || lane.next.length === 0) continue;
+      const reach = JUNCTION_REQUEST + (vehicle.speed * vehicle.speed) / (2 * B);
+      if (lane.length - vehicle.s > reach) continue;
       if (junctions[lane.to].roadsIn < 2) continue;
       isRequesting[i] = 1;
       requestJunction[i] = lane.to;
@@ -357,18 +441,31 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
     for (const id of activeRequests) if (requestStamp[id] !== stamp) requestSeq[id] = -1;
     activeRequests = requestingIds;
 
-    // Release holders that have cleared the junction (8 m into their next lane) or vanished.
+    // Release holders that are 8 m past the start of their target lane, or vanished. Measuring from the target's
+    // start (rather than 8 m along one lane) clears short lanes and never releases a holder still on a connector.
     let kept = 0;
     for (let k = 0; k < activeHolders.length; k++) {
       const junctionId = activeHolders[k];
       const id = holderId[junctionId];
       const index = at[id];
       const vehicle = index === undefined ? undefined : vehicles[index];
-      if (!vehicle || vehicle.id !== id || (vehicle.lane !== holderLane[junctionId] && vehicle.s >= JUNCTION_CLEAR)) {
-        holderId[junctionId] = -1;
-      } else {
-        activeHolders[kept++] = junctionId;
+      let cleared = true;
+      if (vehicle !== undefined && vehicle.id === id) {
+        const target = holderTarget[junctionId];
+        if (target < 0) {
+          cleared = true;
+        } else {
+          const start = pointAt(lanes[target], 0);
+          const dx = vehicle.x - start.x;
+          const dz = vehicle.z - start.z;
+          cleared =
+            !lanes[vehicle.lane].connector &&
+            vehicle.lane !== holderLane[junctionId] &&
+            dx * dx + dz * dz >= JUNCTION_CLEAR * JUNCTION_CLEAR;
+        }
       }
+      if (cleared) holderId[junctionId] = -1;
+      else activeHolders[kept++] = junctionId;
     }
     activeHolders.length = kept;
 
@@ -390,6 +487,7 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
         const vehicle = vehicles[bestIdx[junctionId]];
         holderId[junctionId] = vehicle.id;
         holderLane[junctionId] = vehicle.lane;
+        holderTarget[junctionId] = realTarget(route[vehicle.id] ?? -1);
         activeHolders.push(junctionId);
       }
       bestSeq[junctionId] = Infinity;
@@ -403,25 +501,109 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       for (let p = 0; p + 1 < bucket.length; p++) {
         const i = bucket[p];
         const leader = vehicles[bucket[p + 1]];
-        leaderGap[i] = Math.max(0.1, leader.s - vehicles[i].s - (vehicles[i].length + leader.length) / 2);
+        leaderGap[i] = leader.s - vehicles[i].s - (vehicles[i].length + leader.length) / 2;
         leaderSpeed[i] = leader.speed;
       }
     }
-    // With no one ahead on this lane: the last vehicle on the chosen next lane, up to 80 m ahead.
+
+    // With no one ahead on this lane: the nearest vehicle along the chosen route, through the connectors, up to
+    // 80 m. Where a lane is shorter than a car, the next vehicle's body can still lie across the boundary on a
+    // sibling lane, so the other lanes leaving each step of the route are checked too.
     for (let i = 0; i < count; i++) {
-      if (leaderGap[i] !== Infinity) continue;
       const vehicle = vehicles[i];
       const next = route[vehicle.id] ?? -1;
       if (next < 0) continue;
-      const bucket = buckets[next];
-      if (!bucket || !bucket.length) continue;
-      const leader = vehicles[bucket[bucket.length - 1]];
-      const gap = lanes[vehicle.lane].length - vehicle.s - vehicle.length / 2 + leader.s - leader.length / 2;
-      if (gap <= NEXT_LEADER_RANGE) {
-        leaderGap[i] = Math.max(0.1, gap);
-        leaderSpeed[i] = leader.speed;
+
+      // The real lane the chosen route leads into (for the merge check), and how far the vehicle is from its start.
+      let target = -1;
+      let toTarget = lanes[vehicle.lane].length - vehicle.s;
+      let scan = next;
+      for (let guard = 0; guard < 8 && scan >= 0; guard++) {
+        const lane = lanes[scan];
+        if (!lane.connector) {
+          target = scan;
+          break;
+        }
+        toTarget += lane.length;
+        scan = lane.next[0] ?? -1;
+      }
+
+      // Follow the chosen route; at every lane, also look at the other lanes leaving it for a vehicle whose body
+      // still reaches across the boundary. That catches a short lane where the next car is in a sibling lane.
+      let distance = lanes[vehicle.lane].length - vehicle.s;
+      for (const sibling of lanes[vehicle.lane].next) {
+        if (sibling < 0 || sibling === next) continue;
+        const siblingBucket = buckets[sibling];
+        for (let k = 0; k < siblingBucket.length; k++) {
+          const other = vehicles[siblingBucket[k]];
+          if (other.s - other.length / 2 >= vehicle.length + S0) break;
+          const gap = distance + other.s - (vehicle.length + other.length) / 2;
+          if (gap < leaderGap[i]) {
+            leaderGap[i] = gap;
+            leaderSpeed[i] = other.speed;
+          }
+        }
+      }
+      let cur = next;
+      let guard = 0;
+      while (cur >= 0 && guard++ < 8 && distance < NEXT_LEADER_RANGE) {
+        const lane = lanes[cur];
+        const bucket = buckets[cur];
+        if (bucket.length) {
+          const leader = vehicles[bucket[0]];
+          const gap = distance + leader.s - (vehicle.length + leader.length) / 2;
+          if (gap <= NEXT_LEADER_RANGE && gap < leaderGap[i]) {
+            leaderGap[i] = gap;
+            leaderSpeed[i] = leader.speed;
+          }
+          break;
+        }
+        const after = lane.connector ? (lane.next[0] ?? -1) : deterministicNext(cur);
+        for (const sibling of lane.next) {
+          if (sibling < 0 || sibling === after) continue;
+          const siblingBucket = buckets[sibling];
+          for (let k = 0; k < siblingBucket.length; k++) {
+            const other = vehicles[siblingBucket[k]];
+            if (other.s - other.length / 2 >= vehicle.length + S0) break;
+            const gap = distance + lane.length + other.s - (vehicle.length + other.length) / 2;
+            if (gap < leaderGap[i]) {
+              leaderGap[i] = gap;
+              leaderSpeed[i] = other.speed;
+            }
+          }
+        }
+        distance += lane.length;
+        cur = after;
+      }
+      if (target < 0) continue;
+
+      // Vehicles on any connector feeding the same target lane: the one nearer the merge leads. A vehicle already
+      // inside the merge pocket but slightly behind us still blocks: its body reaches across the target's start,
+      // and a 1 m target lane cannot hold a car, so entering would overlap it.
+      for (const f of feeders[target]) {
+        if (f === vehicle.lane) continue;
+        const bucket = buckets[f];
+        for (let k = 0; k < bucket.length; k++) {
+          const other = vehicles[bucket[k]];
+          const fromMerge = lanes[f].length - other.s;
+          const halfSum = (vehicle.length + other.length) / 2;
+          let gap: number;
+          if (fromMerge < toTarget) {
+            const centre = toTarget - fromMerge;
+            if (centre > NEXT_LEADER_RANGE + halfSum) continue;
+            gap = centre - halfSum;
+          } else {
+            if (fromMerge >= halfSum + S0) continue;
+            gap = fromMerge - halfSum;
+          }
+          if (gap < leaderGap[i]) {
+            leaderGap[i] = gap;
+            leaderSpeed[i] = other.speed;
+          }
+        }
       }
     }
+
     // The player is a leader ahead, within the heading ray's width.
     for (let i = 0; i < count; i++) {
       const vehicle = vehicles[i];
@@ -431,14 +613,15 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       const ahead = dx * fx + dz * fz;
       const lateral = Math.abs(dx * fz - dz * fx);
       if (ahead <= 0 || ahead > PLAYER_AHEAD || lateral > PLAYER_LATERAL) continue;
-      const gap = Math.max(0.1, ahead - (vehicle.length + 4.5) / 2);
+      const gap = ahead - (vehicle.length + 4.5) / 2;
       if (gap < leaderGap[i]) {
         const [pfx, pfz] = forward(player.heading);
         leaderGap[i] = gap;
         leaderSpeed[i] = player.speed * (pfx * fx + pfz * fz);
       }
     }
-    // A non-holder requester treats its junction's stop line as a stopped leader until it has waited 4 s.
+
+    // A non-holder requester treats its lane's trimmed end as a stop line until it has waited 4 s.
     for (let i = 0; i < count; i++) {
       if (!isRequesting[i] || vehicles[i].waiting >= JUNCTION_TIMEOUT) continue;
       const vehicle = vehicles[i];
@@ -447,10 +630,43 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       // Vehicles on the holder's lane queue normally behind it.
       const holderIndex = holderId[junctionId] >= 0 ? at[holderId[junctionId]] : undefined;
       if (holderIndex !== undefined && vehicles[holderIndex].lane === vehicle.lane) continue;
-      const gap = Math.max(0.1, lanes[vehicle.lane].length - STOP_LINE - vehicle.s - vehicle.length / 2);
+      const gap = lanes[vehicle.lane].length - vehicle.s - vehicle.length / 2;
       if (gap < leaderGap[i]) {
         leaderGap[i] = gap;
         leaderSpeed[i] = 0;
+      }
+    }
+
+    // A dead end stops the vehicle at the lane's end; it is removed later, only when out of view.
+    // An occupied next lane's first (vehicle length + s0) metres are a stopped leader at this lane's end.
+    for (let i = 0; i < count; i++) {
+      const vehicle = vehicles[i];
+      const lane = lanes[vehicle.lane];
+      if (lane.next.length === 0) {
+        const gap = lane.length - vehicle.s - vehicle.length / 2;
+        if (gap < leaderGap[i]) {
+          leaderGap[i] = gap;
+          leaderSpeed[i] = 0;
+        }
+        continue;
+      }
+      const next = route[vehicle.id] ?? -1;
+      if (next < 0) continue;
+      let occupied = false;
+      const bucket = buckets[next];
+      for (let k = 0; k < bucket.length; k++) {
+        const other = vehicles[bucket[k]];
+        if (other.s - other.length / 2 < vehicle.length + S0) {
+          occupied = true;
+          break;
+        }
+      }
+      if (occupied) {
+        const gap = lane.length - vehicle.s - vehicle.length / 2;
+        if (gap < leaderGap[i]) {
+          leaderGap[i] = gap;
+          leaderSpeed[i] = 0;
+        }
       }
     }
 
@@ -460,12 +676,6 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       const next = route[vehicle.id] ?? -1;
       const personal = factor[vehicle.id] || 1;
       let v0 = Math.min(lane.speed * personal, limitAhead(vehicle.lane, vehicle.s, next));
-      if (next >= 0 && lane.length - vehicle.s <= LOOKAHEAD) {
-        const angle = (turn(endYaw[vehicle.lane], startYaw[next]) * 180) / Math.PI;
-        // Above 30° to 4.2 m/s, above 60° to 3.3 m/s.
-        if (angle > 60) v0 = Math.min(v0, 3.3);
-        else if (angle > 30) v0 = Math.min(v0, 4.2);
-      }
       if (!(v0 > 0.1)) v0 = 0.1;
 
       const a = vehicle.kind === 'bus' ? BUS_A : CAR_A;
@@ -474,9 +684,10 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       let acc: number;
       const gap = leaderGap[i];
       if (gap !== Infinity) {
+        const g = Math.max(0.1, gap);
         const sStar =
           S0 + vehicle.speed * T + (vehicle.speed * (vehicle.speed - leaderSpeed[i])) / (2 * Math.sqrt(a * B));
-        acc = a * (free - (sStar / gap) ** 2);
+        acc = a * (free - (sStar / g) ** 2);
       } else {
         acc = a * free;
       }
@@ -490,37 +701,80 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       else if (vehicle.waiting < JUNCTION_TIMEOUT) vehicle.waiting = Math.min(JUNCTION_TIMEOUT, vehicle.waiting + dt);
     }
 
-    // Move: carry a step's leftover distance into the next lane, picking a route on entering it.
+    // Move. The planned travel is clamped by the gap to the leader, so a follower can never overlap it, and a
+    // vehicle only enters a lane whose first (length + s0) metres are free. A step's leftover crosses connectors.
     for (let i = 0; i < count; i++) {
       const vehicle = vehicles[i];
       const nextSpeed = Math.max(0, vehicle.speed + accs[i] * dt);
-      let s = vehicle.s + nextSpeed * dt;
+      let travel = nextSpeed * dt;
+      if (leaderGap[i] !== Infinity) {
+        const allowed = Math.max(0, leaderGap[i]);
+        if (travel > allowed) travel = allowed;
+      }
       let laneId = vehicle.lane;
-      let removed = false;
+      let s = vehicle.s;
+      let moved = 0;
       let guard = 0;
-      while (s > lanes[laneId].length && guard++ < 8) {
-        const next = route[vehicle.id] ?? -1;
-        if (next < 0) {
-          removed = true;
+      while (travel > 1e-9) {
+        const room = lanes[laneId].length - s;
+        if (travel <= room) {
+          s += travel;
+          moved += travel;
+          travel = 0;
           break;
         }
-        s -= lanes[laneId].length;
+        const next = route[vehicle.id] ?? -1;
+        if (next < 0) {
+          // Dead end: the vehicle stops at its end, its front on the end, and stays until out of view.
+          s = lanes[laneId].length;
+          moved += Math.max(0, room);
+          travel = 0;
+          break;
+        }
+        const entryS = travel - room;
+        if (entryBlocked(i, next, entryS)) {
+          s = lanes[laneId].length;
+          moved += Math.max(0, room);
+          travel = 0;
+          break;
+        }
+        moved += Math.max(0, room);
+        s = 0;
         laneId = next;
+        travel = entryS;
         vehicle.waiting = 0;
         route[vehicle.id] = chooseNext(laneId);
-      }
-      if (removed) {
-        gone.add(vehicle.id);
-        continue;
+        if (++guard > 8) {
+          travel = 0;
+          break;
+        }
       }
       vehicle.lane = laneId;
       vehicle.s = s;
-      vehicle.speed = nextSpeed;
-      vehicle.braking = accs[i] < UNSAFE_BRAKING;
+      vehicle.speed = dt > 0 ? Math.max(0, moved) / dt : 0;
+      vehicle.braking = accs[i] < UNSAFE_BRAKING || moved + 1e-9 < nextSpeed * dt;
       const point = pointAt(lanes[laneId], s);
       vehicle.x = point.x;
       vehicle.z = point.z;
-      vehicle.yaw = point.yaw;
+      // Follow pointAt's yaw, but at most MAX_YAW_STEP per step: a sharp road vertex must not spin the car.
+      let dy = point.yaw - vehicle.yaw;
+      dy = ((dy + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+      if (dy > MAX_YAW_STEP) dy = MAX_YAW_STEP;
+      else if (dy < -MAX_YAW_STEP) dy = -MAX_YAW_STEP;
+      vehicle.yaw = Math.atan2(Math.sin(vehicle.yaw + dy), Math.cos(vehicle.yaw + dy));
+    }
+
+    // A vehicle that has reached a dead end is removed once it is out of view, never while the player can see it.
+    const [vf, vfz] = forward(player.heading);
+    for (const vehicle of vehicles) {
+      const lane = lanes[vehicle.lane];
+      if (lane.next.length !== 0) continue;
+      if (lane.length - vehicle.s - vehicle.length / 2 > S0 + 1) continue;
+      const dx = vehicle.x - player.x;
+      const dz = vehicle.z - player.z;
+      const distance = Math.hypot(dx, dz);
+      const facing = distance > 1e-6 ? (dx * vf + dz * vfz) / distance : 1;
+      if (distance > clearOfView || facing < viewCos) gone.add(vehicle.id);
     }
     if (gone.size) dropIds(gone);
   }

@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ROAD_CLASSES, type Area } from '../format';
+import { forward, ROAD_CLASSES, type Area } from '../format';
 import { buildLanes, pointAt, type Lane, type LaneGraph } from './lanes';
 import { createTraffic, type Player, type Traffic, type Vehicle } from './sim';
 
@@ -82,6 +82,38 @@ describe('car following (IDM)', () => {
     expect(previous).toBeLessThanOrEqual(1.1 * lane.speed + 0.01);
   });
 
+  it('holds for a leader on the next lane, across a connector', () => {
+    const graph = buildLanes(
+      [[[0, 0], [100, 0]], [[100, 0], [200, 0]]],
+      [1, 1, 0, RESIDENTIAL, 1, 1, 0, RESIDENTIAL],
+    );
+    const first = lanesOf(graph, 0)[0];
+    const second = lanesOf(graph, 1)[0];
+    const connector = graph.lanes[first.next[0]];
+    const far: Player = { x: 1e6, z: 1e6, heading: 0, speed: 0 };
+    const traffic = createTraffic(graph, { seed: 17, target: 2, spawnMin: 0, spawnMax: 1e9, clearOfView: 0, despawn: 1e9 });
+    traffic.step(1 / 30, far);
+    const [follower, leader] = traffic.vehicles;
+    place(follower, first, 60, 8);
+    place(leader, second, 10);
+    let minGap = Infinity;
+    for (let step = 0; step < 20 * 30; step++) {
+      place(leader, second, 10);
+      leader.speed = 0;
+      traffic.step(1 / 30, far);
+      if (byId(traffic, follower.id) === undefined) break;
+      const gap =
+        follower.lane === first.id
+          ? first.length - follower.s + connector.length + leader.s - (follower.length + leader.length) / 2
+          : follower.lane === connector.id
+            ? connector.length - follower.s + leader.s - (follower.length + leader.length) / 2
+            : leader.s - follower.s - (follower.length + leader.length) / 2;
+      minGap = Math.min(minGap, gap);
+    }
+    expect(minGap).toBeGreaterThanOrEqual(0);
+    expect(follower.speed).toBeLessThan(1);
+  });
+
   it('slows below 5.2 m/s through a 90° bend of radius 10 m', () => {
     const radius = 10;
     const segments = 12;
@@ -148,11 +180,11 @@ describe('junctions', () => {
   it('lets the first through, makes the second wait, and lets a vehicle that has waited 4 s go', () => {
     const traffic = spawn(graph, { x: 100, z: -300, heading: 0, speed: 0 }, 3, 21);
     const [first, second, third] = traffic.vehicles;
-    place(first, west, 90);
-    place(second, north, 90);
+    // The first is close enough to clear inside the second's wait; the second starts far enough back that its
+    // 4 s does not run out before the first clears; the third waits from the first step and times out.
+    place(first, west, 85);
+    place(second, north, 60);
     place(third, south, 90);
-    // The third has already waited past the timeout before the simulation starts.
-    third.waiting = 4.1;
 
     const firstLane = first.lane;
     const secondLane = second.lane;
@@ -163,10 +195,14 @@ describe('junctions', () => {
     let secondCrossedAt = Infinity;
     let thirdCrossedAt = Infinity;
     let secondLeftEarly = false;
+    let thirdWaitStart = Infinity;
+    let thirdTimeoutAt = Infinity;
 
     for (let step = 0; step < 40 * 30; step++) {
       traffic.step(1 / 30, JUNCTION_VIEW);
       const time = (step + 1) / 30;
+      if (third.waiting > 0 && thirdWaitStart === Infinity) thirdWaitStart = time;
+      if (third.waiting >= 4 && thirdTimeoutAt === Infinity) thirdTimeoutAt = time;
       if (!firstCrossed && first.lane !== firstLane) {
         firstCrossed = true;
         firstSpeed = first.speed;
@@ -180,14 +216,16 @@ describe('junctions', () => {
     }
 
     expect(firstCrossed).toBe(true);
-    // Every turn out of this junction is 90°, so the first is capped at 3.3 m/s.
+    // Every turn out of this junction is 90°, so curvature caps the first below 3.6 m/s.
     expect(firstSpeed).toBeLessThan(3.6);
     expect(firstClearedAt).toBeLessThan(Infinity);
     expect(secondLeftEarly).toBe(false);
     expect(secondCrossedAt).toBeGreaterThan(firstClearedAt);
+    // The third really waits: it starts waiting at once, reaches the 4 s timeout, and only then crosses.
+    expect(thirdWaitStart).toBeLessThan(0.5);
+    expect(thirdTimeoutAt).toBeLessThan(firstClearedAt);
+    expect(thirdCrossedAt).toBeGreaterThan(thirdWaitStart + 3.9);
     expect(thirdCrossedAt).toBeLessThan(Infinity);
-    // The third goes anyway, before the first has cleared the junction.
-    expect(thirdCrossedAt).toBeLessThan(firstClearedAt);
   });
 });
 
@@ -266,6 +304,43 @@ describe('population', () => {
   });
 });
 
+  it('never spawns within 150 m of the player', () => {
+    const graph = straight();
+    const player: Player = { x: 0, z: 0, heading: 0, speed: 0 };
+    const traffic = createTraffic(graph, { seed: 31, target: 20, spawnMax: 1e9 });
+    traffic.step(1 / 30, player);
+    expect(traffic.vehicles).toHaveLength(20);
+    for (const vehicle of traffic.vehicles) expect(distance(vehicle, player)).toBeGreaterThanOrEqual(150);
+  });
+
+  it('keeps 25 m clear across a lane connection, not only on the same lane', () => {
+    const graph = buildLanes([[[0, 0], [60, 0]]], [0, 1, 1, RESIDENTIAL]);
+    const forwardLane = lanesOf(graph, 0)[0];
+    const backwardLane = lanesOf(graph, 0)[1];
+    const connector = graph.lanes[forwardLane.next[0]];
+    const far: Player = { x: 1e6, z: 1e6, heading: 0, speed: 0 };
+    const traffic = createTraffic(graph, {
+      seed: 5,
+      target: 1,
+      spawnMin: 0,
+      spawnMax: 1e9,
+      clearOfView: 0,
+      despawn: 1e9,
+    });
+    traffic.step(1 / 30, far);
+    const blocker = traffic.vehicles[0];
+    traffic.setTarget(25);
+    for (let step = 0; step < 400; step++) {
+      place(blocker, forwardLane, forwardLane.length - 5);
+      traffic.step(1 / 30, far);
+      for (const vehicle of traffic.vehicles) {
+        if (vehicle === blocker || vehicle.lane !== backwardLane.id) continue;
+        const gap = forwardLane.length - blocker.s + connector.length + vehicle.s;
+        expect(gap, `vehicle ${vehicle.id} spawned too close across the junction`).toBeGreaterThanOrEqual(25);
+      }
+    }
+  });
+
 describe('determinism', () => {
   const roads: [number, number][][] = [
     [[0, 0], [400, 0]],
@@ -336,4 +411,196 @@ describe('the real area', () => {
     expect(finite).toBe(true);
     expect(elapsed).toBeLessThan(1500);
   });
+
+  it('spawns buses only in lane index 0 of primary, secondary and link lanes, and about 55% taxis', () => {
+    const far: Player = { x: 1e6, z: 1e6, heading: 0, speed: 0 };
+    const traffic = createTraffic(graph, {
+      seed: 202,
+      target: 2000,
+      spawnMin: 0,
+      spawnMax: 1e9,
+      clearOfView: 0,
+      despawn: 1e9,
+    });
+    traffic.step(1 / 30, far);
+    // The first step fills as many as the 25 m clearance allows; later steps add one each.
+    for (let step = 0; step < 100 && traffic.vehicles.length < 2000; step++) traffic.step(1 / 30, far);
+    expect(traffic.vehicles).toHaveLength(2000);
+    let taxis = 0;
+    let buses = 0;
+    for (const vehicle of traffic.vehicles) {
+      const lane = graph.lanes[vehicle.lane];
+      expect(vehicle.variant).toBeGreaterThanOrEqual(0);
+      expect(vehicle.variant).toBeLessThanOrEqual(7);
+      expect(Number.isInteger(vehicle.variant)).toBe(true);
+      if (vehicle.kind === 'taxi') taxis++;
+      if (vehicle.kind === 'bus') {
+        buses++;
+        expect(lane.index, `bus ${vehicle.id} is not in lane 0`).toBe(0);
+        expect(['primary', 'secondary', 'link']).toContain(ROAD_CLASSES[lane.cls]);
+      }
+    }
+    expect(buses).toBeGreaterThan(0);
+    expect(taxis / traffic.vehicles.length).toBeGreaterThan(0.5);
+    expect(taxis / traffic.vehicles.length).toBeLessThan(0.6);
+  });
+
+  const spawn: Player = { x: area.spawn.position[0], z: area.spawn.position[2], heading: area.spawn.heading, speed: 0 };
+
+  /** True when the parked player is the vehicle's leader (the sim's rule). */
+  function playerBlocks(vehicle: Vehicle): boolean {
+    const [fx, fz] = forward(vehicle.yaw);
+    const dx = spawn.x - vehicle.x;
+    const dz = spawn.z - vehicle.z;
+    const ahead = dx * fx + dz * fz;
+    const lateral = Math.abs(dx * fz - dz * fx);
+    return ahead > 0 && ahead <= 40 && lateral <= 2;
+  }
+
+  /** Follow same-lane leaders (and one junction) to see whether a stopped queue ends at the player. */
+  function endsAtPlayer(start: Vehicle, vehicles: readonly Vehicle[]): boolean {
+    let current = start;
+    for (let depth = 0; depth < 30; depth++) {
+      if (playerBlocks(current)) return true;
+      let leader: Vehicle | undefined;
+      let bestS = Infinity;
+      for (const other of vehicles) {
+        if (other.lane === current.lane && other.s > current.s && other.s < bestS) {
+          bestS = other.s;
+          leader = other;
+        }
+      }
+      if (!leader) {
+        let bestGap = Infinity;
+        for (const connectorId of graph.lanes[current.lane].next) {
+          for (const other of vehicles) {
+            if (other.lane !== connectorId) continue;
+            const gap = graph.lanes[current.lane].length - current.s + other.s - (current.length + other.length) / 2;
+            if (gap < bestGap) {
+              bestGap = gap;
+              leader = other;
+            }
+          }
+          for (const targetId of graph.lanes[connectorId].next) {
+            for (const other of vehicles) {
+              if (other.lane !== targetId) continue;
+              const gap =
+                graph.lanes[current.lane].length +
+                graph.lanes[connectorId].length -
+                current.s +
+                other.s -
+                (current.length + other.length) / 2;
+              if (gap < bestGap) {
+                bestGap = gap;
+                leader = other;
+              }
+            }
+          }
+        }
+      }
+      if (!leader) return false;
+      current = leader;
+    }
+    return false;
+  }
+
+  /** Ignore a pair on two connectors of one junction while both are at its mouth. */
+  function exemptPair(a: Vehicle, b: Vehicle): boolean {
+    const la = graph.lanes[a.lane];
+    const lb = graph.lanes[b.lane];
+    if (!la.connector || !lb.connector || la.from !== lb.from) return false;
+    const near = (vehicle: Vehicle, lane: typeof la): boolean => Math.min(vehicle.s, lane.length - vehicle.s) <= 3;
+    return near(a, la) && near(b, lb);
+  }
+
+  /** Drive 80 vehicles for five simulated minutes and hold every invariant the reviewer's run broke. */
+  function soak(seed: number): void {
+    for (const lane of graph.lanes) {
+      expect(lane.next, `lane ${lane.id} lists itself`).not.toContain(lane.id);
+      if (!lane.connector) expect(lane.from, `lane ${lane.id} is a self-loop`).not.toBe(lane.to);
+    }
+    const traffic = createTraffic(graph, { seed, target: 80 });
+    const dt = 1 / 30;
+    const previous = new Map<number, { x: number; z: number; yaw: number }>();
+    const stopped = new Map<number, number>();
+    const yawLimit = (25 * Math.PI) / 180;
+    for (let step = 0; step < 9000; step++) {
+      traffic.step(dt, spawn);
+      const vehicles = traffic.vehicles;
+      for (const vehicle of vehicles) {
+        if (
+          !Number.isFinite(vehicle.s) ||
+          !Number.isFinite(vehicle.speed) ||
+          !Number.isFinite(vehicle.x) ||
+          !Number.isFinite(vehicle.z) ||
+          !Number.isFinite(vehicle.yaw) ||
+          !Number.isFinite(vehicle.waiting)
+        ) {
+          expect.fail(`seed ${seed} step ${step}: vehicle ${vehicle.id} has a non-finite value`);
+        }
+        const before = previous.get(vehicle.id);
+        if (before) {
+          const moved = Math.hypot(vehicle.x - before.x, vehicle.z - before.z);
+          if (moved > vehicle.speed * dt + 0.3 + 1e-6) {
+            expect.fail(
+              `seed ${seed} step ${step}: vehicle ${vehicle.id} moved ${moved.toFixed(3)} m at ${vehicle.speed.toFixed(2)} m/s`,
+            );
+          }
+          let turn = Math.abs(vehicle.yaw - before.yaw) % (Math.PI * 2);
+          if (turn > Math.PI) turn = Math.PI * 2 - turn;
+          if (turn > yawLimit + 1e-6) {
+            expect.fail(
+              `seed ${seed} step ${step}: vehicle ${vehicle.id} turned ${((turn * 180) / Math.PI).toFixed(1)}° in a step`,
+            );
+          }
+        }
+        previous.set(vehicle.id, { x: vehicle.x, z: vehicle.z, yaw: vehicle.yaw });
+        if (vehicle.speed < 0.5) stopped.set(vehicle.id, (stopped.get(vehicle.id) ?? 0) + dt);
+        else stopped.delete(vehicle.id);
+      }
+
+      const byLane = new Map<number, Vehicle[]>();
+      for (const vehicle of vehicles) {
+        const list = byLane.get(vehicle.lane);
+        if (list) list.push(vehicle);
+        else byLane.set(vehicle.lane, [vehicle]);
+      }
+      for (const list of byLane.values()) list.sort((a, b) => a.s - b.s);
+      for (const [laneId, list] of byLane) {
+        for (let k = 0; k + 1 < list.length; k++) {
+          const a = list[k];
+          const b = list[k + 1];
+          const gap = b.s - a.s - (a.length + b.length) / 2;
+          if (gap < -1e-6) {
+            expect.fail(`seed ${seed} step ${step}: ${a.id} and ${b.id} overlap on lane ${laneId} by ${(-gap).toFixed(2)} m`);
+          }
+        }
+        const lane = graph.lanes[laneId];
+        for (const nextId of lane.next) {
+          const other = byLane.get(nextId);
+          if (!other) continue;
+          for (const a of list) {
+            for (const b of other) {
+              const gap = lane.length - a.s + b.s - (a.length + b.length) / 2;
+              if (gap >= -1e-6 || exemptPair(a, b)) continue;
+              expect.fail(
+                `seed ${seed} step ${step}: ${a.id} on lane ${laneId} and ${b.id} on ${nextId} overlap by ${(-gap).toFixed(2)} m`,
+              );
+            }
+          }
+        }
+      }
+    }
+    const finalIds = new Set(traffic.vehicles.map((vehicle) => vehicle.id));
+    for (const [id, seconds] of stopped) {
+      if (seconds <= 30 || !finalIds.has(id)) continue;
+      const vehicle = traffic.vehicles.find((candidate) => candidate.id === id);
+      if (!vehicle || endsAtPlayer(vehicle, traffic.vehicles)) continue;
+      expect.fail(`seed ${seed}: vehicle ${id} was stopped for ${seconds.toFixed(0)} s on lane ${vehicle.lane}`);
+    }
+  }
+
+  it('soaks 80 vehicles for five minutes, seed 1', () => soak(1), 180_000);
+  it('soaks 80 vehicles for five minutes, seed 2', () => soak(2), 180_000);
+  it('soaks 80 vehicles for five minutes, seed 3', () => soak(3), 180_000);
 });

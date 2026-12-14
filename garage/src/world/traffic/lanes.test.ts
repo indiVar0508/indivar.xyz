@@ -8,8 +8,12 @@ import { buildLanes, LANE_WIDTH, leftOf, pointAt, type Lane, type LaneGraph } fr
 
 const RESIDENTIAL = ROAD_CLASSES.indexOf('residential');
 
-/** The lanes of a graph that belong to a road, forward ones first (they are built in that order). */
-const lanesOf = (graph: LaneGraph, road: number): Lane[] => graph.lanes.filter((lane) => lane.road === road);
+/** The real lanes of a graph that belong to a road, forward ones first (they are built in that order). */
+const lanesOf = (graph: LaneGraph, road: number): Lane[] =>
+  graph.lanes.filter((lane) => lane.road === road && !lane.connector);
+
+/** The lanes a lane's connectors lead to (the real lanes, not the connectors themselves). */
+const targetsOf = (graph: LaneGraph, lane: Lane): number[] => lane.next.map((id) => graph.lanes[id].next[0]);
 
 /** The mean of a lane's two endpoint values, for comparing synthetic offsets. */
 const zs = (lane: Lane): number[] => Array.from({ length: lane.points.length / 2 }, (_, i) => lane.points[2 * i + 1]);
@@ -27,12 +31,13 @@ describe('leftOf', () => {
 describe('lanes on a road', () => {
   it('puts a two-way 1+1 road’s forward lane left of centre and its backward lane right of it', () => {
     const graph = buildLanes([[[0, 0], [100, 0]]], [0, 1, 1, RESIDENTIAL]);
-    expect(graph.lanes).toHaveLength(2);
+    expect(lanesOf(graph, 0)).toHaveLength(2);
     const [forward, backward] = lanesOf(graph, 0);
-    expect(forward.points[0]).toBe(0);
+    // Each end is trimmed 2 m at this minor junction, but the lane still lies on its own side of the centreline.
+    expect(forward.points[0]).toBeCloseTo(2, 5);
     expect(forward.points[1]).toBeCloseTo(-LANE_WIDTH / 2, 5);
     for (const z of zs(forward)) expect(z).toBeCloseTo(-LANE_WIDTH / 2, 5);
-    expect(backward.points[0]).toBe(100);
+    expect(backward.points[0]).toBeCloseTo(98, 5);
     expect(backward.points[1]).toBeCloseTo(LANE_WIDTH / 2, 5);
     for (const z of zs(backward)) expect(z).toBeCloseTo(LANE_WIDTH / 2, 5);
   });
@@ -61,8 +66,9 @@ describe('lanes on a road', () => {
   it('records cumulative arc length and per-point curvature limits', () => {
     const graph = buildLanes([[[0, 0], [30, 0], [60, 0]]], [1, 1, 0, RESIDENTIAL]);
     const [lane] = lanesOf(graph, 0);
-    expect(Array.from(lane.lengths)).toEqual([0, 30, 60]);
-    expect(lane.length).toBe(60);
+    // The road's two ends are minor junctions, so the lane is trimmed 2 m at each end.
+    expect(Array.from(lane.lengths)).toEqual([0, 28, 56]);
+    expect(lane.length).toBe(56);
     expect(lane.limit[0]).toBeCloseTo(lane.speed, 5);
     expect(lane.limit[2]).toBeCloseTo(lane.speed, 5);
   });
@@ -136,8 +142,8 @@ describe('junctions', () => {
     const [aForward, aBackward] = lanesOf(graph, 0);
     const [bForward] = lanesOf(graph, 1);
     expect(aForward.to).toBe(aBackward.from);
-    expect(aForward.next).toContain(bForward.id);
-    expect(aForward.next).not.toContain(aBackward.id);
+    expect(targetsOf(graph, aForward)).toContain(bForward.id);
+    expect(targetsOf(graph, aForward)).not.toContain(aBackward.id);
     const junction = graph.junctions[aForward.to];
     expect(junction.roadsIn).toBe(2);
   });
@@ -145,8 +151,8 @@ describe('junctions', () => {
   it('allows a U-turn only at a dead end', () => {
     const graph = buildLanes([twoWay([0, 0], [100, 0])], [0, 1, 1, RESIDENTIAL]);
     const [forward, backward] = lanesOf(graph, 0);
-    expect(forward.next).toEqual([backward.id]);
-    expect(backward.next).toEqual([forward.id]);
+    expect(targetsOf(graph, forward)).toEqual([backward.id]);
+    expect(targetsOf(graph, backward)).toEqual([forward.id]);
   });
 
   it('never connects into a one-way road against its direction', () => {
@@ -157,7 +163,7 @@ describe('junctions', () => {
     const oneWay = lanesOf(graph, 1);
     expect(oneWay).toHaveLength(1); // a one-way road has no backward lane
     const oneWayIds = new Set(oneWay.map((lane) => lane.id));
-    for (const lane of graph.lanes) for (const next of lane.next) expect(oneWayIds.has(next)).toBe(false);
+    for (const lane of graph.lanes) for (const target of targetsOf(graph, lane)) expect(oneWayIds.has(target)).toBe(false);
   });
 
   it('has no U-turn among the lanes a one-way road offers', () => {
@@ -168,7 +174,7 @@ describe('junctions', () => {
     );
     const [first] = lanesOf(graph, 0);
     const [second] = lanesOf(graph, 1);
-    expect(first.next).toEqual([second.id]);
+    expect(targetsOf(graph, first)).toEqual([second.id]);
     // The second road ends at a dead end, so it has no lane to offer and no U-turn either.
     expect(second.next).toEqual([]);
   });
@@ -179,7 +185,8 @@ describe('pointAt', () => {
     const graph = buildLanes([[[0, 0], [100, 0]]], [0, 1, 1, RESIDENTIAL]);
     const [forward] = lanesOf(graph, 0);
     const point = pointAt(forward, 25);
-    expect(point.x).toBeCloseTo(25, 5);
+    // The lane starts 2 m in from its road's minor junction.
+    expect(point.x).toBeCloseTo(27, 5);
     expect(point.z).toBeCloseTo(-LANE_WIDTH / 2, 5);
     expect(point.yaw).toBeCloseTo(-Math.PI / 2, 5);
   });
@@ -188,9 +195,61 @@ describe('pointAt', () => {
     const graph = buildLanes([[[0, 0], [100, 0]]], [1, 1, 0, RESIDENTIAL]);
     const [lane] = lanesOf(graph, 0);
     const start = pointAt(lane, -20);
-    expect(start.x).toBeCloseTo(0, 5);
+    expect(start.x).toBeCloseTo(2, 5);
     const end = pointAt(lane, 500);
-    expect(end.x).toBeCloseTo(100, 5);
+    expect(end.x).toBeCloseTo(98, 5);
+  });
+});
+
+describe('connectors', () => {
+  it('puts a connector between every connection, tangent to both lanes and continuous', () => {
+    const graph = buildLanes(
+      [[[0, 0], [100, 0]], [[100, 0], [100, 100]]],
+      [0, 1, 1, RESIDENTIAL, 0, 1, 1, RESIDENTIAL],
+    );
+    let connections = 0;
+    for (const lane of graph.lanes) {
+      expect(lane.next).not.toContain(lane.id);
+      if (lane.connector) continue; // a connector's next is its one real target lane
+      for (const id of lane.next) {
+        connections++;
+        const connector = graph.lanes[id];
+        expect(connector.connector, `connector ${id}`).toBe(true);
+        expect(connector.next).toHaveLength(1);
+        // The connector starts at the lane's end and finishes at its target's start.
+        const from = pointAt(lane, lane.length);
+        const start = pointAt(connector, 0);
+        expect(Math.hypot(start.x - from.x, start.z - from.z)).toBeLessThan(1e-4);
+        const target = graph.lanes[connector.next[0]];
+        const end = pointAt(connector, connector.length);
+        const targetStart = pointAt(target, 0);
+        expect(Math.hypot(end.x - targetStart.x, end.z - targetStart.z)).toBeLessThan(1e-4);
+        // Tangent at both ends: the boundary poses do not spin the connector round.
+        const before = pointAt(lane, lane.length);
+        const after = pointAt(connector, 0);
+        const startTurn = Math.atan2(Math.sin(after.yaw - before.yaw), Math.cos(after.yaw - before.yaw));
+        expect(Math.abs(startTurn)).toBeLessThan((20 * Math.PI) / 180);
+        const endBefore = pointAt(connector, connector.length);
+        const endAfter = pointAt(target, 0);
+        const endTurn = Math.atan2(Math.sin(endAfter.yaw - endBefore.yaw), Math.cos(endAfter.yaw - endBefore.yaw));
+        expect(Math.abs(endTurn)).toBeLessThan((20 * Math.PI) / 180);
+      }
+    }
+    expect(connections).toBeGreaterThan(0);
+  });
+});
+
+describe('the miter clamp', () => {
+  it('clamps a sharp vertex to twice the offset from the centreline', () => {
+    // A nearly 180° turn at (100, 0): the miter would be enormous without the clamp.
+    const graph = buildLanes([[[0, 0], [100, 0], [100.1, 0.2]]], [0, 1, 1, RESIDENTIAL]);
+    const [forward] = lanesOf(graph, 0);
+    // The middle point is the sharp vertex.
+    const x = forward.points[2];
+    const z = forward.points[3];
+    const distance = Math.hypot(x - 100, z);
+    expect(distance).toBeLessThanOrEqual(2 * (LANE_WIDTH / 2) + 1e-4);
+    expect(distance).toBeGreaterThan(LANE_WIDTH / 2);
   });
 });
 
@@ -198,15 +257,25 @@ describe('the real area', () => {
   const area: Area = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../../public/world/mumbai/area.json'), 'utf8'));
   const graph = buildLanes(area.roads, area.roadInfo);
 
-  it('gives every road at least one lane', () => {
+  it('gives every road of at least 3 m at least one lane, and drops the shorter ones', () => {
+    const length = (road: [number, number][]): number => {
+      let total = 0;
+      for (let i = 1; i < road.length; i++) total += Math.hypot(road[i][0] - road[i - 1][0], road[i][1] - road[i - 1][1]);
+      return total;
+    };
+    const kept = area.roads.filter((road) => length(road) >= 3).length;
     const roads = new Set(graph.lanes.map((lane) => lane.road));
-    expect(roads.size).toBe(area.roads.length);
-    console.log(`area.json: ${area.roads.length} roads, ${graph.lanes.length} lanes, ${graph.junctions.length} junctions`);
+    expect(roads.size).toBe(kept);
+    expect(kept).toBeLessThan(area.roads.length);
+    console.log(
+      `area.json: ${area.roads.length} roads (${area.roads.length - kept} shorter than 3 m), ${graph.lanes.length} lanes, ${graph.junctions.length} junctions`,
+    );
   });
 
   it('puts every lane of a two-way road to the left of its travel direction', () => {
     let checked = 0;
     for (const lane of graph.lanes) {
+      if (lane.connector) continue;
       if (roadInfoOf(area, lane.road).dir !== 0) continue;
       const road = area.roads[lane.road];
       const middle = pointAt(lane, lane.length / 2);
