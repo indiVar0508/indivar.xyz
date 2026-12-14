@@ -1,13 +1,14 @@
 import { useFrame, useThree } from '@react-three/fiber';
 import { resolveWorldTime, sunState, useSun, World } from '@runek/core';
 import { Suspense, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { Object3D, type Group } from 'three';
+import { Object3D, SpotLight, type Group } from 'three';
 import { audio } from '../audio/controller';
 import { engineLive } from '../audio/engineSound';
 import { DRIVE_IO, instantiateP60, P60_CONSTANT, p60Bytes } from '../engine/p60';
+import { FastShaders, ReleaseDfgLut } from '../dfgLut';
 import { QA } from '../qa';
 import type { Quality } from '../state/quality';
-import { Area, area, areaFiles, useArea } from './Area';
+import { abortLoads, Area, area, areaFiles, resetStreamFailures, spawnTile, useArea, useStreamFailures, type Focus } from './Area';
 import { cached } from './cached';
 import { Car, DrivePhysics, type CarHandle } from './Car';
 import { driveIo } from './carPhysics';
@@ -46,6 +47,28 @@ const pageEngine = cached(() => p60Bytes().then(instantiateP60));
 function retryLoads() {
   area.retry();
   pageEngine.retry();
+  resetStreamFailures();
+}
+
+/** How many worlds are mounted: a world that closes aborts what is still loading, unless React is only remounting it (StrictMode). */
+let mounted = 0;
+function useAbortLoadsOnClose() {
+  useEffect(() => {
+    mounted++;
+    return () => {
+      mounted--;
+      setTimeout(() => mounted === 0 && abortLoads(), 0);
+    };
+  }, []);
+}
+
+/** A small notice when streamed tiles failed for good: the world is still drivable. */
+function StreamNotice() {
+  return useStreamFailures() > 0 ? (
+    <p className="drive-notice" role="status">
+      Part of the city didn’t load
+    </p>
+  ) : null;
 }
 
 /** The settings as the driver last left them, so the world opens that way again within a visit. */
@@ -74,6 +97,9 @@ type DriveWorldProps = {
  */
 export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgress }: DriveWorldProps) {
   useState(retryLoads);
+  useAbortLoadsOnClose();
+  // Where the car is: streaming goes nearest it first.
+  const [focus] = useState<{ current: [number, number] | null }>(() => ({ current: null }));
   // A failure the world finds outside a render (its WebGL context lost, its shaders not compiling) goes to the error
   // boundary around it, as a failed load does: thrown from here.
   const [failure, setFailure] = useState<unknown>(null);
@@ -139,10 +165,13 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
           </AroundCamera>
           <LightRig shadows={false} />
           <Ocean position={[0, -0.6, 0]} sunPosition={SEA_SUN} />
+          <FastShaders />
+          <ReleaseDfgLut />
+          <EarlyCompile />
           <DrivePhysics>
             <Suspense fallback={null}>
-              <Area />
-              <Driving live={live} settings={settings} touch={touch} dash={dash} onCamera={toggleCamera} onSettings={toggleSettings} />
+              <Area streaming={stage === 'drawn' && !exiting} focus={focus} />
+              <Driving live={live} focus={focus} settings={settings} touch={touch} dash={dash} onCamera={toggleCamera} onSettings={toggleSettings} />
               <WorldReady onCompiled={() => setStage((now) => (now === 'loading' ? 'compiled' : now))} onDrawn={drawn} onFailed={setFailure} />
             </Suspense>
           </DrivePhysics>
@@ -154,10 +183,40 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
           {settingsOpen && <Settings settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} />}
           <TouchControls touch={touch} onCamera={toggleCamera} />
           <Credit />
+          <StreamNotice />
         </>
       )}
     </div>
   );
+}
+
+/**
+ * Starts compiling shaders as soon as the canvas exists, while the files still download (R38 waits for the whole near
+ * set otherwise): the sky and sea, then the materials of the tile the car starts on, once it has loaded. A stand-in
+ * spotlight is in the scene as each compile starts, since the car's headlights change the programs of lit materials.
+ * Whatever this misses, WorldReady compiles before the first frame.
+ */
+function EarlyCompile() {
+  const { gl, scene, camera } = useThree();
+  useEffect(() => {
+    let mounted = true;
+    const compile = (object: Object3D, target?: Object3D) => {
+      const stand = new SpotLight();
+      scene.add(stand);
+      const done = gl.compileAsync(object, camera, target as typeof scene | undefined).catch(() => undefined);
+      scene.remove(stand);
+      return done;
+    };
+    void compile(scene);
+    spawnTile().then(
+      (tile) => void (mounted && compile(tile.scene, scene)),
+      () => undefined,
+    );
+    return () => {
+      mounted = false;
+    };
+  }, [gl, scene, camera]);
+  return null;
 }
 
 /**
@@ -222,14 +281,14 @@ function useEngineSound(car: RefObject<CarHandle | null>, live: boolean) {
 
 const firstPad = () => (typeof navigator.getGamepads === 'function' ? (navigator.getGamepads().find((pad) => pad !== null) ?? null) : null);
 
-type DrivingProps = { live: boolean; settings: DriveSettings; touch: TouchState; dash: Dash; onCamera: () => void; onSettings: () => void };
+type DrivingProps = { live: boolean; focus: Focus; settings: DriveSettings; touch: TouchState; dash: Dash; onCamera: () => void; onSettings: () => void };
 
 /**
  * The car at the area's spawn, driven by the keyboard, a gamepad and the touch controls (merged once a physics step),
  * the camera after it, and the keys that aren't driving: C the camera, R back on the road, Esc the settings. Each
  * frame it writes what the HUD shows into `dash`, and while `live` the engine's sound follows it.
  */
-function Driving({ live, settings, touch, dash, onCamera, onSettings }: DrivingProps) {
+function Driving({ live, focus, settings, touch, dash, onCamera, onSettings }: DrivingProps) {
   const { area } = useArea();
   const wasm = use(pageEngine.get());
   const car = useRef<CarHandle>(null);
@@ -259,6 +318,11 @@ function Driving({ live, settings, touch, dash, onCamera, onSettings }: DrivingP
     dash.kmh = Math.abs(io[DRIVE_IO.speed]!) * 3.6;
     dash.rpm = io[DRIVE_IO.rpm]!;
     dash.gear = io[DRIVE_IO.gear]!;
+    const at = car.current?.body?.translation();
+    if (at) {
+      const here = (focus.current ??= [0, 0]);
+      [here[0], here[1]] = [at.x, at.z];
+    }
   }, -1);
 
   const auto = settings.gearbox === 'automatic' ? 1 : 0;

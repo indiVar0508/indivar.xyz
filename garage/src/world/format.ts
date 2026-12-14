@@ -71,10 +71,11 @@ export function decodeCollision(buffer: ArrayBuffer, name = 'collision file'): C
   if (buffer.byteLength !== HEADER + 4 * FLOATS * triangles) {
     throw new Error(`${name}: ${buffer.byteLength} bytes; ${triangles} triangles need ${HEADER + 4 * FLOATS * triangles}`);
   }
+  // The lists are little-endian float32s at 4-byte offsets (the header is 16 bytes): views on the file's own bytes, no copy.
   let at = HEADER;
   const read = (n: number) => {
-    const list = new Float32Array(n * FLOATS);
-    for (let i = 0; i < list.length; i++, at += 4) list[i] = view.getFloat32(at, true);
+    const list = new Float32Array(buffer, at, n * FLOATS);
+    at += 4 * list.length;
     return list;
   };
   const [ground, kerbs, walls] = counts.map(read);

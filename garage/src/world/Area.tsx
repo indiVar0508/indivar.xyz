@@ -1,24 +1,30 @@
-// The baked area (spec 2026-11-28 §5.2, §9): area.json, then every tile's render GLB and collision, all at once (M1:
-// the whole area is 8.1 MB, under §9's 15 MB, so nothing streams yet). The collision goes into the drive world's
-// physics as Rapier fixed trimeshes, one per tile for the ground and kerbs and one for the walls, so <Area> must sit
-// inside <DrivePhysics>.
+// The baked area (spec 2026-11-28 §5.2, §9): area.json, then the tiles' render GLBs and collisions. The world is ready
+// with the tiles near the spawn (plan M2 L1); the rest stream in after that, nearest the car first (streaming.ts).
+// The collision goes into the drive world's physics as Rapier fixed trimeshes, one per tile for the ground and kerbs
+// and one for the walls, so <Area> must sit inside <DrivePhysics>.
 
-import { RigidBody, TrimeshCollider } from '@react-three/rapier';
-import { use, useEffect } from 'react';
+import { CuboidCollider, RigidBody, TrimeshCollider } from '@react-three/rapier';
+import { useFrame, useThree } from '@react-three/fiber';
+import { use, useEffect, useState, useSyncExternalStore, type RefObject } from 'react';
 import type { Material, Mesh, Object3D } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { cached } from './cached';
-import { decodeCollision, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
-import { watchArea } from './qa';
+import { decodeCollision, TILE, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
+import { areaQa, watchTile } from './qa';
+import { createAttacher, createStreamer, nearSet } from './streaming';
 
 const ROOT = `${import.meta.env.BASE_URL}world/mumbai/`;
 
 /** A tile, ready to draw and to collide with: its meshes, and its ground with kerbs, and walls, each a trimesh or null. */
 export type Tile = { name: string; scene: Object3D; surface: Trimesh | null; walls: Trimesh | null };
-export type LoadedArea = { area: AreaFile; tiles: Tile[] };
+/** The area, and the tiles that make the world ready (those within `NEAR_RADIUS` of the spawn). */
+export type LoadedArea = { area: AreaFile; near: Tile[] };
 
-/** How many of the area's files have come in, of how many: area.json, then each tile's GLB and collision. */
+/** The tiles within this many metres of the spawn are loaded before the world is ready. */
+export const NEAR_RADIUS = 300;
+
+/** How many of the files the world is ready for have come in, of how many: area.json, then each near tile. */
 export const areaFiles = { done: 0, total: 1 };
 
 const counted = <T,>(file: Promise<T>): Promise<T> =>
@@ -27,60 +33,147 @@ const counted = <T,>(file: Promise<T>): Promise<T> =>
     return value;
   });
 
-async function fetched(url: string): Promise<Response> {
-  const response = await fetch(url);
+// Every file load has its own AbortController, and the world aborts what is unfinished as it closes (`abortLoads`).
+// What has loaded is kept for the next drive: a tile's decoded meshes and collision, area.json. A load that fails or is
+// aborted is forgotten, so the next try fetches it afresh. A load started before the world (prefetch) is shared by it.
+const pending = new Set<AbortController>();
+
+function tracked<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  pending.add(controller);
+  return run(controller.signal).finally(() => pending.delete(controller));
+}
+
+/** Aborts every load still under way: the world is closing. Nothing after it is attached. */
+export function abortLoads(): void {
+  for (const controller of pending) controller.abort();
+  pending.clear();
+}
+
+async function fetched(url: string, signal: AbortSignal): Promise<Response> {
+  const response = await fetch(url, { signal });
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
   return response;
 }
 
-/** Every tile's meshes drawn with the first tile's material of their name (road, building, …): eight in all. */
-function shareMaterials(scenes: Object3D[]): void {
-  const shared = new Map<string, Material>();
-  for (const scene of scenes) {
-    scene.traverse((object) => {
-      const mesh = object as Mesh;
-      if (!mesh.isMesh) return;
-      const material = mesh.material as Material;
-      const first = shared.get(material.name);
-      if (!first) shared.set(material.name, material);
-      else if (first !== material) {
-        material.dispose();
-        mesh.material = first;
-      }
-    });
-  }
+const shared = new Map<string, Material>();
+
+/** A tile's meshes drawn with the first tile's material of their name (road, building, …): eight in all. */
+function shareMaterials(scene: Object3D): void {
+  scene.traverse((object) => {
+    const mesh = object as Mesh;
+    if (!mesh.isMesh) return;
+    const material = mesh.material as Material;
+    const first = shared.get(material.name);
+    if (!first) shared.set(material.name, material);
+    else if (first !== material) {
+      material.dispose();
+      mesh.material = first;
+    }
+  });
 }
 
-async function load(): Promise<LoadedArea> {
-  Object.assign(areaFiles, { done: 0, total: 1 });
-  const area: AreaFile = await counted(fetched(`${ROOT}area.json`).then((response) => response.json()));
-  areaFiles.total += 2 * area.tiles.length;
-  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-  const tiles = await Promise.all(
-    area.tiles.map(async ({ i, j }): Promise<Tile> => {
-      const name = tileName(i, j);
-      const [gltf, bytes] = await Promise.all([counted(loader.loadAsync(`${ROOT}tiles/${name}.glb`)), counted(fetched(`${ROOT}tiles/${name}.col`).then((response) => response.arrayBuffer()))]);
+// Meshopt's decoding runs in two workers, off the main thread (GLTFLoader decodes through decodeGltfBufferAsync).
+MeshoptDecoder.useWorkers(2);
+const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+const decoded = new Map<string, Tile>();
+const tileLoads = new Map<string, Promise<Tile>>();
+
+/** A tile fetched and decoded: once, then the same promise (a failed one is forgotten). */
+function loadTile(name: string): Promise<Tile> {
+  let load = tileLoads.get(name);
+  if (!load) {
+    load = tracked(async (signal) => {
+      const [glb, bytes] = await Promise.all([fetched(`${ROOT}tiles/${name}.glb`, signal).then((r) => r.arrayBuffer()), fetched(`${ROOT}tiles/${name}.col`, signal).then((r) => r.arrayBuffer())]);
+      const gltf = await loader.parseAsync(glb, `${ROOT}tiles/`);
       const { ground, kerbs, walls } = decodeCollision(bytes, `${name}.col`);
       return { name, scene: gltf.scene, surface: trimesh(ground, kerbs), walls: trimesh(walls) };
-    }),
-  );
-  shareMaterials(tiles.map((tile) => tile.scene));
-  watchArea(tiles.map((tile) => tile.scene));
-  return { area, tiles };
+    }).then(
+      (tile) => {
+        shareMaterials(tile.scene);
+        watchTile(tile.scene);
+        decoded.set(name, tile);
+        return tile;
+      },
+      (error: unknown) => {
+        tileLoads.delete(name);
+        throw error;
+      },
+    );
+    tileLoads.set(name, load);
+  }
+  return load;
 }
 
-/** The area and its tiles, loaded once a page and kept for the next drive; a failed load is kept until the next world opens (`retry`). */
+let areaJson: Promise<AreaFile> | null = null;
+function loadAreaJson(): Promise<AreaFile> {
+  areaJson ??= tracked(async (signal) => (await fetched(`${ROOT}area.json`, signal)).json() as Promise<AreaFile>).catch((error: unknown) => {
+    areaJson = null;
+    throw error;
+  });
+  return areaJson;
+}
+
+const tileSpot = ({ i, j }: { i: number; j: number }) => ({ key: tileName(i, j), x: (i + 0.5) * TILE, z: (j + 0.5) * TILE });
+const nearTiles = (file: AreaFile) => nearSet(file.tiles, [file.spawn.position[0], file.spawn.position[2]], NEAR_RADIUS, TILE);
+
+/** The tile the car starts on, once it has loaded: what the world compiles shaders from before the rest has arrived. */
+export async function spawnTile(): Promise<Tile> {
+  const file = await loadAreaJson();
+  const [{ i, j }] = nearSet(file.tiles, [file.spawn.position[0], file.spawn.position[2]], 0, TILE);
+  return loadTile(tileName(i!, j!));
+}
+
+/** area.json and the tiles near the spawn. */
+async function load(): Promise<LoadedArea> {
+  Object.assign(areaFiles, { done: 0, total: 1 });
+  const area = await counted(loadAreaJson());
+  const near = nearTiles(area);
+  areaFiles.total += near.length;
+  const tiles = await Promise.all(near.map(({ i, j }) => counted(loadTile(tileName(i, j)))));
+  areaQa.near = near.map(({ i, j }) => tileName(i, j));
+  areaQa.total = area.tiles.length;
+  areaQa.loaded = () => decoded.size;
+  return { area, near: tiles };
+}
+
+/** The area and its near tiles, loaded once a page and kept for the next drive; a failed load is kept until the next world opens (`retry`). */
 export const area = cached(load);
+
+/** Starts loading the area (area.json and the near tiles), as a Drive out about to be pressed: the world's own load shares it. */
+export function prefetchArea(): void {
+  area.get().catch(() => undefined);
+}
 
 /** The loaded area. Suspends while it loads. */
 export const useArea = (): LoadedArea => use(area.get());
+
+// Streamed tiles that failed for good, for the notice.
+let failures = 0;
+const listeners = new Set<() => void>();
+const setFailures = (count: number) => {
+  failures = count;
+  for (const listener of listeners) listener();
+};
+/** A world opening starts with nothing failed. */
+export const resetStreamFailures = () => setFailures(0);
+/** How many streamed tiles have failed for good, for a notice that part of the city didn't load. */
+export const useStreamFailures = (): number =>
+  useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    () => failures,
+  );
 
 /**
  * Disposes the tiles' geometries and materials: it frees what a renderer made of them (buffers, programs) and drops the
  * 'dispose' listeners by which three's renderer holds on to each part it uploaded, which would otherwise keep every
  * closed world's renderer alive through the cached area. The geometry's arrays stay, for the next renderer to upload.
+ * Every decoded tile is released, attached or not: a tile compiled but never attached has been through the renderer too.
  */
-function releaseTiles(tiles: Tile[]): void {
+function releaseTiles(tiles: Iterable<Tile>): void {
   const materials = new Set<Material>();
   for (const { scene } of tiles) {
     scene.traverse((object) => {
@@ -93,20 +186,92 @@ function releaseTiles(tiles: Tile[]): void {
   for (const material of materials) material.dispose();
 }
 
-/**
- * The whole area, drawn and solid. Suspends while it loads; must sit inside <DrivePhysics>. React Three Fiber never
- * disposes a <primitive>, so the area lets its renderer go itself when it unmounts.
- */
-export function Area() {
-  const { tiles } = useArea();
-  useEffect(() => () => releaseTiles(tiles), [tiles]);
-  return tiles.map(({ name, scene, surface, walls }) => (
-    <group key={name}>
+/** Where the car is, [x, z]: the world writes it each frame; streaming goes nearest it first. */
+export type Focus = RefObject<[number, number] | null>;
+
+function TileView({ tile: { name, scene, surface, walls } }: { tile: Tile }) {
+  return (
+    <group>
       <primitive object={scene} />
       <RigidBody type="fixed" colliders={false}>
         {surface && <TrimeshCollider args={surface} />}
         {walls && <TrimeshCollider args={walls} />}
       </RigidBody>
     </group>
-  ));
+  );
+}
+
+/**
+ * The area: the tiles near the spawn at once, and, once `streaming`, the rest as they arrive, nearest `focus` first, one
+ * a frame (its shaders compiled before it joins the scene). A flat ground at y = 0 under the whole area catches a car
+ * that outruns the streaming; walls and buildings come with their tiles. Suspends while the near tiles load; must sit
+ * inside <DrivePhysics>. React Three Fiber never disposes a <primitive>, so the area lets its renderer go itself when
+ * it unmounts, and aborts what is still loading.
+ */
+export function Area({ streaming, focus }: { streaming: boolean; focus: Focus }) {
+  const { area: file, near } = useArea();
+  const { gl, scene, camera } = useThree();
+  const [streamed, setStreamed] = useState<Tile[]>([]);
+  const [attacher, setAttacher] = useState<ReturnType<typeof createAttacher<Tile>> | null>(null);
+
+  useEffect(() => {
+    areaQa.attached = near.length;
+    return () => releaseTiles(decoded.values());
+  }, [near]);
+
+  useEffect(() => {
+    if (!streaming) return;
+    const rest = file.tiles.filter((tile) => !near.some(({ name }) => name === tileName(tile.i, tile.j))).map(tileSpot);
+    const streamer = createStreamer<Tile>({
+      tiles: rest,
+      load: loadTile,
+      at: () => focus.current ?? [file.spawn.position[0], file.spawn.position[2]],
+      active: () => !document.hidden,
+      onFailed: (key, error) => {
+        console.error(`Streaming tile ${key} failed:`, error);
+        setFailures(failures + 1);
+      },
+    });
+    const attach = createAttacher<Tile>(
+      streamer,
+      (tile) => gl.compileAsync(tile.scene, camera, scene).then(() => undefined),
+      (_, tile) => {
+        setStreamed((now) => [...now, tile]);
+        areaQa.attached++;
+      },
+    );
+    areaQa.failed = () => streamer.state().failed;
+    areaQa.queue = () => {
+      const { queued, inFlight, ready } = streamer.state();
+      return { queued: queued.length, inFlight: inFlight.length, ready: ready.length };
+    };
+    const shown = () => streamer.resume();
+    document.addEventListener('visibilitychange', shown);
+    setAttacher(attach);
+    streamer.start();
+    return () => {
+      document.removeEventListener('visibilitychange', shown);
+      attach.stop();
+      streamer.abort();
+      abortLoads();
+      areaQa.queue = () => ({ queued: 0, inFlight: 0, ready: 0 });
+    };
+  }, [streaming, file, near, gl, scene, camera, focus]);
+
+  useFrame(() => attacher?.frame());
+
+  const { minX, maxX, minZ, maxZ } = file.bounds;
+  return (
+    <>
+      <RigidBody type="fixed" colliders={false}>
+        <CuboidCollider args={[(maxX - minX) / 2, 0.5, (maxZ - minZ) / 2]} position={[(minX + maxX) / 2, -0.5, (minZ + maxZ) / 2]} />
+      </RigidBody>
+      {near.map((tile) => (
+        <TileView key={tile.name} tile={tile} />
+      ))}
+      {streamed.map((tile) => (
+        <TileView key={tile.name} tile={tile} />
+      ))}
+    </>
+  );
 }

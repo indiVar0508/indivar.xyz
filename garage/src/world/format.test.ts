@@ -14,6 +14,13 @@ describe('collision files', () => {
     expect(decoded.walls).toEqual(walls);
   });
 
+  it('decode as views on the file’s own bytes, not copies', () => {
+    const buffer = encodeCollision({ ground, kerbs, walls });
+    const decoded = decodeCollision(buffer);
+    expect(decoded.ground.buffer).toBe(buffer);
+    expect(decoded.kerbs.buffer).toBe(buffer);
+  });
+
   it('start with COL1 and the three triangle counts, then the float32 lists', () => {
     const buffer = encodeCollision({ ground, kerbs, walls });
     const view = new DataView(buffer);

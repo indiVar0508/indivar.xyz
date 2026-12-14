@@ -51,39 +51,66 @@ export function useWorldQa(car: RefObject<CarHandle | null>): void {
 }
 
 /**
- * What tests read of the area's cache, as `window.garageArea` (with `?qa`). The cache outlives the world, and so does
- * this, so a test can look at it after the world unmounts.
+ * What tests read of the area's cache and its streaming, as `window.garageArea` (with `?qa`). The cache outlives the
+ * world, and so does this, so a test can look at it after the world unmounts.
  */
 export interface GarageAreaQa {
-  /** The area's geometries and its (shared) materials. */
+  /** The area's geometries and its (shared) materials, of the tiles loaded so far. */
   parts: () => number;
   /** How many of them have been disposed: three's 'dispose' event has reached them. */
   disposed: () => number;
   /** How many are held by a renderer: three's renderer listens for 'dispose' on each part it uploads, until it comes. */
   held: () => number;
+  /** The tiles that make the world ready (names). */
+  nearTiles: () => string[];
+  /** Tiles fetched and decoded (kept for the next drive), of `totalTiles`. */
+  loadedTiles: () => number;
+  /** Tiles in the scene with their colliders, in the world that is open, or the last that was. */
+  attachedTiles: () => number;
+  totalTiles: () => number;
+  /** Streamed tiles that failed for good. */
+  failedTiles: () => string[];
+  /** The streaming queue: tiles waiting for a fetch slot, in flight, and decoded but not yet attached. */
+  queue: () => { queued: number; inFlight: number; ready: number };
 }
 
 type Part = (BufferGeometry | Material) & { _listeners?: { dispose?: unknown[] } };
 
-/** Watches the loaded area's scenes for tests (`window.garageArea`), with a 'dispose' listener of its own on each part. */
-export function watchArea(scenes: Object3D[]): void {
+/** What the area's loading and streaming report for the hooks above. */
+export const areaQa = {
+  parts: new Set<Part>(),
+  disposed: new Set<Part>(),
+  near: [] as string[],
+  total: 0,
+  loaded: () => 0,
+  attached: 0,
+  failed: () => [] as string[],
+  queue: () => ({ queued: 0, inFlight: 0, ready: 0 }),
+};
+
+/** Watches a loaded tile's scene for tests (`window.garageArea`), with a 'dispose' listener of its own on each part. */
+export function watchTile(scene: Object3D): void {
   if (!QA) return;
-  const parts = new Set<Part>();
-  for (const scene of scenes) {
-    scene.traverse((object) => {
-      const mesh = object as Mesh;
-      if (!mesh.isMesh) return;
-      parts.add(mesh.geometry);
-      parts.add(mesh.material as Material);
-    });
-  }
-  const disposed = new Set<Part>();
-  for (const part of parts) (part as BufferGeometry).addEventListener('dispose', () => disposed.add(part));
+  scene.traverse((object) => {
+    const mesh = object as Mesh;
+    if (!mesh.isMesh) return;
+    for (const part of [mesh.geometry, mesh.material as Material] as Part[]) {
+      if (areaQa.parts.has(part)) continue;
+      areaQa.parts.add(part);
+      (part as BufferGeometry).addEventListener('dispose', () => areaQa.disposed.add(part));
+    }
+  });
   const hooks: GarageAreaQa = {
-    parts: () => parts.size,
-    disposed: () => disposed.size,
+    parts: () => areaQa.parts.size,
+    disposed: () => areaQa.disposed.size,
     // Each part has this watcher's listener; any other is a renderer's.
-    held: () => [...parts].filter((part) => (part._listeners?.dispose?.length ?? 0) > 1).length,
+    held: () => [...areaQa.parts].filter((part) => (part._listeners?.dispose?.length ?? 0) > 1).length,
+    nearTiles: () => areaQa.near,
+    loadedTiles: () => areaQa.loaded(),
+    attachedTiles: () => areaQa.attached,
+    totalTiles: () => areaQa.total,
+    failedTiles: () => areaQa.failed(),
+    queue: () => areaQa.queue(),
   };
   Object.assign(window, { garageArea: hooks });
 }

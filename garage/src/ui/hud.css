@@ -243,3 +243,4 @@ body:has(.drive-dash) .radio { top: calc(max(16px, env(safe-area-inset-top)) + 5
 @media (min-width: 721px) and (max-height: 500px) {
   body:has(.drive-dash) .radio { top: max(8px, env(safe-area-inset-top)); left: 330px; }
 }
+.drive-notice { position: absolute; z-index: 21; top: max(12px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); margin: 0; padding: 4px 10px; background: var(--panel); font: 12px/1.4 var(--mono); color: var(--amber); pointer-events: none; }

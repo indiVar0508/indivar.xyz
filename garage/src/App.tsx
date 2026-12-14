@@ -7,6 +7,7 @@ import { Scene } from './scene/Scene';
 import type { Quality } from './state/quality';
 import { useGarage } from './state/store';
 import { ErrorBoundary } from './ui/ErrorBoundary';
+import { FastShaders, ReleaseDfgLut } from './dfgLut';
 import { Hud } from './ui/Hud';
 import { Loader } from './ui/Loader';
 import { RadioDock } from './ui/RadioDock';
@@ -128,9 +129,11 @@ export function App() {
               gl={{ antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: QA }}
               camera={{ position: [5.4, 1.55, 5.2], fov: CAMERA_FOV, near: 0.05, far: 60 }}
             >
+              <FastShaders />
               <Suspense fallback={null}>
                 <Scene />
                 <Drawn onDrawn={() => setDark(false)} />
+                <ReleaseDfgLut />
               </Suspense>
             </Canvas>
           </div>

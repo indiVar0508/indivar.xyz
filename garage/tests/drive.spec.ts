@@ -1,10 +1,22 @@
 import { expect, test, type Page } from '@playwright/test';
-import { forward, tileName, type Area } from '../src/world/format';
+import { forward, TILE, tileName, type Area } from '../src/world/format';
+import { nearSet } from '../src/world/streaming';
 
 type Drive = { kmh: number; gear: number; rpm: number };
 type WorldQa = {
   garageWorld: { bodies(): number; carPosition(): [number, number, number] | null; carDrive(): Drive | null; worldTime(): number };
-  garageArea: { parts(): number; disposed(): number; held(): number };
+  garageArea: {
+    parts(): number;
+    disposed(): number;
+    held(): number;
+    nearTiles(): string[];
+    loadedTiles(): number;
+    attachedTiles(): number;
+    totalTiles(): number;
+    failedTiles(): string[];
+    queue(): { queued: number; inFlight: number; ready: number };
+  };
+  garageDfg: { listeners(): number };
   garageDrive: { mount(): void; unmount(): void };
 };
 
@@ -28,6 +40,34 @@ const cache = (page: Page) =>
     const { parts, disposed, held } = (window as unknown as WorldQa).garageArea;
     return { parts: parts(), disposed: disposed(), held: held() };
   });
+
+/** The tiles that make the world ready, and the rest (names), from area.json as the world's own choice (300 m round the spawn). */
+async function tilesOf(page: Page): Promise<{ near: string[]; far: string[] }> {
+  const file = await area(page);
+  const near = nearSet(file.tiles, [file.spawn.position[0], file.spawn.position[2]], 300, TILE).map(({ i, j }) => tileName(i, j));
+  return { near, far: file.tiles.map(({ i, j }) => tileName(i, j)).filter((name) => !near.includes(name)) };
+}
+const tiles = (page: Page) =>
+  page.evaluate(() => {
+    const qa = (window as unknown as WorldQa).garageArea;
+    return { loaded: qa.loadedTiles(), attached: qa.attachedTiles(), total: qa.totalTiles(), near: qa.nearTiles(), failed: qa.failedTiles(), queue: qa.queue() };
+  });
+/** Waits for every tile to be in the scene. */
+const allAttached = (page: Page) => expect.poll(async () => { const t = await tiles(page); return t.total > 0 && t.attached === t.total; }, { timeout: 150_000 }).toBe(true);
+/** Answers the requests for tiles that aren't `near` after `ms`, until `release()`. */
+async function slowTiles(page: Page, near: string[], ms: number) {
+  const slow = new Set<() => void>();
+  let released = false;
+  await page.route('**/world/mumbai/tiles/*', async (route) => {
+    const name = route.request().url().split('/').at(-1)!.replace(/\.(glb|col)$/, '');
+    if (!near.includes(name) && !released) await new Promise<void>((resolve) => { const done = () => resolve(); slow.add(done); setTimeout(done, ms); });
+    await route.continue().catch(() => undefined);
+  });
+  return () => {
+    released = true;
+    for (const done of slow) done();
+  };
+}
 
 /** Holds a key for `ms` milliseconds of the page's own time. */
 async function hold(page: Page, key: string, ms: number): Promise<void> {
@@ -57,7 +97,8 @@ test('stands the car at the area spawn, on the ground, among the area colliders'
   const errors = await open(page);
   const { spawn } = await area(page);
   await expect(page.locator('canvas')).toHaveCount(1);
-  // The car and one fixed body per tile.
+  // The car, the ground, and one fixed body per tile once the rest have streamed in.
+  await allAttached(page);
   expect(await bodies(page)).toBeGreaterThan(100);
   await expect.poll(async () => Math.abs((await position(page))[1]), { timeout: 5_000 }).toBeLessThan(0.02);
   const [x, , z] = await position(page);
@@ -199,6 +240,7 @@ test('drives with the throttle pedal on a touch screen', async ({ page }, testIn
 test('lets go of the area when the world closes, and draws it again when it opens', async ({ page }) => {
   const errors = await open(page);
   const { spawn } = await area(page);
+  await allAttached(page);
   const first = await cache(page);
   expect(first.held).toBeGreaterThan(0);
   expect(first.disposed).toBe(0);
@@ -212,6 +254,7 @@ test('lets go of the area when the world closes, and draws it again when it open
   await page.evaluate(() => (window as unknown as WorldQa).garageDrive.mount());
   await expect(page.locator('body')).toHaveAttribute('data-world-ready', 'true');
   await expect(page.locator('canvas')).toHaveCount(1);
+  await allAttached(page);
   expect(await bodies(page)).toBeGreaterThan(100);
   await expect.poll(async () => Math.abs((await position(page))[1]), { timeout: 5_000 }).toBeLessThan(0.02);
   const [x, , z] = await position(page);
@@ -219,6 +262,73 @@ test('lets go of the area when the world closes, and draws it again when it open
   await expect.poll(async () => (await cache(page)).held).toBeGreaterThan(0);
   expect(errors).toEqual([]);
 });
+
+test.describe('streaming the city', () => {
+  test.setTimeout(240_000);
+
+  test('is ready with the tiles near the spawn while the rest are still coming, then streams in every tile', async ({ page }) => {
+    const { near } = await tilesOf(page);
+    const release = await slowTiles(page, near, 3_000);
+    const errors = await open(page);
+    const at = await tiles(page);
+    expect(at.near.sort()).toEqual([...near].sort());
+    expect(at.total).toBeGreaterThan(near.length);
+    expect(at.attached).toBeLessThan(at.total);
+    expect(at.queue.inFlight).toBeLessThanOrEqual(4);
+    expect(await bodies(page)).toBeLessThan(at.total);
+    release();
+    await allAttached(page);
+    expect((await tiles(page)).loaded).toBe(at.total);
+    expect((await tiles(page)).failed).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  test('keeps the car on the ground at full throttle for 6 s while tiles are still on their way', async ({ page }) => {
+    const { near } = await tilesOf(page);
+    const release = await slowTiles(page, near, 3_000);
+    const errors = await open(page);
+    await page.keyboard.down('w');
+    let lowest = 0;
+    for (let n = 0; n < 12; n++) {
+      await page.waitForTimeout(500);
+      lowest = Math.min(lowest, (await position(page))[1]);
+    }
+    await page.keyboard.up('w');
+    expect(lowest).toBeGreaterThan(-0.5);
+    expect((await tiles(page)).attached).toBeLessThan((await tiles(page)).total);
+    release();
+    expect(errors).toEqual([]);
+  });
+
+  test('shows a notice and keeps driving when a far tile cannot be loaded', async ({ page }) => {
+    const { far } = await tilesOf(page);
+    await page.route(`**/world/mumbai/tiles/${far[3]}.col`, (route) => route.fulfill({ status: 404, body: 'missing' }));
+    const errors = await open(page);
+    await expect(page.getByRole('status').filter({ hasText: 'Part of the city didn’t load' })).toBeVisible({ timeout: 60_000 });
+    expect((await tiles(page)).failed).toEqual([far[3]]);
+    await page.keyboard.down('w');
+    await page.waitForTimeout(2_500);
+    expect((await drive(page)).kmh).toBeGreaterThan(20);
+    await page.keyboard.up('w');
+    expect(await page.locator('.drive-dash').count()).toBe(1);
+    // The 404 and our own report of it are all that was logged.
+    expect(errors.filter((error) => !error.includes(`${far[3]}.col`) && !/404/.test(error))).toEqual([]);
+  });
+
+  test('lets go of three’s shared DFG texture when each canvas closes', async ({ page }) => {
+    const errors = await open(page);
+    const listeners = () => page.evaluate(() => (window as unknown as WorldQa).garageDfg.listeners());
+    await expect.poll(listeners).toBe(1);
+    await page.evaluate(() => (window as unknown as WorldQa).garageDrive.unmount());
+    await expect(page.locator('canvas')).toHaveCount(0);
+    await expect.poll(listeners).toBe(0);
+    await page.evaluate(() => (window as unknown as WorldQa).garageDrive.mount());
+    await expect(page.locator('body')).toHaveAttribute('data-world-ready', 'true');
+    await expect.poll(listeners).toBe(1);
+    expect(errors).toEqual([]);
+  });
+});
+
 
 /** A real touch held on `control` at `height` of the way up it (0 its foot, 1 its head) for `ms`; `during` runs just before it lifts. */
 async function holdTouch(page: Page, name: string, height: number, ms: number, during?: () => Promise<void>): Promise<void> {
@@ -455,8 +565,8 @@ test.describe('out of the door and back', () => {
 
   test('falls back to the garage with a short message when a tile fails to load, and drives out on the next try', async ({ page }) => {
     test.setTimeout(300_000);
-    const { tiles } = await area(page);
-    const tile = tileName(tiles[0]!.i, tiles[0]!.j);
+    // A tile near the spawn: the world is not ready without it.
+    const tile = (await tilesOf(page)).near[0]!;
     await page.route(`**/world/mumbai/tiles/${tile}.col`, (route) => route.fulfill({ status: 404, body: 'missing' }));
     const errors = await openGarage(page);
     await driveOutButton(page).click();
@@ -470,5 +580,76 @@ test.describe('out of the door and back', () => {
     await driveOut(page);
     await expect(page.locator('canvas')).toHaveCount(1);
     await expect(page.getByText('Couldn’t load Mumbai')).toHaveCount(0);
+  });
+  test('streams on while driving out, stops when Garage is pressed mid-stream, and makes no requests the second time', async ({ page }) => {
+    test.setTimeout(480_000);
+    const { near } = await tilesOf(page);
+    const errors = await openGarage(page);
+    const requests: string[] = [];
+    page.on('request', (request) => request.url().includes('/world/mumbai/') && requests.push(request.url()));
+    const release = await slowTiles(page, near, 3_000);
+    const ready = async () => {
+      const started = Date.now();
+      await driveOutButton(page).click();
+      await expect(page.locator('body')).toHaveAttribute('data-world-ready', 'true', { timeout: 120_000 });
+      return Date.now() - started;
+    };
+    // Mid-stream: leave.
+    await ready();
+    await expect(page.locator('.drive-dash')).toBeVisible({ timeout: 120_000 });
+    expect((await tiles(page)).attached).toBeLessThan((await tiles(page)).total);
+    await backToGarage(page);
+    const [stopped, then] = [(await tiles(page)).attached, requests.length];
+    await page.waitForTimeout(4_500);
+    expect((await tiles(page)).attached).toBe(stopped);
+    expect(requests.length).toBe(then);
+    // Both canvases' listeners on the DFG texture: only the garage's is live.
+    await expect.poll(() => page.evaluate(() => (window as unknown as WorldQa).garageDfg.listeners())).toBe(1);
+    release();
+    // Another trip, to the end of the streaming.
+    await page.unroute('**/world/mumbai/tiles/*');
+    await ready();
+    await expect(page.locator('.drive-dash')).toBeVisible({ timeout: 120_000 });
+    await allAttached(page);
+    await backToGarage(page);
+    // A third: nothing is fetched, and it is ready much sooner than the first.
+    await page.route('**/world/mumbai/**', async (route) => { await page.waitForTimeout(300); await route.continue(); });
+    const before = requests.length;
+    const again = await ready();
+    await expect(page.locator('.drive-dash')).toBeVisible({ timeout: 120_000 });
+    expect(requests.length).toBe(before);
+    expect(again).toBeLessThan(8_000);
+    await allAttached(page);
+    expect(errors).toEqual([]);
+  });
+
+  test('prefetches the world and the area’s first files when Drive out is hovered, and the press shares them', async ({ page }) => {
+    test.setTimeout(300_000);
+    const errors = await openGarage(page);
+    const requests: string[] = [];
+    page.on('request', (request) => request.url().includes('/world/mumbai/') && requests.push(new URL(request.url()).pathname.split('/world/mumbai/')[1]!));
+    await driveOutButton(page).hover();
+    const { near } = await tilesOf(page);
+    await expect.poll(() => requests.filter((url) => url.endsWith('.glb')).length, { timeout: 60_000 }).toBe(near.length);
+    const hovered = [...requests];
+    await driveOutButton(page).click();
+    await expect(page.locator('.drive-dash')).toBeVisible({ timeout: 120_000 });
+    // No near file is asked for twice.
+    const nearFiles = requests.filter((url) => near.some((name) => url.startsWith(`tiles/${name}.`)) || url === 'area.json');
+    expect(new Set(nearFiles).size).toBe(nearFiles.length);
+    expect(hovered).toContain('area.json');
+    expect(errors).toEqual([]);
+  });
+
+  test('does not prefetch on Data Saver', async ({ page }) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, 'connection', { value: { saveData: true } }));
+    const errors = await openGarage(page);
+    const requests: string[] = [];
+    page.on('request', (request) => request.url().includes('/world/mumbai/') && requests.push(request.url()));
+    await driveOutButton(page).hover();
+    await driveOutButton(page).focus();
+    await page.waitForTimeout(1_500);
+    expect(requests).toEqual([]);
+    expect(errors).toEqual([]);
   });
 });

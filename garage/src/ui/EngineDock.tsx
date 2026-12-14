@@ -5,6 +5,7 @@ import { gearLabel, kmh } from '../drive/gears';
 import { loadKinematics } from '../engine/p60';
 import { useGarage } from '../state/store';
 import { isHoodOpen, showsGearbox, type XrayView } from '../state/view';
+import { prefetchWorld } from './prefetch';
 import { Tach } from './Tach';
 
 async function startEngine(): Promise<void> {
@@ -168,6 +169,9 @@ function DriveOut({ stopped }: { stopped: boolean }) {
       aria-label={leaving ? `Cancel: Mumbai ${progress}% loaded` : 'Drive out'}
       style={{ '--progress': `${progress}%`, '--covered-top': `${coveredTop}px` } as CSSProperties}
       onClick={press}
+      onPointerEnter={prefetchWorld}
+      onFocus={prefetchWorld}
+      onPointerDown={prefetchWorld}
     >
       {leaving ? <Label long={`Cancel · Mumbai ${progress}%`} short={`Cancel ${progress}%`} /> : <Label long="Drive out" short="Drive" />}
     </button>
