@@ -9,7 +9,8 @@ export type ToWorker =
   | { type: 'start'; seed: number; target: number; roads: PackedRoads; roadInfo: number[] }
   | { type: 'target'; target: number }
   | { type: 'player'; player: Player }
-  | { type: 'hold'; hold: boolean };
+  | { type: 'hold'; hold: boolean }
+  | { type: 'adopt'; id: number; body: { x: number; z: number; heading: number; speed: number } };
 export type FromWorker = { type: 'ready' } | { type: 'snapshot'; data: Float32Array } | { type: 'error'; message: string };
 
 /** The parts of a Worker the client uses (so a test can stand in). */
@@ -87,6 +88,10 @@ export function createTrafficClient({ spawn, seed, now: clock = () => performanc
     },
     setTarget(target: number): void {
       post({ type: 'target', target });
+    },
+    /** A vehicle's body has been shoved off its lane by the player: the sim re-seats the vehicle there (see `Traffic.adopt`). */
+    adopt(id: number, body: { x: number; z: number; heading: number; speed: number }): void {
+      post({ type: 'adopt', id, body });
     },
     setPlayer(player: Player, now: number): void {
       if (now - lastPlayer < PLAYER_EVERY_MS) return;

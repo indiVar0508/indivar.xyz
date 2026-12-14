@@ -52,6 +52,9 @@ export function encode(vehicles: readonly SnapshotVehicle[], step = 0): Float32A
 }
 
 /** The sim step a snapshot is of. */
+/** The sim's rate (Hz), and how many of its steps a late snapshot is made up for. */
+const SIM_HZ = 30;
+const MAX_LATE_STEPS = 15;
 export const stepOf = (snapshot: Float32Array): number => snapshot[1]!;
 
 export function decode(snapshot: Float32Array): SnapshotVehicle[] {
@@ -92,10 +95,12 @@ export function createBlender() {
     blendAt(step: number): { out: Float32Array; count: number } {
       if (!prev || !curr) return this.blend(1);
       const span = stepOf(curr) - stepOf(prev);
-      return this.blend(span > 0 ? (step - stepOf(prev)) / span : 1);
+      // Past the newest snapshot (it is late: the page was busy), vehicles go on as they were heading, for a short while.
+      const late = Math.min(Math.max(0, step - stepOf(curr)), MAX_LATE_STEPS) / SIM_HZ;
+      return this.blend(span > 0 ? (step - stepOf(prev)) / span : 1, late);
     },
     /** The poses `alpha` (0 to 1) of the way from the earlier snapshot to the later. A vehicle only in the later one is at its first pose; one only in the earlier is gone. */
-    blend(alpha: number): { out: Float32Array; count: number } {
+    blend(alpha: number, late = 0): { out: Float32Array; count: number } {
       alpha = Math.min(1, Math.max(0, alpha));
       const count = curr ? curr[0]! : 0;
       if (out.length < HEADER + count * STRIDE) out = new Float32Array(HEADER + Math.ceil(count * 1.5) * STRIDE);
@@ -105,12 +110,18 @@ export function createBlender() {
         const at = HEADER + i * STRIDE;
         const from = prevAt.get(curr![at + F.id]!);
         for (let k = 0; k < STRIDE; k++) out[at + k] = curr![at + k]!;
-        if (from === undefined || !prev) continue;
-        out[at + F.x] = prev[from + F.x]! + (curr![at + F.x]! - prev[from + F.x]!) * alpha;
-        out[at + F.z] = prev[from + F.z]! + (curr![at + F.z]! - prev[from + F.z]!) * alpha;
-        out[at + F.speed] = prev[from + F.speed]! + (curr![at + F.speed]! - prev[from + F.speed]!) * alpha;
-        const turn = Math.atan2(Math.sin(curr![at + F.yaw]! - prev[from + F.yaw]!), Math.cos(curr![at + F.yaw]! - prev[from + F.yaw]!));
-        out[at + F.yaw] = prev[from + F.yaw]! + turn * alpha;
+        if (from !== undefined && prev) {
+          out[at + F.x] = prev[from + F.x]! + (curr![at + F.x]! - prev[from + F.x]!) * alpha;
+          out[at + F.z] = prev[from + F.z]! + (curr![at + F.z]! - prev[from + F.z]!) * alpha;
+          out[at + F.speed] = prev[from + F.speed]! + (curr![at + F.speed]! - prev[from + F.speed]!) * alpha;
+          const turn = Math.atan2(Math.sin(curr![at + F.yaw]! - prev[from + F.yaw]!), Math.cos(curr![at + F.yaw]! - prev[from + F.yaw]!));
+          out[at + F.yaw] = prev[from + F.yaw]! + turn * alpha;
+        }
+        if (late > 0) {
+          const [yaw, ahead] = [out[at + F.yaw]!, out[at + F.speed]! * late];
+          out[at + F.x] = out[at + F.x]! - Math.sin(yaw) * ahead;
+          out[at + F.z] = out[at + F.z]! - Math.cos(yaw) * ahead;
+        }
       }
       return { out, count };
     },

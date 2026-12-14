@@ -12,8 +12,12 @@ type TrafficQa = {
     ahead(range?: number): number;
     carSpeed(): number;
     shoved(): number;
-    ram(kind?: string, gap?: number, speed?: number): boolean;
-    bodies(): { active: number; made: number };
+    ram(kind?: string, gap?: number, speed?: number, pick?: number, steps?: number): boolean;
+    recording(): { id: number; done: boolean; rows: { speed: number; gap: number; off: number; touching: string[]; bodiless: number[]; carTouching: string[]; body: string }[] };
+    resets(): { all: number; inView: number; adopts: number };
+    displace(metres: number): number;
+    shoves(): number[][];
+    bodies(): { active: number; made: number; strays: number };
   };
   garageTrafficWorkers(): { started: number; terminated: number };
   garageWorld: { carPosition(): [number, number, number] | null };
@@ -67,7 +71,7 @@ test('Off shows none and starts no worker', async ({ page }) => {
   expect(await count(page)).toBe(0);
   expect(await traffic(page, (t) => t.state())).toBe('off');
   expect(await workers(page)).toEqual({ started: 0, terminated: 0 });
-  expect(await traffic(page, (t) => t.bodies())).toEqual({ active: 0, made: 0 });
+  expect(await traffic(page, (t) => t.bodies())).toEqual({ active: 0, made: 0, strays: 0 });
   expect(errors).toEqual([]);
 });
 
@@ -112,38 +116,75 @@ test('the world opens with traffic in view: at High, 3 or more vehicles within 2
 });
 
 test('driving into a taxi at 50 km/h shoves it and slows the car, which keeps rolling: a bump, not a wall', async ({ page }) => {
-  const errors = await open(page, '?qa&drive&traffic=high');
+  type Row = { speed: number; gap: number; off: number; touching: string[]; bodiless: number[]; body: string };
+  const errors = await open(page, '?qa&drive&traffic=high&trafficSeed=7');
   await expect.poll(() => count(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(40);
   // The whole city is in first: the taxi may be on a tile still pending, whose stand-in floor has walls along its coast.
   await expect
     .poll(() => page.evaluate(() => { const a = (window as unknown as { garageArea: { attachedTiles(): number; totalTiles(): number } }).garageArea; return a.attachedTiles() === a.totalTiles(); }), { timeout: 120_000 })
     .toBe(true);
-  expect(await page.evaluate(() => (window as unknown as TrafficQa).garageTraffic.ram('taxi', 12, 13.9))).toBe(true);
-  const speeds: number[] = [];
-  const gaps: number[] = [];
-  let highest = 0;
-  for (let i = 0; i < 40; i++) {
-    await page.waitForTimeout(50);
-    const [x, y, z] = await car(page);
-    expect([x, y, z].every(Number.isFinite)).toBe(true);
-    highest = Math.max(highest, y);
-    speeds.push(await traffic(page, (t) => t.carSpeed()));
-    gaps.push((await traffic(page, (t) => t.nearest()))?.distance ?? Infinity);
-  }
-  // It came right up to the taxi: contact is the first sample within 6.5 m of its centre (it is 4.5 m long and the car about as wide as long).
-  const hit = gaps.findIndex((gap) => gap < 6.5);
-  expect(hit).toBeGreaterThanOrEqual(0);
-  const before = Math.max(...speeds.slice(0, Math.max(hit + 1, 2)));
-  const after = Math.min(...speeds.slice(hit, hit + 8));
-  const shoved = await traffic(page, (t) => t.shoved());
-  console.log(`BUMP before ${(before * 3.6).toFixed(1)} km/h, after ${(after * 3.6).toFixed(1)} km/h, taxi shoved ${shoved.toFixed(2)} m`);
-  // Contact happened: the car lost at least 5% of its speed or the taxi was moved 0.3 m off its lane pose.
-  expect(after < before * 0.95 || shoved >= 0.3).toBe(true);
-  // And it was a bump: the car kept at least a quarter of its speed. A kinematic wall left it 9%; a square hit keeps
-  // about 60%, and a glancing one, or a taxi braking for a junction, as little as about 32% (seen 1 run in 4).
-  expect(after).toBeGreaterThanOrEqual(before * 0.25);
-  expect(Math.max(...speeds)).toBeLessThan(80);
-  expect(highest).toBeLessThan(5);
+  expect(await page.evaluate(() => (window as unknown as TrafficQa).garageTraffic.ram('taxi', 12, 13.9, -1, 420))).toBe(true);
+  // The recorder reads the car and the taxi after every physics step (not the page's frames, which a loaded machine drops).
+  await expect.poll(() => traffic(page, (t) => t.recording().done), { timeout: 60_000 }).toBe(true);
+  const { rows, id } = await traffic(page, (t) => t.recording());
+  const hit = rows.findIndex((row: Row) => row.touching.includes('car'));
+  expect(hit).toBeGreaterThan(0);
+  const before = rows[hit - 1]!.speed;
+  const after = rows[hit + 15]!.speed;
+  const worst = Math.max(...rows.map((row: Row) => row.off));
+  const touched = [...new Set(rows.flatMap((row: Row) => row.touching))].join(',');
+  const resets = await traffic(page, (t) => t.resets());
+  console.log(`BUMP taxi ${id}: ${(before * 3.6).toFixed(1)} km/h, 0.25 s after first contact ${(after * 3.6).toFixed(1)} km/h, taxi at most ${worst.toFixed(2)} m off its pose, touched ${touched}, resets ${resets.all} (${resets.inView} in view)`);
+  // A bump: a quarter of a second after the first touch the car still has at least 40% of the speed it came with.
+  expect(after).toBeGreaterThanOrEqual(before * 0.4);
+  expect(before).toBeGreaterThan(10);
+  // The taxi is shoved and comes back: it never goes more than 6 m from its lane.
+  expect(worst).toBeLessThanOrEqual(6);
+  expect(Math.max(...rows.map((row: Row) => row.speed))).toBeLessThan(25);
+  expect(resets.inView).toBe(0);
+  expect(errors).toEqual([]);
+});
+
+test('a stopped taxi is bumped and the car keeps rolling for seconds after, with no stop against a body that is not there', async ({ page }) => {
+  type Row = { speed: number; touching: string[]; carTouching: string[] };
+  const errors = await open(page, '?qa&drive&traffic=high&trafficSeed=7');
+  await expect.poll(() => count(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(40);
+  await expect
+    .poll(() => page.evaluate(() => { const a = (window as unknown as { garageArea: { attachedTiles(): number; totalTiles(): number } }).garageArea; return a.attachedTiles() === a.totalTiles(); }), { timeout: 120_000 })
+    .toBe(true);
+  // The slowest of the nearest taxis, one standing in the road (or at a dead end): a square hit at 50 km/h.
+  expect(await page.evaluate(() => (window as unknown as TrafficQa).garageTraffic.ram('taxi', 12, 13.9, -1, 600))).toBe(true);
+  await expect.poll(() => traffic(page, (t) => t.recording().done), { timeout: 90_000 }).toBe(true);
+  const { rows } = await traffic(page, (t) => t.recording());
+  const hit = rows.findIndex((row: Row) => row.touching.includes('car'));
+  expect(hit).toBeGreaterThan(0);
+  const before = rows[hit - 1]!.speed;
+  // The car drives on, with nobody at the throttle, for ten seconds: a wall, a lamp post or a slow vehicle ahead are stops, and fair ones.
+  // What may not happen is a stop in a tenth of a second against something that is not there: it loses half its speed within 6 steps.
+  const stops = rows.filter(
+    (row: Row, i: number) => i > hit + 15 && row.speed < rows[i - 6]!.speed * 0.5 && row.carTouching.some((t) => t !== 'static' && t !== 'lamp'),
+  );
+  console.log(`ROLL ${(before * 3.6).toFixed(1)} km/h before, dead stops ${JSON.stringify(stops.slice(0, 2).map((row: Row) => row.carTouching))}`);
+  expect(stops).toEqual([]);
+  expect((await traffic(page, (t) => t.bodies())).strays).toBe(0);
+  expect(errors).toEqual([]);
+});
+
+test('a vehicle the car is not near that finds itself 8 m off its pose is back on it within half a second', async ({ page }) => {
+  const errors = await open(page, '?qa&drive&traffic=high&trafficSeed=7');
+  await expect.poll(() => count(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(40);
+  // Someone has to come within 25 m and so have a body: the car drives along until one has.
+  await page.keyboard.down('w');
+  let id = -1;
+  await expect
+    .poll(async () => (id = await page.evaluate(() => (window as unknown as TrafficQa).garageTraffic.displace(8))), { timeout: 60_000 })
+    .toBeGreaterThan(0);
+  await page.keyboard.up('w');
+  await page.waitForTimeout(500);
+  const rows = await traffic(page, (t) => t.shoves());
+  const mine = rows.find((row: number[]) => row[0] === id)!;
+  console.log(`DISPLACED vehicle ${id}: ${mine[1]} m off its pose after 0.5 s`);
+  expect(mine[1]!).toBeLessThanOrEqual(3.5);
   expect(errors).toEqual([]);
 });
 
@@ -167,7 +208,7 @@ test('keeps traffic on the carriageway and its bodies on their poses while the c
   await expect.poll(() => count(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(20);
   const apartAt = new Map<number, number>(); // the last time each vehicle was within reach of the car, ms
   const violated = new Map<number, string>();
-  let [vehicles, over] = [0, 0];
+  let [vehicles, over, lag, off] = [0, 0, 0, 0];
   const seen: [number, string, number, number][] = [];
   const t0 = Date.now();
   await page.keyboard.down('w');
@@ -175,20 +216,22 @@ test('keeps traffic on the carriageway and its bodies on their poses while the c
     await page.waitForTimeout(500);
     const now = Date.now() - t0;
     const sample = await page.evaluate(() => {
-      const t = (window as unknown as TrafficQa).garageTraffic as unknown as { pavement(range: number): Pavement; shoves(): number[][] };
-      return { pavement: t.pavement(150), shoves: t.shoves() };
+      const t = (window as unknown as TrafficQa).garageTraffic as unknown as { pavement(range: number): Pavement; shoves(): number[][]; lag(): number };
+      return { pavement: t.pavement(150), shoves: t.shoves(), lag: t.lag() };
     });
+    lag = Math.max(lag, sample.lag);
+    off = Math.max(off, ...(sample.shoves as number[][]).map((row) => row[1]!));
     vehicles += sample.pavement.vehicles;
     over += sample.pavement.over;
     seen.push(...sample.pavement.at);
-    for (const [id, off, , , apart] of sample.shoves as [number, number, number, number, number][]) {
+    for (const [id, off, bodySpeed, simSpeed, apart] of sample.shoves as [number, number, number, number, number][]) {
       if (apart! <= 8) apartAt.set(id!, now);
-      if (off! > 5 && now - (apartAt.get(id!) ?? -Infinity) > 2_000 && !violated.has(id!)) violated.set(id!, `off ${off} m at ${(now / 1000).toFixed(1)} s, car ${apart} m`);
+      if (off! > 5 && now - (apartAt.get(id!) ?? -Infinity) > 2_000 && !violated.has(id!)) violated.set(id!, `off ${off} m (body ${bodySpeed} m/s, sim ${simSpeed} m/s) at ${(now / 1000).toFixed(1)} s, car ${apart} m, physics clock ${sample.lag.toFixed(0)} ms behind`);
     }
   }
   await page.keyboard.up('w');
   const share = over / Math.max(1, vehicles);
-  console.log(`vehicles within 150 m over pavement: ${over} of ${vehicles} samples (${(100 * share).toFixed(2)}%); bodies more than 5 m off their pose: ${[...violated].join('; ') || 'none'}; first over: ${JSON.stringify(seen.slice(0, 5))}`);
+  console.log(`vehicles within 150 m over pavement: ${over} of ${vehicles} samples (${(100 * share).toFixed(2)}%); bodies more than 5 m off their pose: ${[...violated].join('; ') || 'none'}; most off ${off} m, physics clock up to ${lag.toFixed(0)} ms behind; first over: ${JSON.stringify(seen.slice(0, 5))}`);
   expect(vehicles).toBeGreaterThan(200);
   // Lanes on the pavement put 3.35% of samples there; on the carriageway, junction corners alone reach up to ~1%.
   expect(share).toBeLessThanOrEqual(0.02);

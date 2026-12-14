@@ -1,13 +1,14 @@
 // Mumbai's traffic in the drive world (M2 T2): the worker's vehicles drawn as one InstancedMesh a model (and one for the
 // headlights, one for the tail lights), and a kinematic Rapier body each, from a pool, that the car can bump.
 import { useFrame } from '@react-three/fiber';
-import { useBeforePhysicsStep, useRapier, type RapierRigidBody } from '@react-three/rapier';
+import { useAfterPhysicsStep, useBeforePhysicsStep, useRapier, type RapierRigidBody } from '@react-three/rapier';
 import { useEffect, useMemo, useRef, type RefObject } from 'react';
 import { DynamicDrawUsage, InstancedBufferAttribute, InstancedMesh, MeshBasicMaterial, MeshLambertMaterial, PlaneGeometry, type BufferGeometry } from 'three';
 import { QA } from '../../qa';
 import { useArea } from '../Area';
 import type { CarHandle } from '../Car';
 import { STEP } from '../carPhysics';
+import { TRAFFIC_GROUPS } from '../groups';
 import { night } from '../night';
 import { createTrafficClient, workerStats, type WorkerLike } from './client';
 import { trafficGate } from './gate';
@@ -29,6 +30,18 @@ const OLD_LIFT = 0.12;
 /** Vehicles within this many metres of the car are dynamic bodies (until 10 m farther), so it can shove them; the rest have none awake. */
 const PHYSICS_RANGE = 25;
 const PHYSICS_LEAVE = 35;
+/**
+ * A body the car has shoved this many metres off its sim pose (with the car within ADOPT_NEAR m) is handed to the sim: it takes the body's place and
+ * speed on its lane, and goes on from there. Then nothing slides away from its lane and gets put back.
+ */
+const ADOPT_OFF = 1;
+const ADOPT_NEAR = 15;
+/** An adopted body still off its pose (the lane is not where the body lies: the servo is bringing it over) is adopted again past this. */
+const ADOPT_AGAIN = 3;
+/** A body the car isn't near that is this many metres off its pose (the physics fell behind the sim's clock, or something else pushed it) is set back on it. */
+const SNAP_OFF = 3;
+/** Physics steps the page waits for the sim's answer to an adoption before it asks again (the servo goes on meanwhile). */
+const ADOPT_WAIT = 24;
 /** A body this many metres off its sim pose is put back on it (unless the car is there: it would be placed inside it). */
 const RESET_OFF = 20;
 
@@ -49,15 +62,31 @@ export interface GarageTrafficQa {
   /** Distance (m) from the car to each vehicle drawn. */
   distances: () => number[];
   /** Distance (m) from the car to the nearest vehicle, and its pose, or null. */
-  nearest: () => {
+  nearest: (kind?: string, pick?: number) => {
     distance: number;
     x: number;
     z: number;
     yaw: number;
     kind: string;
+    id: number;
   } | null;
-  /** Puts the car `gap` m (10) behind the nearest vehicle (of `kind`, if given), facing it, at `speed` m/s (30): a bump to test, or a close-up. Whether there was one. */
-  ram: (kind?: string, gap?: number, speed?: number) => boolean;
+  /**
+   * Puts the car `gap` m (10) behind the `pick`th nearest vehicle (0: the nearest, -1: the slowest of the six nearest, 1000 + n: the one with id n; of `kind`, if given), facing it, at `speed` m/s (30): a bump
+   * to test, or a close-up. Whether there was one. It also starts recording `steps` (180) physics steps of the bump (see `recording`).
+   */
+  ram: (kind?: string, gap?: number, speed?: number, pick?: number, steps?: number) => boolean;
+  /**
+   * The last ram's record, a row a physics step: the car's speed (m/s), its distance to the rammed vehicle's body (m), that body's
+   * offset from its sim pose (m), what it touched (the car, other traffic by id, lamp posts, static walls and kerbs), and the sim's vehicles
+   * within 6 m of it that have no body. `done` when all the steps are in.
+   */
+  recording: () => { id: number; done: boolean; rows: { speed: number; gap: number; off: number; touching: string[]; bodiless: number[]; carTouching: string[]; body: string; sim: number; adopts: number; yaw: number; vec: number[] }[] };
+  /** Bodies put back on their poses since the last `ram`, and how many of those were in the car's view (within 60 degrees of its heading, 80 m). */
+  resets: () => { all: number; inView: number; adopts: number };
+  /** Moves the placed body nearest the car but 17 m or more from it `metres` m sideways (as a hit or a stall would): its id, or -1. */
+  displace: (metres: number) => number;
+  /** How far (ms) the traffic's physics clock is behind the page's now. */
+  lag: () => number;
   /** The car's speed over the ground (m/s). */
   carSpeed: () => number;
   /** The most any vehicle has been shoved off its sim pose (m) since the last `ram`. */
@@ -70,18 +99,26 @@ export interface GarageTrafficQa {
    */
   pavement: (range?: number) => { vehicles: number; over: number; at: [number, string, number, number][] };
   /** Physics bodies in use now, and made over the page's life. */
-  bodies: () => { active: number; made: number };
+  bodies: () => { active: number; made: number; strays: number };
 }
 
-type Slot = { body: RapierRigidBody; placed: boolean };
+type Slot = { body: RapierRigidBody; placed: boolean; /** The physics step until which the sim is taking this body's pose in (see ADOPT_OFF). */ adopting: number; /** Adopted, and not yet back on its pose: it is let be pulled back by the servo, and adopted again only if shoved far again. */ adopted: boolean };
 /** The most any vehicle has been shoved off its sim pose since the last `ram` (m): QA reads it. */
 const shove = { max: 0, by: new Map<number, number[]>() };
+/** QA's record of a bump, the collider each traffic id has, the poses the bodies were driven to, and the resets. */
+const bump = { adopts: 0, id: -1, kind: 'taxi', left: 0, rows: [] as { speed: number; gap: number; off: number; touching: string[]; bodiless: number[]; carTouching: string[]; body: string; sim: number; adopts: number; yaw: number; vec: number[] }[], resets: { all: 0, inView: 0 } };
+const owner = new Map<number, number>();
+const madeSlots: Slot[] = [];
+const poseOf = new Map<number, [number, number]>();
 
 // The worker counts outlive the world, so a test can see its workers were ended with it.
 if (QA) Object.assign(window, { garageTrafficWorkers: () => ({ ...workerStats }) });
 
 /** A body no vehicle has: out of the simulation until it is next placed. */
 const free = (slot: Slot): void => {
+  if (QA) owner.delete(slot.body.collider(0).handle);
+  // Disabled where it stood, a body still stopped the car dead (a wall nobody could see): put it far below the ground first.
+slot.body.setTranslation({ x: 0, y: -100, z: 0 }, false);
   slot.body.setEnabled(false);
   slot.placed = false;
 };
@@ -217,13 +254,16 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       world.createCollider(
         rapier.ColliderDesc.cuboid(width / 2, tall / 2, length / 2)
           .setTranslation(0, tall / 2 + LIFT, 0)
+          .setCollisionGroups(TRAFFIC_GROUPS)
           .setMass(MASS[kind])
           .setRestitution(0.1)
           .setFriction(0.4),
         body,
       );
       state.current.made++;
-      return { body, placed: false };
+      const slot: Slot = { body, placed: false, adopting: 0, adopted: false };
+      if (QA) madeSlots.push(slot);
+      return slot;
     };
     return Object.fromEntries(KINDS.map((kind) => [kind, createPool(() => make(kind))])) as Record<VehicleKind, ReturnType<typeof createPool<Slot>>>;
   }, [world, rapier]);
@@ -298,15 +338,18 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
     spent.frame += performance.now();
   }, -3);
 
+  const stepNo = useRef(0);
   useBeforePhysicsStep(() => {
     const { client } = state.current;
     if (!client || failed()) return;
     spent.step -= performance.now();
+    stepNo.current++;
     state.current.time += STEP * 1000;
     const { out, count } = client.blend(state.current.time);
     for (let i = 0; i < count; i++) {
       const at = HEADER + i * STRIDE;
       const slot = pools[KINDS[out[at + F.kind]!]!].acquire(out[at + F.id]!);
+      if (QA) poseOf.set(out[at + F.id]!, [out[at + F.x]!, out[at + F.z]!]);
       const [x, z, yaw, speed] = [out[at + F.x]!, out[at + F.z]!, out[at + F.yaw]!, out[at + F.speed]!];
       // Only vehicles near the car are in the physics world: a body costs the broad phase, and nothing far can be hit.
       const apart = Math.hypot(x - player.x, z - player.z);
@@ -322,19 +365,93 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
         slot.body.setLinvel({ x: -Math.sin(yaw) * speed, y: 0, z: -Math.cos(yaw) * speed }, true);
         slot.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
         slot.placed = true;
+        slot.adopting = 0;
+        slot.adopted = false;
+        if (QA) owner.set(slot.body.collider(0).handle, out[at + F.id]!);
       } else {
         const [p, v, q, w] = [slot.body.translation(), slot.body.linvel(), slot.body.rotation(), slot.body.angvel()];
+        const off = Math.hypot(p.x - x, p.z - z);
+        // Shoved by the car: the sim takes the body's place and speed on its lane (asked again, if it is still off its pose, after ADOPT_WAIT steps).
+        if (off < ADOPT_OFF / 2) slot.adopted = false;
+        if (stepNo.current >= slot.adopting && off > (slot.adopted ? ADOPT_AGAIN : ADOPT_OFF) && Math.hypot(p.x - player.x, p.z - player.z) < ADOPT_NEAR) {
+          slot.adopted = true;
+          // Heading by where it is going if it is going anywhere (the car can spin it right round), else by where it points.
+          const going = Math.hypot(v.x, v.z);
+          const heading = going > 2 ? Math.atan2(-v.x, -v.z) : 2 * Math.atan2(q.y, q.w) - Math.PI;
+          client.adopt(out[at + F.id]!, { x: p.x, z: p.z, heading, speed: going });
+          slot.adopting = stepNo.current + ADOPT_WAIT;
+          if (QA) bump.adopts++;
+        }
+        if (off > SNAP_OFF && Math.hypot(p.x - player.x, p.z - player.z) >= ADOPT_NEAR) {
+          slot.body.setTranslation({ x, y: 0, z }, true);
+          slot.body.setLinvel({ x: -Math.sin(yaw) * speed, y: 0, z: -Math.cos(yaw) * speed }, true);
+          continue;
+        }
         const next = servoStep({ x: p.x, z: p.z, vx: v.x, vz: v.z, theta: 2 * Math.atan2(q.y, q.w), w: w.y }, { x, z, yaw, speed }, STEP);
         slot.body.setLinvel({ x: next.vx, y: 0, z: next.vz }, true);
         slot.body.setAngvel({ x: 0, y: next.w, z: 0 }, true);
-        const off = Math.hypot(p.x - x, p.z - z);
         shove.max = Math.max(shove.max, off);
         if (QA) shove.by.set(out[at + F.id]!, [off, Math.hypot(v.x, v.z), speed, apart]);
         // Shoved far from its lane (the sim knows nothing of it): put it back on its pose, out of the way of whatever pushed it.
-        if (off > RESET_OFF && apart > 15) free(slot);
+        if (off > RESET_OFF && apart > 15) {
+          if (QA) {
+            bump.resets.all++;
+            const [dx, dz] = [x - player.x, z - player.z];
+            const [fx, fz] = [-Math.sin(player.heading), -Math.cos(player.heading)];
+            if (apart < 80 && (dx * fx + dz * fz) / apart > Math.cos(Math.PI / 3)) bump.resets.inView++;
+          }
+          free(slot);
+        }
       }
     }
     spent.step += performance.now();
+  });
+
+  // QA's record of a bump: each physics step after the ram, until `bump.left` runs out.
+  useAfterPhysicsStep(() => {
+    if (!QA || bump.left <= 0) return;
+    const [slot, drive] = [pools[bump.kind as VehicleKind].get(bump.id), car.current?.body];
+    if (!drive) return;
+    bump.left--;
+    const v = drive.linvel();
+    const [row, at] = [{ speed: Math.hypot(v.x, v.z), gap: Infinity, off: 0, touching: [] as string[], bodiless: [] as number[], carTouching: [] as string[], body: slot ? (slot.placed ? 'placed' : 'unplaced') : 'none', sim: shove.by.get(bump.id)?.[2] ?? -1, adopts: bump.adopts, yaw: 0, vec: [] as number[] }, drive.translation()];
+    const mineCar = drive.collider(0);
+    const near = new Set<string>();
+    world.contactPairsWith(mineCar, (other) => {
+      let live = false;
+      world.contactPair(mineCar, other, (m) => {
+        if (m.numSolverContacts() > 0) live = true;
+      });
+      if (!live) return;
+      const [parent, who] = [other.parent(), owner.get(other.handle)];
+      const b = who !== undefined ? KINDS.map((k) => pools[k].get(who)).find((q) => q?.placed)?.body : undefined;
+      const pose = who !== undefined ? poseOf.get(who) : undefined;
+      near.add(b && pose ? `traffic:${who}(off ${Math.hypot(b.translation().x - pose[0], b.translation().z - pose[1]).toFixed(1)},v ${Math.hypot(b.linvel().x, b.linvel().z).toFixed(1)})` : who !== undefined ? `traffic:${who}(stale)` : !parent ? 'lamp' : parent.isFixed() ? 'static' : `other(h${other.handle},${parent.isEnabled() ? 'on' : 'off'},${parent.translation().x.toFixed(0)},${parent.translation().z.toFixed(0)},away ${Math.hypot(parent.translation().x - drive.translation().x, parent.translation().z - drive.translation().z).toFixed(1)})`);
+    });
+    row.carTouching = [...near].sort();
+    if (slot?.placed) {
+      const [p, pose] = [slot.body.translation(), poseOf.get(bump.id)];
+      row.gap = Math.hypot(p.x - at.x, p.z - at.z);
+      const qb = slot.body.rotation();
+      row.yaw = Math.round(((2 * Math.atan2(qb.y, qb.w) - Math.PI) * 180) / Math.PI);
+      row.off = pose ? Math.hypot(p.x - pose[0], p.z - pose[1]) : 0;
+      const bv = slot.body.linvel();
+      row.vec = [p.x - (pose?.[0] ?? 0), p.z - (pose?.[1] ?? 0), bv.x, bv.z].map((n) => Math.round(n * 10) / 10);
+      const mine = slot.body.collider(0);
+      const touching = new Set<string>();
+      world.contactPairsWith(mine, (other) => {
+        let live = false;
+        world.contactPair(mine, other, (m) => {
+          if (m.numSolverContacts() > 0) live = true;
+        });
+        if (!live) return;
+        const [parent, who] = [other.parent(), owner.get(other.handle)];
+        touching.add(who !== undefined ? `traffic:${who}` : !parent ? 'lamp' : parent.handle === drive.handle ? 'car' : parent.isFixed() ? 'static' : 'other');
+      });
+      row.touching = [...touching].sort();
+      for (const [id, pos] of poseOf) if (id !== bump.id && !KINDS.some((k) => pools[k].get(id)?.placed) && Math.hypot(pos[0] - p.x, pos[1] - p.z) < 6) row.bodiless.push(id);
+    }
+    bump.rows.push(row);
   });
 
   // Drawing: after the frame's physics, from the poses at the frame's time (a vehicle that has a body is drawn where it is, shoved or not).
@@ -406,32 +523,30 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
 
   useEffect(() => {
     if (!QA) return;
-    const nearest = (kind?: string) => {
+    const nearest = (kind?: string, pick = 0) => {
+      // A negative pick is the slowest of the six nearest (the one a car is sure to catch up with).
+      const slowest = pick < 0;
       const client = state.current.client;
       const at = car.current?.body.translation();
       if (!client || !at || state.current.count === 0) return null;
       const { out, count } = client.blend(performance.now());
-      let best: {
-        distance: number;
-        x: number;
-        z: number;
-        yaw: number;
-        kind: string;
-      } | null = null;
+      const found: (NonNullable<ReturnType<GarageTrafficQa['nearest']>> & { speed: number })[] = [];
       for (let i = 0; i < count; i++) {
         const o = HEADER + i * STRIDE;
-        const distance = Math.hypot(out[o + F.x]! - at.x, out[o + F.z]! - at.z);
         if (kind && KINDS[out[o + F.kind]!] !== kind) continue;
-        if (!best || distance < best.distance)
-          best = {
-            distance,
-            x: out[o + F.x]!,
-            z: out[o + F.z]!,
-            yaw: out[o + F.yaw]!,
-            kind: KINDS[out[o + F.kind]!]!,
-          };
+        found.push({
+          distance: Math.hypot(out[o + F.x]! - at.x, out[o + F.z]! - at.z),
+          x: out[o + F.x]!,
+          z: out[o + F.z]!,
+          yaw: out[o + F.yaw]!,
+          kind: KINDS[out[o + F.kind]!]!,
+          id: out[o + F.id]!,
+          speed: out[o + F.speed]!,
+        });
       }
-      return best;
+      found.sort((a, b) => a.distance - b.distance);
+      if (pick >= 1000) return found.find((entry) => entry.id === pick - 1000) ?? null;
+      return slowest ? found.slice(0, 6).sort((a, b) => a.speed - b.speed)[0] ?? null : found[pick] ?? null;
     };
     const hooks: GarageTrafficQa = {
       count: () => state.current.count,
@@ -460,10 +575,13 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
         const { out, count } = client.blend(performance.now());
         return Array.from({ length: count }, (_, i) => Math.hypot(out[HEADER + i * STRIDE + F.x]! - at.x, out[HEADER + i * STRIDE + F.z]! - at.z));
       },
-      ram: (kind, gap = 10, speed = 30) => {
+      ram: (kind, gap = 10, speed = 30, pick = 0, steps = 180) => {
         shove.max = 0;
-        const [near, body] = [nearest(kind), car.current?.body];
+        bump.resets = { all: 0, inView: 0 };
+        bump.adopts = 0;
+        const [near, body] = [nearest(kind, pick), car.current?.body];
         if (!near || !body) return false;
+        Object.assign(bump, { id: near.id, kind: near.kind, left: steps, rows: [] });
         const [fx, fz] = [-Math.sin(near.yaw), -Math.cos(near.yaw)];
         const half = (near.yaw + Math.PI) / 2;
         body.setTranslation({ x: near.x - fx * gap, y: body.translation().y, z: near.z - fz * gap }, true);
@@ -477,6 +595,26 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
         return v ? Math.hypot(v.x, v.z) : 0;
       },
       shoved: () => shove.max,
+      displace: (metres) => {
+        const at = car.current?.body.translation();
+        if (!at) return -1;
+        let best: { id: number; d: number; slot: Slot } | null = null;
+        for (const k of KINDS)
+          for (const [id, d] of poseOf) {
+            const slot = pools[k].get(id);
+            if (!slot?.placed) continue;
+            const p = slot.body.translation();
+            const away = Math.hypot(p.x - at.x, p.z - at.z);
+            if (away >= 17 && (!best || away < best.d)) best = { id, d: away, slot };
+          }
+        if (!best) return -1;
+        const p = best.slot.body.translation();
+        best.slot.body.setTranslation({ x: p.x + metres, y: 0, z: p.z }, true);
+        return best.id;
+      },
+      lag: () => performance.now() - state.current.time,
+      recording: () => ({ id: bump.id, done: bump.left <= 0, rows: bump.rows }),
+      resets: () => ({ ...bump.resets, adopts: bump.adopts }),
       pavement: (range = 150) => {
         const [client, at] = [state.current.client, car.current?.body.translation()];
         if (!client || !at) return { vehicles: 0, over: 0, at: [] };
@@ -504,6 +642,8 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       bodies: () => ({
         active: KINDS.reduce((n, k) => n + pools[k].active, 0),
         made: state.current.made,
+        // Bodies no vehicle has that still sit above the ground somewhere: the car can run into them.
+        strays: madeSlots.filter((slot) => !slot.placed && slot.body.translation().y > -50).length,
       }),
     };
     Object.assign(window, { garageTraffic: hooks });

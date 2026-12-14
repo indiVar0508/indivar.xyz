@@ -8,6 +8,9 @@ export const SERVO = {
   corrMax: 3,
   /** m/s^2: the most a step may change a body's velocity. */
   accel: 3,
+  /** m/s^2: a body farther than shedFrom m off its pose and moving away from it (relative to the pose) loses this much relative speed: tyres on the ground. */
+  shed: 9,
+  shedFrom: 1.5,
   /** rad/s^2 and rad/s: the same for turning. */
   spin: 8,
   spinMax: 2,
@@ -30,5 +33,17 @@ export function servoStep(body: Body2D, target: Pose2D, dt: number): { vx: numbe
   const turn = Math.atan2(Math.sin(target.yaw + Math.PI - body.theta), Math.cos(target.yaw + Math.PI - body.theta));
   const wantW = Math.max(-SERVO.spinMax, Math.min(SERVO.spinMax, turn * 6));
   const dw = Math.max(-SERVO.spin * dt, Math.min(SERVO.spin * dt, wantW - body.w));
-  return { vx: body.vx + dx, vz: body.vz + dz, w: body.w + dw };
+  let [vx, vz] = [body.vx + dx, body.vz + dz];
+  // Carried off by the car where the sim has nowhere for it to go (the lane ends): it can't coast away for ever, it comes to rest.
+  const [ox, oz] = [body.x - target.x, body.z - target.z];
+  if (ox * ox + oz * oz > SERVO.shedFrom * SERVO.shedFrom) {
+    const [px, pz] = [-Math.sin(target.yaw) * target.speed, -Math.cos(target.yaw) * target.speed];
+    const [rx, rz] = [vx - px, vz - pz];
+    const rel = Math.hypot(rx, rz);
+    if (rel > 1e-9 && rx * ox + rz * oz > 0) {
+      const keep = Math.max(0, rel - SERVO.shed * dt) / rel;
+      [vx, vz] = [px + rx * keep, pz + rz * keep];
+    }
+  }
+  return { vx, vz, w: body.w + dw };
 }

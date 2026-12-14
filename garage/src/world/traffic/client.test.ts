@@ -139,4 +139,12 @@ describe('the traffic client', () => {
     // Whatever it last said is forgotten: nothing is placed or drawn from a stale snapshot.
     expect(client.blend(1000).count).toBe(0);
   });
+
+  it('tells the worker where a shoved body is, for it to take the vehicle on from there', () => {
+    const { worker, sent } = fake();
+    const client = createTrafficClient({ spawn: () => worker, seed: 1 });
+    client.start(15, roads, roadInfo);
+    client.adopt(12, { x: 4, z: 5, heading: 0.2, speed: 3 });
+    expect(sent.at(-1)).toEqual({ type: 'adopt', id: 12, body: { x: 4, z: 5, heading: 0.2, speed: 3 } });
+  });
 });

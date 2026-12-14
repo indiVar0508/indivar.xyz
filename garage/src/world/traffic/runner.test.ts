@@ -56,4 +56,18 @@ describe('the traffic runner (what the worker runs)', () => {
     for (let i = 0; i < 200; i++) snap = runner.advance(STEP_MS) ?? snap;
     expect(decode(snap).length).toBeGreaterThan(15);
   }, 30_000);
+
+  it('adopts a shoved body: the vehicle goes on from where the body is, in the next snapshot', () => {
+    const runner = createRunner(graph, 7, 15);
+    runner.setPlayer(player);
+    let snap = runner.advance(STEP_MS)!;
+    for (let i = 0; i < 5; i++) snap = runner.advance(STEP_MS) ?? snap;
+    const [vehicle] = decode(snap);
+    expect(runner.adopt(99999, { x: vehicle!.x, z: vehicle!.z, heading: vehicle!.yaw, speed: 1 })).toBe(false);
+    expect(runner.adopt(vehicle!.id, { x: vehicle!.x, z: vehicle!.z, heading: vehicle!.yaw, speed: 1 })).toBe(true);
+    snap = runner.advance(STEP_MS)!;
+    const after = decode(snap).find((v) => v.id === vehicle!.id)!;
+    expect(Math.hypot(after.x - vehicle!.x, after.z - vehicle!.z)).toBeLessThan(2);
+    expect(after.speed).toBeLessThan(3);
+  });
 });

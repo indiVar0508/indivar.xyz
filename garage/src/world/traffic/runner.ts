@@ -20,6 +20,7 @@ export function createRunner(graph: LaneGraph, seed: number, target: number) {
       player = next;
     },
     setTarget: (count: number): void => traffic.setTarget(count),
+    adopt: (id: number, body: { x: number; z: number; heading: number; speed: number }): boolean => traffic.adopt(id, body),
     /** While held the sim stands still after its first step (the world is still loading: nothing should drive up to the car before it can be seen). */
     hold(on: boolean): void {
       held = on;

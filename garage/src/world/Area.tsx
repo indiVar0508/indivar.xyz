@@ -10,6 +10,7 @@ import type { Material, Mesh, MeshStandardMaterial, Object3D } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { cached } from './cached';
+import { LAMP_GROUPS } from './groups';
 import { bucketLamps, StreetLights, type LampState } from './components/StreetLights';
 import { night, type NightTier } from './night';
 import { lightWindows } from './windows';
@@ -278,7 +279,7 @@ function TileView({ tile: { name, scene, surface, walls }, lamps }: { tile: Tile
     if (!lamps) return;
     const made: ReturnType<typeof world.createCollider>[] = [];
     for (let k = 0; k < lamps.length; k += LAMPS) {
-      made.push(world.createCollider(rapier.ColliderDesc.cuboid(...POST_HALF).setTranslation(lamps[k]!, POST_HALF[1], lamps[k + 1]!)));
+      made.push(world.createCollider(rapier.ColliderDesc.cuboid(...POST_HALF).setTranslation(lamps[k]!, POST_HALF[1], lamps[k + 1]!).setCollisionGroups(LAMP_GROUPS)));
     }
     return () => {
       for (const collider of made) if (world.getCollider(collider.handle)) world.removeCollider(collider, false);

@@ -105,8 +105,22 @@ describe('interpolation between two snapshots', () => {
     expect(x(10)).toBe(0);
     expect(x(10.5)).toBeCloseTo(5, 4);
     expect(x(11)).toBe(10);
-    expect(x(12)).toBe(10);
     expect(x(9)).toBe(0);
+  });
+
+  it('carries a vehicle on along its heading and speed when the clock is past the newest snapshot (a late arrival), for half a second at most', () => {
+    const b = createBlender();
+    // Heading pi/2 is -x in the forward() convention, at 6 m/s.
+    const at = (x: number) => v({ x, z: 0, yaw: -Math.PI / 2, speed: 6 });
+    b.push(encode([at(0)], 10));
+    b.push(encode([at(6 / 30)], 11));
+    const x = (step: number) => decode(b.blendAt(step).out.subarray(0, HEADER + STRIDE))[0]!.x;
+    const edge = 6 / 30;
+    // 3 steps late: 0.1 s at 6 m/s is 0.6 m on, along +x (heading -pi/2 is +x).
+    expect(x(14)).toBeCloseTo(edge + 0.6, 3);
+    expect(x(11)).toBeCloseTo(edge, 5);
+    // And no farther than 15 steps' worth.
+    expect(x(100)).toBeCloseTo(edge + 3, 3);
   });
 
   it('exposes field offsets', () => {

@@ -46,6 +46,8 @@ scope.onmessage = ({ data }: MessageEvent<ToWorker>) => {
   } else if (data.type === 'hold') {
     runner?.hold(data.hold);
     held = data.hold;
+  } else if (data.type === 'adopt') {
+    runner?.adopt(data.id, data.body);
   } else if (data.type === 'target') {
     target = data.target;
     runner?.setTarget(target);

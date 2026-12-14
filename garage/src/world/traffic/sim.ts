@@ -47,6 +47,12 @@ export type TrafficOptions = {
 export interface Traffic {
   readonly vehicles: readonly Vehicle[];
   setTarget(count: number): void;
+  /**
+   * The vehicle's body was shoved off its lane by the player: seat the vehicle on the nearest lane going the body's way (heading, in
+   * the forward() convention) with the body's speed along it, and let IDM go on from there. False (nothing changes) when the
+   * vehicle is gone or no such lane is within reach.
+   */
+  adopt(id: number, body: { x: number; z: number; heading: number; speed: number }): boolean;
   step(dt: number, player: Player): void;
 }
 
@@ -73,6 +79,8 @@ const PLAYER_AHEAD = 40;
 const PLAYER_LATERAL = 2.0;
 const UNSAFE_BRAKING = -0.5;
 /** The most a vehicle turns in one step: a real road can have a sharp vertex, but a car cannot snap round it. */
+/** How far (m) from its body a shoved vehicle may be seated on a lane. */
+const ADOPT_REACH = 12;
 const MAX_YAW_STEP = (22 * Math.PI) / 180;
 
 /** A running traffic population on a lane graph. */
@@ -794,9 +802,45 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
     if (gone.size) dropIds(gone);
   }
 
+  /** The closest point on a lane going about `heading` to (x, z), within `reach` m: the lane and the arc length along it. */
+  function nearestLane(x: number, z: number, heading: number, reach: number, current = -1): { lane: Lane; s: number } | null {
+    const [fx, fz] = forward(heading);
+    let best: { lane: Lane; s: number } | null = null;
+    let bestD = reach;
+    for (const lane of lanes) {
+      if (lane.connector) continue;
+      const pts = lane.points;
+      for (let i = 0; i + 3 < pts.length; i += 2) {
+        const [ax, az, bx, bz] = [pts[i], pts[i + 1], pts[i + 2], pts[i + 3]];
+        const [dx, dz] = [bx - ax, bz - az];
+        const len = Math.hypot(dx, dz);
+        const along = len < 1e-6 ? 0 : (dx * fx + dz * fz) / len;
+        if (along < 0.7) continue;
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (len * len)));
+        // Nearer is better, so is running the same way, and so is the lane it was on (not a side street it crosses).
+        const d = Math.hypot(x - (ax + dx * t), z - (az + dz * t)) + 6 * (1 - along) - (lane.id === current ? 3 : 0);
+        if (d < bestD) {
+          bestD = d;
+          best = { lane, s: lane.lengths[i / 2] + len * t };
+        }
+      }
+    }
+    return best;
+  }
+
   return {
     get vehicles() {
       return vehicles;
+    },
+    adopt(id, body) {
+      const vehicle = vehicles.find((candidate) => candidate.id === id);
+      if (!vehicle) return false;
+      // The way the body points, or, if it was spun round and no lane goes that way, the way the vehicle was driving.
+      const found = nearestLane(body.x, body.z, body.heading, ADOPT_REACH, vehicle.lane) ?? nearestLane(body.x, body.z, vehicle.yaw, ADOPT_REACH, vehicle.lane);
+      if (!found) return false;
+      const point = pointAt(found.lane, found.s);
+      Object.assign(vehicle, { lane: found.lane.id, s: found.s, x: point.x, z: point.z, yaw: point.yaw, speed: Math.max(0, Math.min(body.speed, found.lane.speed * 1.5)), waiting: 0, braking: false });
+      return true;
     },
     setTarget(count: number) {
       target = Math.max(0, Math.floor(count));

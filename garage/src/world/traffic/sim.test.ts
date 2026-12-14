@@ -682,3 +682,59 @@ describe('the real area', () => {
   it('soaks 80 vehicles for five minutes, seed 2', () => soak(2), 180_000);
   it('soaks 80 vehicles for five minutes, seed 3', () => soak(3), 180_000);
 });
+
+describe('adopting a body the player has shoved (M2 fix D)', () => {
+  const east = (lane: Lane) => lane.points[lane.points.length - 2]! > lane.points[0]!;
+
+  it('re-seats the vehicle on the lane nearest the body, going its way, at the body speed', () => {
+    const graph = buildLanes([[[0, 0], [800, 0]]], [0, 1, 1, RESIDENTIAL]);
+    const [eastLane, westLane] = [graph.lanes.find(east)!, graph.lanes.find((lane) => !east(lane))!];
+    const traffic = spawn(graph, SPAWN_WEST, 1, 5);
+    const [vehicle] = traffic.vehicles;
+    place(vehicle, eastLane, 100, 8);
+    // Shoved 40 m on and onto the other side of the road, still pointing east: it goes on in the east lane.
+    const lateral = westLane.points[1]!;
+    expect(traffic.adopt(vehicle.id, { x: 140, z: lateral, heading: -Math.PI / 2, speed: 3 })).toBe(true);
+    expect(vehicle.lane).toBe(eastLane.id);
+    expect(vehicle.s).toBeCloseTo(140 - eastLane.points[0]!, 0);
+    expect(vehicle.speed).toBeCloseTo(3, 5);
+    expect(Math.abs(vehicle.x - 140)).toBeLessThan(0.5);
+    expect(vehicle.z).toBeCloseTo(eastLane.points[1]!, 5);
+    // And it drives on from there.
+    for (let i = 0; i < 90; i++) traffic.step(1 / 30, CALM);
+    expect(vehicle.x).toBeGreaterThan(145);
+  });
+
+  it('takes the lane going the way the body points, even when the other lane is nearer', () => {
+    const graph = buildLanes([[[0, 0], [800, 0]]], [0, 1, 1, RESIDENTIAL]);
+    const [eastLane, westLane] = [graph.lanes.find(east)!, graph.lanes.find((lane) => !east(lane))!];
+    const traffic = spawn(graph, SPAWN_WEST, 1, 5);
+    const [vehicle] = traffic.vehicles;
+    place(vehicle, eastLane, 100, 8);
+    // Spun round to face west, sitting in the west lane: the sim lets it be a west-going vehicle.
+    expect(traffic.adopt(vehicle.id, { x: 130, z: westLane.points[1]!, heading: Math.PI / 2, speed: 2 })).toBe(true);
+    expect(vehicle.lane).toBe(westLane.id);
+  });
+
+  it('keeps a spun-round vehicle on the road it was driving along, when no lane goes the way the body points', () => {
+    const graph = straight();
+    const traffic = spawn(graph, SPAWN_WEST, 1, 5);
+    const [vehicle] = traffic.vehicles;
+    place(vehicle, graph.lanes[0], 100, 8);
+    // The car has turned it to face back down the one-way road: it is still carried east.
+    expect(traffic.adopt(vehicle.id, { x: 150, z: 1.2, heading: Math.PI / 2, speed: 5 })).toBe(true);
+    expect(vehicle.lane).toBe(graph.lanes[0].id);
+    expect(vehicle.x).toBeCloseTo(150, 0);
+    expect(vehicle.speed).toBeCloseTo(5, 5);
+  });
+
+  it('refuses a vehicle that is gone, or a body with no lane within reach', () => {
+    const graph = straight();
+    const traffic = spawn(graph, SPAWN_WEST, 1, 5);
+    const [vehicle] = traffic.vehicles;
+    place(vehicle, graph.lanes[0], 100, 8);
+    expect(traffic.adopt(9999, { x: 140, z: 0, heading: -Math.PI / 2, speed: 3 })).toBe(false);
+    expect(traffic.adopt(vehicle.id, { x: 140, z: 60, heading: -Math.PI / 2, speed: 3 })).toBe(false);
+    expect(vehicle.s).toBe(100);
+  });
+});
