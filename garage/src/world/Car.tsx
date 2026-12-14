@@ -4,7 +4,7 @@ import { useFrame } from '@react-three/fiber';
 import { CuboidCollider, Physics, RigidBody, useBeforePhysicsStep, useRapier, type RapierRigidBody } from '@react-three/rapier';
 import { Dynamic } from '@runek/core';
 import { createContext, use, useEffect, useImperativeHandle, useMemo, useRef, type ReactNode, type Ref } from 'react';
-import { Group, Mesh, Quaternion, Vector3, type Material, type Object3D, type Texture } from 'three';
+import { BufferGeometry, Group, Mesh, Quaternion, Vector3, type Material, type Object3D, type Texture } from 'three';
 import { DRIVE_WHEEL_NODES, STEER_NODES } from '../car/manifest';
 import { useCarRig } from '../car/useCarRig';
 import type { P60Exports } from '../engine/p60';
@@ -60,17 +60,46 @@ function wheelNodes(root: Object3D): WheelNode[] {
   });
 }
 
+/** A geometry of its own over the same attribute objects: no data is copied, and disposing it leaves the original's alone. */
+function ownGeometry(source: BufferGeometry): BufferGeometry {
+  const geometry = new BufferGeometry();
+  for (const name of Object.keys(source.attributes)) geometry.setAttribute(name, source.attributes[name]!);
+  geometry.setIndex(source.index);
+  for (const { start, count, materialIndex } of source.groups) geometry.addGroup(start, count, materialIndex);
+  geometry.drawRange = { ...source.drawRange };
+  geometry.boundingSphere = source.boundingSphere?.clone() ?? null;
+  geometry.boundingBox = source.boundingBox?.clone() ?? null;
+  return geometry;
+}
+
+/** A material of its own whose textures are its own too, over the same image data (a texture's source is shared). */
+function ownMaterial(source: Material, textures: Map<Texture, Texture>): Material {
+  const material = source.clone();
+  for (const [key, value] of Object.entries(material)) {
+    const texture = value as Texture | null;
+    if (!texture?.isTexture) continue;
+    if (!textures.has(texture)) {
+      const copy = texture.clone();
+      // Already uploaded once from its source: this one is uploaded to the world's renderer at its first draw.
+      copy.version = Math.max(texture.version, 1);
+      textures.set(texture, copy);
+    }
+    (material as unknown as Record<string, Texture>)[key] = textures.get(texture)!;
+  }
+  return material;
+}
+
 /**
  * The car model for the drive world: a twin of the garage's prepared model (useCarRig) with nodes of its own, since a
  * node has one parent and the garage's canvas still draws the original while the door goes up and this world loads
- * behind it. It shares the model's geometry and textures, solid (not the garage's x-ray), the hood shut. Its materials
+ * behind it. It shares the model's vertex data and images (its geometries, materials and textures are copies over them, so each canvas disposes only its own), solid (not the garage's x-ray), the hood shut. Its materials
  * are its own copies (`materials`, one per original): releasing them when the world closes then can't take away the
  * garage's compiled programs, which a world cancelled behind the garage would otherwise make it compile again.
  */
-function twin(object: Object3D, materials = new Map<Material, Material>()): Object3D {
+function twin(object: Object3D, materials = new Map<Material, Material>(), textures = new Map<Texture, Texture>()): Object3D {
   const mesh = object as Mesh;
-  const own = (material: Material) => materials.get(material) ?? materials.set(material, material.clone()).get(material)!;
-  const copy = mesh.isMesh ? new Mesh(mesh.geometry, own(mesh.userData.solid ?? mesh.material)) : new Group();
+  const own = (material: Material) => materials.get(material) ?? materials.set(material, ownMaterial(material, textures)).get(material)!;
+  const copy = mesh.isMesh ? new Mesh(ownGeometry(mesh.geometry), own(mesh.userData.solid ?? mesh.material)) : new Group();
   copy.name = object.name;
   copy.position.copy(object.position);
   copy.quaternion.copy(object.quaternion);
@@ -78,7 +107,7 @@ function twin(object: Object3D, materials = new Map<Material, Material>()): Obje
   copy.visible = object.visible;
   copy.castShadow = mesh.userData.shadow ?? object.castShadow;
   copy.receiveShadow = object.receiveShadow;
-  for (const child of object.children) copy.add(twin(child, materials));
+  for (const child of object.children) copy.add(twin(child, materials, textures));
   if (copy.name === 'Hood') copy.rotation.x = 0;
   return copy;
 }
