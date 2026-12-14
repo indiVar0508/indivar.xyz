@@ -23,8 +23,9 @@ const CAPACITY = 96;
 const MODEL_NAMES = Object.keys(MODELS) as ModelName[];
 /** One seed for every visit (QA may pick another with `?trafficSeed=`, to find a bus for a screenshot). */
 const SEED = (QA && Number(new URLSearchParams(location.search).get('trafficSeed'))) || 20261214;
-/** A physics body's collider sits this far above the ground so it never grazes the road. */
-const LIFT = 0.12;
+/** A physics body's collider sits this far above the ground so it never grazes the road or catches a 0.15 m kerb. */
+const LIFT = 0.2;
+const OLD_LIFT = 0.12;
 /** Vehicles within this many metres of the car are dynamic bodies (until 10 m farther), so it can shove them; the rest have none awake. */
 const PHYSICS_RANGE = 25;
 const PHYSICS_LEAVE = 35;
@@ -63,6 +64,11 @@ export interface GarageTrafficQa {
   shoved: () => number;
   /** Per vehicle with a body: id, metres off its pose, body speed, sim speed, metres from the car. */
   shoves: () => number[][];
+  /**
+   * Of the vehicles within `range` m of the car, how many have a corner of their footprint, at their sim pose, over
+   * fixed ground higher than 0.1 m (a kerb, a post, a wall: ground is 0, kerbs 0.15), and which (id, kind, x, z).
+   */
+  pavement: (range?: number) => { vehicles: number; over: number; at: [number, string, number, number][] };
   /** Physics bodies in use now, and made over the page's life. */
   bodies: () => { active: number; made: number };
 }
@@ -206,9 +212,11 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
           .setCanSleep(false)
           .setEnabled(false),
       );
+      // Lifted from the ground by LIFT, but with its top where it was at the old 0.12 m lift: the car meets it as before.
+      const tall = height - (LIFT - OLD_LIFT);
       world.createCollider(
-        rapier.ColliderDesc.cuboid(width / 2, height / 2, length / 2)
-          .setTranslation(0, height / 2 + LIFT, 0)
+        rapier.ColliderDesc.cuboid(width / 2, tall / 2, length / 2)
+          .setTranslation(0, tall / 2 + LIFT, 0)
           .setMass(MASS[kind])
           .setRestitution(0.1)
           .setFriction(0.4),
@@ -469,6 +477,29 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
         return v ? Math.hypot(v.x, v.z) : 0;
       },
       shoved: () => shove.max,
+      pavement: (range = 150) => {
+        const [client, at] = [state.current.client, car.current?.body.translation()];
+        if (!client || !at) return { vehicles: 0, over: 0, at: [] };
+        const { out, count } = client.blend(performance.now());
+        const found: [number, string, number, number][] = [];
+        let vehicles = 0;
+        for (let i = 0; i < count; i++) {
+          const o = HEADER + i * STRIDE;
+          const [x, z, yaw, kind] = [out[o + F.x]!, out[o + F.z]!, out[o + F.yaw]!, KINDS[out[o + F.kind]!]!];
+          if (Math.hypot(x - at.x, z - at.z) > range) continue;
+          vehicles++;
+          const { length, width } = SIZE[kind];
+          const [fx, fz] = [-Math.sin(yaw), -Math.cos(yaw)];
+          const over = [[1, 1], [1, -1], [-1, 1], [-1, -1]].some(([a, b]) => {
+            const [cx, cz] = [x + fx * a * (length / 2) - fz * b * (width / 2), z + fz * a * (length / 2) + fx * b * (width / 2)];
+            // Fixed colliders only (the dynamic bodies are the other vehicles).
+            const hit = world.castRay(new rapier.Ray({ x: cx, y: 5, z: cz }, { x: 0, y: -1, z: 0 }), 10, true, rapier.QueryFilterFlags.EXCLUDE_DYNAMIC);
+            return hit !== null && 5 - hit.timeOfImpact > 0.1;
+          });
+          if (over) found.push([out[o + F.id]!, kind, Math.round(x), Math.round(z)]);
+        }
+        return { vehicles, over: found.length, at: found };
+      },
       shoves: () => [...shove.by].map(([id, v]) => [id, ...v.map((n) => Math.round(n * 10) / 10)]),
       bodies: () => ({
         active: KINDS.reduce((n, k) => n + pools[k].active, 0),

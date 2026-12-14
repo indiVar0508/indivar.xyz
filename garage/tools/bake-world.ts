@@ -25,6 +25,8 @@ import { coverage, type Point, type Polyline } from './world/polygon.ts'
 import { AREA, placeOf, projection } from './world/project.ts'
 import { buildRoads } from './world/roads.ts'
 import { findSpawn } from './world/spawn.ts'
+import { areaJson } from './world/areaJson.ts'
+import { measured } from './world/measure.ts'
 import { clipToTiles, splitByTile, tileGlb } from './world/tiles.ts'
 import { BARRIER_THICKNESS, faces, offset, portalWalls, SEA_WALL_THICKNESS, slab, WALL_HEIGHT } from './world/walls.ts'
 
@@ -118,7 +120,7 @@ for (const [key, part] of splitByTile(walls)) tile(key).walls.push(part)
 
 rmSync(join(OUT, 'tiles'), { recursive: true, force: true })
 mkdirSync(join(OUT, 'tiles'), { recursive: true })
-const entries: Area['tiles'] = []
+const entries: Omit<Area['tiles'][number], 'land'>[] = []
 let collisionTriangles = 0
 const byMaterial: Partial<Record<WorldMesh, number>> = {}
 const keys = [...tiles.keys()].map((key) => key.split('_').map(Number) as [number, number]).sort((a, b) => a[1] - b[1] || a[0] - b[0])
@@ -141,8 +143,8 @@ const edge = Array.from({ length: 101 }, (_, k) => k / 100).flatMap((t) => {
   const [lat, lon] = [AREA.south + (AREA.north - AREA.south) * t, AREA.west + (AREA.east - AREA.west) * t]
   return [proj.toLocal(AREA.south, lon), proj.toLocal(AREA.north, lon), proj.toLocal(lat, AREA.west), proj.toLocal(lat, AREA.east)]
 })
-const areaFile: Area = {
-  version: 2,
+const baked = {
+  version: 3 as const,
   tile: TILE,
   bounds: {
     minX: round(Math.min(...edge.map((p) => p[0]))),
@@ -151,21 +153,15 @@ const areaFile: Area = {
     maxZ: round(Math.max(...edge.map((p) => p[1]))),
   },
   tiles: entries,
-  spawn: { position: [round(sx, 3), spawn.position[1], round(sz, 3)], heading: round(spawn.heading, 4) },
+  spawn: { position: [round(sx, 3), spawn.position[1], round(sz, 3)] as [number, number, number], heading: round(spawn.heading, 4) },
   roads: centrelines.map((line) => line.map(([x, z]): [number, number] => [round(x), round(z)])),
   roadInfo: roads.graph.edges.flatMap((edge) => [edge.dir, edge.lanesForward, edge.lanesBackward, edge.cls]),
   lamps: lamps.flatMap((lamp) => [round(lamp.x, 1), round(lamp.z, 1), round(lamp.yaw), lamp.kind]),
-  credit: CREDIT,
+  credit: CREDIT as typeof CREDIT,
 }
-// One tile and one road per line, so a re-bake diffs readably; the flat arrays wrap at a readable width too.
-const lines = (list: unknown[]) => `[\n${list.map((item) => `    ${JSON.stringify(item)}`).join(',\n')}\n  ]`
-const numbers = (list: number[], perLine: number) => {
-  const rows: string[] = []
-  for (let i = 0; i < list.length; i += perLine) rows.push(`    ${list.slice(i, i + perLine).join(', ')}`)
-  return `[\n${rows.join(',\n')}\n  ]`
-}
-const { tiles: listed, roads: centres, roadInfo, lamps: lights, ...rest } = areaFile
-const json = `{\n${Object.entries(rest).map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)},`).join('\n')}\n  "roadInfo": ${numbers(roadInfo, 16)},\n  "lamps": ${numbers(lights, 8)},\n  "tiles": ${lines(listed)},\n  "roads": ${lines(centres)}\n}\n`
+// The land masks and the roads' carriageway half-widths are read back from the tiles just written.
+const areaFile = measured(baked, OUT, 4)
+const json = areaJson(areaFile)
 writeFileSync(join(OUT, 'area.json'), json)
 
 const MB = 1024 * 1024

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ROAD_CLASSES, roadInfoOf, type Area } from '../format';
+import { KERB_MARGIN, HALF_BUS, laneLayout } from './lanes';
 import { buildLanes, LANE_WIDTH, leftOf, pointAt, type Lane, type LaneGraph } from './lanes';
 
 const RESIDENTIAL = ROAD_CLASSES.indexOf('residential');
@@ -257,13 +258,13 @@ describe('the real area', () => {
   const area: Area = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../../public/world/mumbai/area.json'), 'utf8'));
   const graph = buildLanes(area.roads, area.roadInfo);
 
-  it('gives every road of at least 3 m at least one lane, and drops the shorter ones', () => {
+  it('gives every road of at least 3 m and a carriageway a car fits at least one lane, and drops the others', () => {
     const length = (road: [number, number][]): number => {
       let total = 0;
       for (let i = 1; i < road.length; i++) total += Math.hypot(road[i][0] - road[i - 1][0], road[i][1] - road[i - 1][1]);
       return total;
     };
-    const kept = area.roads.filter((road) => length(road) >= 3).length;
+    const kept = area.roads.filter((road, r) => length(road) >= 3 && !(roadInfoOf(area, r).halfWidth > 0 && roadInfoOf(area, r).halfWidth < 10)).length;
     const roads = new Set(graph.lanes.map((lane) => lane.road));
     expect(roads.size).toBe(kept);
     expect(kept).toBeLessThan(area.roads.length);
@@ -277,6 +278,8 @@ describe('the real area', () => {
     for (const lane of graph.lanes) {
       if (lane.connector) continue;
       if (roadInfoOf(area, lane.road).dir !== 0) continue;
+      // An alley too narrow for a lane each way has one, along its middle.
+      if (graph.lanes.filter((other) => other.road === lane.road && !other.connector).length < 2) continue;
       const road = area.roads[lane.road];
       const middle = pointAt(lane, lane.length / 2);
       // The nearest centreline point and the direction of the segment it lies on.
@@ -301,5 +304,39 @@ describe('the real area', () => {
       checked++;
     }
     expect(checked).toBeGreaterThan(1000);
+  });
+});
+
+describe('lanes drawn in to the carriageway', () => {
+  it('leaves a road with no measured carriageway at the full width', () => {
+    expect(laneLayout(0, true, 3, 0)).toEqual({ width: 3.2, forward: 3, backward: 0 });
+  });
+
+  it('keeps the outer lane of a 3-lane one-way road a bus width and a margin inside the kerb', () => {
+    const { width, forward } = laneLayout(4, true, 3, 0);
+    expect(forward).toBe(3);
+    expect(width).toBeLessThan(3.2);
+    expect(width + HALF_BUS + KERB_MARGIN).toBeLessThanOrEqual(4 + 1e-9);
+  });
+
+  it('drops lanes that cannot fit, outside in, down to one each way', () => {
+    expect(laneLayout(4, false, 3, 3).forward).toBeLessThan(3);
+    expect(laneLayout(4, false, 3, 3).forward).toBeGreaterThanOrEqual(1);
+    const wide = laneLayout(20, true, 2, 0);
+    expect(wide).toEqual({ width: 3.2, forward: 2, backward: 0 });
+  });
+
+  it('makes an alley with no room for two lanes one lane, forward', () => {
+    expect(laneLayout(1.5, false, 1, 1)).toMatchObject({ forward: 1, backward: 0, oneWay: true });
+  });
+
+  it('puts the lane lines of a built road inside the kerb, and drops a road a car does not fit', () => {
+    const info = [1, 3, 0, 1, 40, 1, 1, 0, 1, 8];
+    const graph = buildLanes([[[0, 0], [100, 0]], [[0, 50], [100, 50]]], info);
+    const wide = graph.lanes.filter((lane) => lane.road === 0 && !lane.connector);
+    expect(wide).toHaveLength(3);
+    const outer = Math.max(...wide.map((lane) => Math.abs(pointAt(lane, lane.length / 2).z)));
+    expect(outer + HALF_BUS + KERB_MARGIN).toBeLessThanOrEqual(4 + 1e-6);
+    expect(graph.lanes.filter((lane) => lane.road === 1)).toHaveLength(0);
   });
 });

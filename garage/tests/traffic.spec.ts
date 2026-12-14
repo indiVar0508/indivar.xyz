@@ -114,6 +114,10 @@ test('the world opens with traffic in view: at High, 3 or more vehicles within 2
 test('driving into a taxi at 50 km/h shoves it and slows the car, which keeps rolling: a bump, not a wall', async ({ page }) => {
   const errors = await open(page, '?qa&drive&traffic=high');
   await expect.poll(() => count(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(40);
+  // The whole city is in first: the taxi may be on a tile still pending, whose stand-in floor has walls along its coast.
+  await expect
+    .poll(() => page.evaluate(() => { const a = (window as unknown as { garageArea: { attachedTiles(): number; totalTiles(): number } }).garageArea; return a.attachedTiles() === a.totalTiles(); }), { timeout: 120_000 })
+    .toBe(true);
   expect(await page.evaluate(() => (window as unknown as TrafficQa).garageTraffic.ram('taxi', 12, 13.9))).toBe(true);
   const speeds: number[] = [];
   const gaps: number[] = [];
@@ -152,5 +156,40 @@ test('leaving the world ends the worker, and coming back starts a new one', asyn
   await expect(page.locator('body')).toHaveAttribute('data-world-ready', 'true');
   await expect.poll(() => count(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(12);
   expect(await workers(page)).toEqual({ started: 2, terminated: 1 });
+  expect(errors).toEqual([]);
+});
+
+test('keeps traffic on the carriageway and its bodies on their poses while the car drives along Marine Drive', async ({ page }) => {
+  test.setTimeout(300_000);
+  type Pavement = { vehicles: number; over: number; at: [number, string, number, number][] };
+  const errors = await open(page, '?qa&drive&quality=low&traffic=medium');
+  await expect.poll(() => count(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(20);
+  const apartAt = new Map<number, number>(); // the last time each vehicle was within reach of the car, ms
+  const violated = new Map<number, string>();
+  let [vehicles, over] = [0, 0];
+  const seen: [number, string, number, number][] = [];
+  const t0 = Date.now();
+  await page.keyboard.down('w');
+  for (let k = 0; k < 40; k++) {
+    await page.waitForTimeout(500);
+    const now = Date.now() - t0;
+    const sample = await page.evaluate(() => {
+      const t = (window as unknown as TrafficQa).garageTraffic as unknown as { pavement(range: number): Pavement; shoves(): number[][] };
+      return { pavement: t.pavement(150), shoves: t.shoves() };
+    });
+    vehicles += sample.pavement.vehicles;
+    over += sample.pavement.over;
+    seen.push(...sample.pavement.at);
+    for (const [id, off, , , apart] of sample.shoves as [number, number, number, number, number][]) {
+      if (apart! <= 8) apartAt.set(id!, now);
+      if (off! > 5 && now - (apartAt.get(id!) ?? -Infinity) > 2_000 && !violated.has(id!)) violated.set(id!, `off ${off} m at ${(now / 1000).toFixed(1)} s, car ${apart} m`);
+    }
+  }
+  await page.keyboard.up('w');
+  const share = over / Math.max(1, vehicles);
+  console.log(`vehicles within 150 m over pavement: ${over} of ${vehicles} samples (${(100 * share).toFixed(2)}%); bodies more than 5 m off their pose: ${[...violated].join('; ') || 'none'}; first over: ${JSON.stringify(seen.slice(0, 5))}`);
+  expect(vehicles).toBeGreaterThan(200);
+  expect(share).toBeLessThanOrEqual(0.01);
+  expect([...violated]).toEqual([]);
   expect(errors).toEqual([]);
 });

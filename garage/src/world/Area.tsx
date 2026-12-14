@@ -3,7 +3,7 @@
 // The collision goes into the drive world's physics as Rapier fixed trimeshes, one per tile for the ground and kerbs
 // and one for the walls, so <Area> must sit inside <DrivePhysics>.
 
-import { CuboidCollider, RigidBody, TrimeshCollider, useRapier } from '@react-three/rapier';
+import { RigidBody, TrimeshCollider, useRapier, type RapierRigidBody } from '@react-three/rapier';
 import { useFrame, useThree } from '@react-three/fiber';
 import { use, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import type { Material, Mesh, MeshStandardMaterial, Object3D } from 'three';
@@ -14,6 +14,7 @@ import { bucketLamps, StreetLights, type LampState } from './components/StreetLi
 import { night, type NightTier } from './night';
 import { lightWindows } from './windows';
 import { AREA_VERSION, LAMPS, checkAreaVersion, decodeCollision, TILE, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
+import { decodeLand, standIn } from './land';
 import { areaQa, noFailed, noQueue, watchTile } from './qa';
 import { ahead, createAttacher, createCounter, createStreamer, nearSet, timeoutSignal } from './streaming';
 
@@ -229,6 +230,46 @@ const DETAIL_RANGE = { day: 350, night: 450 };
 /** A lamp post's collider: a thin box (half-extents, m), as tall as the car is high and then some. */
 const POST_HALF = [0.15, 0.75, 0.15] as const;
 
+/**
+ * The floor and walls that stand in for the tiles that have not come (land.ts): colliders on one fixed body, each tile's
+ * made when it is first pending and removed when it attaches. Made with Rapier directly: a few thousand of them as React
+ * components would cost the world's start seconds.
+ */
+type Collider = ReturnType<ReturnType<typeof useRapier>['world']['createCollider']>;
+
+function StandIns({ parts, pending }: { parts: Map<string, ReturnType<typeof standIn>>; pending: string[] }) {
+  const { world, rapier } = useRapier();
+  const made = useRef<{ body: RapierRigidBody; byTile: Map<string, Collider[]> } | null>(null);
+  useEffect(() => {
+    const body = world.createRigidBody(rapier.RigidBodyDesc.fixed());
+    const state = { body, byTile: new Map<string, Collider[]>() };
+    made.current = state;
+    return () => {
+      made.current = null;
+      if (world.getRigidBody(body.handle)) world.removeRigidBody(body);
+    };
+  }, [world, rapier]);
+  useEffect(() => {
+    const state = made.current;
+    if (!state) return;
+    const keep = new Set(pending);
+    for (const [name, colliders] of state.byTile) {
+      if (keep.has(name)) continue;
+      for (const collider of colliders) world.removeCollider(collider, false);
+      state.byTile.delete(name);
+    }
+    for (const name of pending) {
+      if (state.byTile.has(name)) continue;
+      const { floor, walls } = parts.get(name)!;
+      state.byTile.set(
+        name,
+        [...floor, ...walls].map(({ position: [x, y, z], half }) => world.createCollider(rapier.ColliderDesc.cuboid(half[0], half[1], half[2]).setTranslation(x, y, z), state.body)),
+      );
+    }
+  }, [world, rapier, parts, pending]);
+  return null;
+}
+
 function TileView({ tile: { name, scene, surface, walls }, lamps }: { tile: Tile; lamps: number[] | undefined }) {
   // One fixed cuboid for each lamp post in the tile, made with the tile's own colliders and removed with it: made here and not
   // as JSX, since a tile has tens of them.
@@ -276,8 +317,8 @@ function TileView({ tile: { name, scene, surface, walls }, lamps }: { tile: Tile
 
 /**
  * The area: the tiles near the spawn at once, and, once `streaming`, the rest as they arrive, nearest `focus` first, one
- * a frame (its shaders compiled before it joins the scene). A flat ground at y = 0 under the whole area catches a car
- * that outruns the streaming; walls and buildings come with their tiles. Suspends while the near tiles load; must sit
+ * a frame (its shaders compiled before it joins the scene). A floor over the land of tiles not yet in, with low walls
+ * along its coast, catches a car that outruns the streaming; walls and buildings come with their tiles. Suspends while the near tiles load; must sit
  * inside <DrivePhysics>; with `lights`, each tile brings its streetlights. React Three Fiber never disposes a <primitive>, so the area lets its renderer go itself when
  * it unmounts, and aborts what is still loading.
  */
@@ -338,10 +379,16 @@ export function Area({ streaming, focus, lights }: { streaming: boolean; focus: 
 
   useFrame(() => attacher?.frame());
 
-  // Ground under each far tile until its own colliders come, from the same state as the streamed tiles, so one commit swaps
-  // the one for the other. A tile that failed keeps it. Open sea (no tile) has none.
+  // A floor over the land of each far tile, and low walls where that land meets water, until its own colliders come: from
+  // the same state as the streamed tiles, so one commit swaps the one for the other. A tile that failed keeps them. Open
+  // sea (no tile) and water have none, so the car can't drive out over a floor the real tile would take away.
+  const stand = useMemo(() => {
+    const masks = new Map(file.tiles.map(({ i, j, land }) => [tileName(i, j), decodeLand(land)]));
+    return new Map(file.tiles.map(({ i, j }) => [tileName(i, j), standIn(masks, i, j, TILE)]));
+  }, [file]);
   const attached = new Set([...near, ...streamed].map(({ name }) => name));
-  const pending = file.tiles.filter(({ i, j }) => !attached.has(tileName(i, j)));
+  const pendingKey = file.tiles.filter(({ i, j }) => !attached.has(tileName(i, j))).map(({ i, j }) => tileName(i, j)).join(' ');
+  const pendingNames = useMemo(() => (pendingKey ? pendingKey.split(' ') : []), [pendingKey]);
   // Each tile's lamps, x, z, yaw, kind, for its colliders.
   const posts = useMemo(() => {
     const byTile = new Map<string, number[]>();
@@ -352,13 +399,7 @@ export function Area({ streaming, focus, lights }: { streaming: boolean; focus: 
   return (
     <>
       {lights && <StreetLights lamps={file.lamps} tiles={names} tier={lights.tier} state={lights.state} />}
-      {pending.length > 0 && (
-        <RigidBody type="fixed" colliders={false}>
-          {pending.map(({ i, j }) => (
-            <CuboidCollider key={tileName(i, j)} args={[TILE / 2 + 0.25, 0.5, TILE / 2 + 0.25]} position={[(i + 0.5) * TILE, -0.5, (j + 0.5) * TILE]} />
-          ))}
-        </RigidBody>
-      )}
+      <StandIns parts={stand} pending={pendingNames} />
       {near.map((tile) => (
         <TileView key={tile.name} tile={tile} lamps={posts.get(tile.name)} />
       ))}

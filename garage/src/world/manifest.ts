@@ -1,6 +1,6 @@
 // The drive world's asset contract (spec 2026-11-28 §5.2): area.json and each tile's GLB and .col, within budget.
 // Shared by the world and tools/check-assets.ts, so it imports only what Node can load directly.
-import { CREDIT, LAMPS, ROAD_INFO, TILE, tileName, type Area } from './format.ts';
+import { AREA_VERSION, CREDIT, LAMPS, ROAD_INFO, TILE, tileName, type Area } from './format.ts';
 
 /** The materials a tile's geometry is merged by; each is one mesh (and node) of that name in the tile's GLB. */
 export const WORLD_MESHES = ['road', 'marking', 'pavement', 'ground', 'building', 'roof', 'seawall', 'barrier'] as const;
@@ -21,16 +21,19 @@ export type WorldTileFacts = {
 
 export type WorldAssetFacts = { area: Partial<Area>; tiles: WorldTileFacts[] };
 
+/** A packed land mask's length: 1024 bits as 128 bytes of base64. */
+const PACKED_LAND = 172;
 const MB = 1024 * 1024;
 
 export function worldAssetErrors({ area, tiles }: WorldAssetFacts): string[] {
   const errors: string[] = [];
   if (area.credit !== CREDIT) errors.push(`area.json has no credit; it must read '${CREDIT}'`);
-  if (area.version !== 2 || area.tile !== TILE) errors.push(`area.json is not version 2 with ${TILE} m tiles`);
+  if (area.version !== AREA_VERSION || area.tile !== TILE) errors.push(`area.json is not version ${AREA_VERSION} with ${TILE} m tiles`);
 
   const files = new Map(tiles.map((tile) => [tile.name, tile]));
   const listed = new Map((area.tiles ?? []).map((tile) => [tileName(tile.i, tile.j), tile]));
   for (const [name, entry] of listed) {
+    if (typeof entry.land !== 'string' || (entry.land !== '' && entry.land.length !== PACKED_LAND)) errors.push(`area.json has no valid land mask for tile ${name}`);
     const tile = files.get(name);
     if (!tile) {
       errors.push(`area.json lists tile ${name}, which has no files`);

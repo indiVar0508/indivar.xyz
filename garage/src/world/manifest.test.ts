@@ -7,16 +7,16 @@ const tiles: WorldTileFacts[] = [
   { name: '-1_0', bytes: 90_000, meshes: { ground: 20, seawall: 80, barrier: 12 }, ground: 20 },
 ];
 const area: Area = {
-  version: 2,
+  version: 3,
   tile: 256,
   bounds: { minX: -1200, maxX: 1200, minZ: -2050, maxZ: 2050 },
   tiles: [
-    { i: 0, j: 0, triangles: 10_250, bytes: 400_000 },
-    { i: -1, j: 0, triangles: 112, bytes: 90_000 },
+    { i: 0, j: 0, triangles: 10_250, bytes: 400_000, land: '' },
+    { i: -1, j: 0, triangles: 112, bytes: 90_000, land: '' },
   ],
   spawn: { position: [100, 0.5, 200], heading: 1.5 },
   roads: [[[0, 0], [10, 0]]],
-  roadInfo: [1, 1, 0, 5],
+  roadInfo: [1, 1, 0, 5, 40],
   lamps: [0, 0, 0, 0],
   credit: '© OpenStreetMap contributors',
 };
@@ -54,7 +54,7 @@ describe('world asset contract', () => {
   });
 
   it('refuses tiles the area does not list, listed tiles without files, and stale counts', () => {
-    expect(worldAssetErrors({ area: { ...area, tiles: [area.tiles[0], { i: 2, j: 2, triangles: 1, bytes: 1 }] }, tiles })).toEqual([
+    expect(worldAssetErrors({ area: { ...area, tiles: [area.tiles[0], { i: 2, j: 2, triangles: 1, bytes: 1, land: '' }] }, tiles })).toEqual([
       'area.json lists tile 2_2, which has no files',
       'tile -1_0 is not listed in area.json',
     ]);
@@ -69,8 +69,12 @@ describe('world asset contract', () => {
     expect(worldAssetErrors({ area: { ...area, roads: [] }, tiles })).toEqual(['area.json has no roads']);
   });
 
+  it('refuses a tile whose land mask is missing or the wrong size', () => {
+    expect(worldAssetErrors({ area: { ...area, tiles: listed('0_0', { land: 'AAAA' }) }, tiles })).toEqual(['area.json has no valid land mask for tile 0_0']);
+  });
+
   it('refuses road info that does not match the roads, and lamps that are not whole', () => {
-    expect(worldAssetErrors({ area: { ...area, roadInfo: [1, 1, 0] }, tiles })).toEqual(['area.json has 3 road info values; 1 roads need 4']);
+    expect(worldAssetErrors({ area: { ...area, roadInfo: [1, 1, 0] }, tiles })).toEqual(['area.json has 3 road info values; 1 roads need 5']);
     expect(worldAssetErrors({ area: { ...area, lamps: [0, 0, 0] }, tiles })).toEqual(['area.json has 3 lamp values; they are 4 per lamp']);
   });
 });

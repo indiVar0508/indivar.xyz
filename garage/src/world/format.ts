@@ -11,18 +11,18 @@ export const CREDIT = '© OpenStreetMap contributors';
 /** The road classes the area's roads are indexed by, in `roadInfo`'s `cls` order. */
 export const ROAD_CLASSES = ['motorway', 'primary', 'secondary', 'tertiary', 'residential', 'service', 'living_street', 'unclassified', 'link'] as const;
 
-/** `roadInfo` has this many numbers per road: dir, lanes forward, lanes backward, class. */
-export const ROAD_INFO = 4;
+/** `roadInfo` has this many numbers per road: dir, lanes forward, lanes backward, class, carriageway half-width in decimetres. */
+export const ROAD_INFO = 5;
 /** `lamps` has this many numbers per lamp: x, z, yaw, kind. */
 export const LAMPS = 4;
 
-/** One road's traffic metadata: `dir` is 1 one-way along its points, 0 two-way; `cls` indexes ROAD_CLASSES. */
-export type RoadInfo = { dir: 0 | 1; lanesForward: number; lanesBackward: number; cls: number };
+/** One road's traffic metadata: `dir` is 1 one-way along its points, 0 two-way; `cls` indexes ROAD_CLASSES; `halfWidth` is the baked carriageway's half-width in decimetres (kerb to kerb, the narrower side, 0 if unknown). */
+export type RoadInfo = { dir: 0 | 1; lanesForward: number; lanesBackward: number; cls: number; halfWidth: number };
 /** A street lamp: `yaw` is the direction its arm points, toward the road, as `forward(yaw)`; `kind` is 0 necklace, 1 median, 2 major road, 3 minor road. */
 export type Lamp = { x: number; z: number; yaw: number; kind: number };
 
-/** The version of `area.json` this code reads. The file is asked for by it (`area.json?v=2`), so a cached older file isn't paired with newer code. */
-export const AREA_VERSION = 2;
+/** The version of `area.json` this code reads. The file is asked for by it (`area.json?v=3`), so a cached older file isn't paired with newer code. */
+export const AREA_VERSION = 3;
 
 /** Throws a clear error if the loaded area.json is not the version this code reads. */
 export function checkAreaVersion(file: { version?: unknown }): void {
@@ -33,12 +33,12 @@ export function checkAreaVersion(file: { version?: unknown }): void {
 
 /** `area.json`. */
 export type Area = {
-  version: 2;
+  version: 3;
   tile: typeof TILE;
   /** The bake area's extent. */
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
-  /** The tiles that hold anything (open sea holds nothing). `triangles` are the GLB's; `bytes` are its GLB and .col together. */
-  tiles: { i: number; j: number; triangles: number; bytes: number }[];
+  /** The tiles that hold anything (open sea holds nothing). `triangles` are the GLB's; `bytes` are its GLB and .col together; `land` is its land mask, packed (land.ts). */
+  tiles: { i: number; j: number; triangles: number; bytes: number; land: string }[];
   /**
    * Where the car starts, its body at rest height. `heading` is in radians about +y, anticlockwise seen from above:
    * 0 faces north (-z) and π/2 faces west (-x), so the car faces `forward(heading)`. It is the `rotation.y` of an
@@ -47,7 +47,7 @@ export type Area = {
   spawn: { position: [number, number, number]; heading: number };
   /** Each drivable road's centreline, [x, z] in metres. */
   roads: [number, number][][];
-  /** Per road, in the same order as `roads`, ROAD_INFO numbers: direction, lanes forward, lanes backward, class. */
+  /** Per road, in the same order as `roads`, ROAD_INFO numbers: direction, lanes forward, lanes backward, class, carriageway half-width. */
   roadInfo: number[];
   /** Street lamps, LAMPS numbers each: x, z, yaw toward the road, and kind. */
   lamps: number[];
@@ -57,7 +57,7 @@ export type Area = {
 /** One road's traffic metadata from `roadInfo`. */
 export function roadInfoOf(area: Pick<Area, 'roadInfo'>, road: number): RoadInfo {
   const at = road * ROAD_INFO;
-  return { dir: area.roadInfo[at] as 0 | 1, lanesForward: area.roadInfo[at + 1], lanesBackward: area.roadInfo[at + 2], cls: area.roadInfo[at + 3] };
+  return { dir: area.roadInfo[at] as 0 | 1, lanesForward: area.roadInfo[at + 1], lanesBackward: area.roadInfo[at + 2], cls: area.roadInfo[at + 3], halfWidth: area.roadInfo[at + 4] };
 }
 
 /** One lamp from `lamps`. */

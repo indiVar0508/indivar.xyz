@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { forward, TILE, tileName, type Area } from '../src/world/format';
+import { decodeLand } from '../src/world/land';
 import { nearSet } from '../src/world/streaming';
 
 type Drive = { kmh: number; gear: number; rpm: number };
@@ -340,17 +341,21 @@ test.describe('streaming the city', () => {
     expect(errors.filter((error) => !error.includes(`${far[3]}.col`) && !/404/.test(error))).toEqual([]);
   });
 
-  test('lays ground only under the tiles still on their way: flat at y = 0 inside one, none over open sea', async ({ page }) => {
+  test('lays ground only over the land of the tiles still on their way: flat at y = 0 on a land cell, none on water or over open sea', async ({ page }) => {
     const file = await area(page);
     const { near, far } = await tilesOf(page);
     const release = await slowTiles(page, near, 3_000);
     const errors = await open(page);
     const ground = (x: number, z: number) => page.evaluate(([x, z]) => (window as unknown as WorldQa).garageWorld.groundAt(x!, z!), [x, z]);
-    // A far tile that hasn't come: ground at its middle, and at its very edge (the placeholder overlaps its neighbours' seams).
-    const pending = file.tiles.find(({ i, j }) => far.includes(tileName(i, j)))!;
+    // A far tile that hasn't come, with land: ground on a land cell of it (its floor), and none on a water cell (no floor there).
+    const pending = file.tiles.find(({ i, j, land }) => far.includes(tileName(i, j)) && land)!;
     expect((await tiles(page)).attached).toBeLessThan((await tiles(page)).total);
-    expect(await ground((pending.i + 0.5) * TILE, (pending.j + 0.5) * TILE)).toBeCloseTo(0, 5);
-    expect(await ground(pending.i * TILE + 0.1, pending.j * TILE + 0.1)).toBeCloseTo(0, 5);
+    const mask = decodeLand(pending.land);
+    const centre = (cell: number) => [pending.i * TILE + ((cell % 32) + 0.5) * (TILE / 32), pending.j * TILE + (Math.floor(cell / 32) + 0.5) * (TILE / 32)] as const;
+    const landCell = mask.findIndex((c) => c === 1);
+    const waterCell = mask.findIndex((c, k) => c === 0 && [-1, 1, -32, 32].every((d) => mask[k + d] !== 1));
+    expect(await ground(...centre(landCell))).toBeCloseTo(0, 5);
+    if (waterCell >= 0) expect(await ground(...centre(waterCell))).toBeNull();
     // Open sea: a square inside the bounds that holds no tile.
     const have = new Set(file.tiles.map(({ i, j }) => tileName(i, j)));
     let gap: [number, number] | null = null;
@@ -362,7 +367,7 @@ test.describe('streaming the city', () => {
     // Once the tile has come, its real ground is there, and no more than one body's worth of it.
     release();
     await allAttached(page);
-    expect(await ground((pending.i + 0.5) * TILE, (pending.j + 0.5) * TILE)).toBeCloseTo(0, 5);
+    expect(await ground(...centre(landCell))).toBeCloseTo(0, 5);
     expect(await ground((gap![0] + 0.5) * TILE, (gap![1] + 0.5) * TILE)).toBeNull();
     expect(errors).toEqual([]);
   });
@@ -742,7 +747,7 @@ test.describe('out of the door and back', () => {
     await expect(page.getByText('Couldn’t load Mumbai')).toBeVisible({ timeout: 120_000 });
     await expect(driveOutButton(page)).toBeEnabled();
     await expect(page.locator('canvas')).toHaveCount(1);
-    expect(asked[0]).toBe('?v=2');
+    expect(asked[0]).toBe('?v=3');
     expect(errors.some((error) => error.includes('area.json is version 1'))).toBe(true);
     await page.unroute('**/world/mumbai/area.json*');
     await driveOut(page);

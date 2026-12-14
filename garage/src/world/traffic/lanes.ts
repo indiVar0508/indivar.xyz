@@ -7,6 +7,41 @@ import { ROAD_CLASSES } from '../format';
 
 /** The width of one lane, in metres. */
 export const LANE_WIDTH = 3.2;
+/** Lanes are never packed tighter than this, in metres, whatever the carriageway. */
+export const MIN_LANE_WIDTH = 2;
+/** The lane's line keeps this far from the kerb besides half the widest vehicle (a bus, 2.5 m): the baked carriageway's margin, in metres. */
+export const KERB_MARGIN = 0.3;
+export const HALF_BUS = 1.25;
+/** A road whose baked carriageway reaches less than this far from its centreline (m) carries no traffic: a car's half-width and a little more. */
+export const MIN_HALF_WIDTH = 1;
+
+/**
+ * The lanes a road keeps, and the width between their lines, on a carriageway reaching `halfWidth` m from the road's
+ * centreline (0: unknown, so all of them at `fallback`). The outer lane's vehicles stay KERB_MARGIN clear of the kerb: a
+ * one-way road's outer lane lies (lanes - 1) / 2 widths out, a two-way road's (the larger side's lanes - 0.5) widths. The
+ * lanes are drawn in to fit, to no less than MIN_LANE_WIDTH apart; past that lanes are dropped from the outside in, down
+ * to one a direction; and an alley with no room even for that has one lane, forward, along its middle.
+ */
+export function laneLayout(
+  halfWidth: number,
+  oneWay: boolean,
+  forward: number,
+  backward: number,
+  fallback = LANE_WIDTH,
+): { width: number; forward: number; backward: number; oneWay?: boolean } {
+  if (!(halfWidth > 0)) return { width: fallback, forward, backward };
+  const room = Math.max(0, halfWidth - KERB_MARGIN - HALF_BUS);
+  const outer = (lanes: number) => (oneWay ? (lanes - 1) / 2 : lanes - 0.5);
+  let lanes = Math.max(forward, backward);
+  while (lanes > 1 && outer(lanes) * MIN_LANE_WIDTH > room + 1e-9) lanes--;
+  if (outer(lanes) <= 0) return { width: fallback, forward: Math.min(forward, lanes), backward: Math.min(backward, lanes) };
+  let width = room / outer(lanes);
+  // An alley with no room for a lane each way, with a car's margin, has one lane, along its middle, forward.
+  if (width < MIN_LANE_WIDTH && lanes === 1 && !oneWay) return { width: fallback, forward: 1, backward: 0, oneWay: true };
+  width = Math.max(MIN_LANE_WIDTH, width);
+  width = Math.min(fallback, width);
+  return { width, forward: Math.min(forward, lanes), backward: Math.min(backward, lanes) };
+}
 
 /** The left of a travel direction (dx, dz) on the ground: x east, z south. */
 export function leftOf(dx: number, dz: number): [number, number] {
@@ -361,19 +396,21 @@ function connectorPoints(from: Lane, to: Lane): Float32Array {
   return cubicPoints(p0, p2, ax, az, bx, bz, gap);
 }
 
-/** Build the lane graph of a set of roads and their `roadInfo` (stride 4: dir, lanesForward, lanesBackward, cls). */
+/** Build the lane graph of a set of roads and their `roadInfo` (stride ROAD_INFO: dir, lanesForward, lanesBackward, cls, half-width in dm; a stride of 4 has no half-width, so no limit on the lanes). */
 export function buildLanes(
   roads: [number, number][][],
   roadInfo: number[],
   opts: { laneWidth?: number; snap?: number } = {},
 ): LaneGraph {
-  const laneWidth = opts.laneWidth ?? LANE_WIDTH;
   const snap = opts.snap ?? 2;
   const cell = Math.max(snap, 1e-6);
 
   // Drop roads too short to hold a vehicle; their ends must not become junctions either.
+  // And roads whose baked carriageway is narrower than a car (a footpath the bake counts as a service road).
+  const stride = Math.round(roadInfo.length / Math.max(1, roads.length));
+  const holdsACar = (road: number) => stride < 5 || !roadInfo[road * stride + 4] || roadInfo[road * stride + 4] / 10 >= MIN_HALF_WIDTH;
   const kept: number[] = [];
-  for (let road = 0; road < roads.length; road++) if (roadLength(roads[road]) >= MIN_ROAD_LENGTH) kept.push(road);
+  for (let road = 0; road < roads.length; road++) if (roadLength(roads[road]) >= MIN_ROAD_LENGTH && holdsACar(road)) kept.push(road);
   const ends = kept.length * 2;
 
   // Road ends, in endpoint order: kept road k contributes its first point at 2k and its last at 2k + 1.
@@ -474,11 +511,14 @@ export function buildLanes(
 
   for (let k = 0; k < kept.length; k++) {
     const road = kept[k];
-    const at = road * 4;
-    const dir = roadInfo[at];
-    const lanesForward = Math.max(1, roadInfo[at + 1] || 0);
-    const lanesBackward = dir === 0 ? Math.max(1, roadInfo[at + 2] || 0) : 0;
+    const at = road * stride;
+    const wantForward = Math.max(1, roadInfo[at + 1] || 0);
+    const wantBackward = roadInfo[at] === 0 ? Math.max(1, roadInfo[at + 2] || 0) : 0;
     const cls = roadInfo[at + 3];
+    const halfWidth = stride > 4 ? (roadInfo[at + 4] || 0) / 10 : 0;
+    const layout = laneLayout(halfWidth, roadInfo[at] === 1, wantForward, wantBackward, opts.laneWidth ?? LANE_WIDTH);
+    const { width: laneWidth, forward: lanesForward, backward: lanesBackward } = layout;
+    const dir = layout.oneWay ? 1 : roadInfo[at];
     const source = roads[road];
     const flat = new Float32Array(source.length * 2);
     for (let i = 0; i < source.length; i++) {

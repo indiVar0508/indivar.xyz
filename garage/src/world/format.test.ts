@@ -65,12 +65,12 @@ describe('tiles and headings', () => {
 });
 
 describe('road info and lamps', () => {
-  const file = { roadInfo: [1, 3, 0, 1, 0, 2, 1, 3], lamps: [1.5, -2.25, 0.75, 0, 10, 20, -1, 2] };
+  const file = { roadInfo: [1, 3, 0, 1, 41, 0, 2, 1, 3, 25], lamps: [1.5, -2.25, 0.75, 0, 10, 20, -1, 2] };
 
   it('reads one road of the parallel road info', () => {
-    expect(roadInfoOf(file, 0)).toEqual({ dir: 1, lanesForward: 3, lanesBackward: 0, cls: 1 });
-    expect(roadInfoOf(file, 1)).toEqual({ dir: 0, lanesForward: 2, lanesBackward: 1, cls: 3 });
-    expect(ROAD_INFO).toBe(4);
+    expect(roadInfoOf(file, 0)).toEqual({ dir: 1, lanesForward: 3, lanesBackward: 0, cls: 1, halfWidth: 41 });
+    expect(roadInfoOf(file, 1)).toEqual({ dir: 0, lanesForward: 2, lanesBackward: 1, cls: 3, halfWidth: 25 });
+    expect(ROAD_INFO).toBe(5);
   });
 
   it('reads one lamp', () => {
@@ -86,12 +86,12 @@ describe('road info and lamps', () => {
 
 describe('the area file’s version', () => {
   it('is asked for by version, so a browser’s cached older file is never paired with this code', () => {
-    expect(AREA_VERSION).toBe(2);
+    expect(AREA_VERSION).toBe(3);
   });
 
   it('is checked: another version is an error that says what to do', () => {
-    expect(() => checkAreaVersion({ version: 2 })).not.toThrow();
-    expect(() => checkAreaVersion({ version: 1 })).toThrow(/area\.json.*version 1.*2/);
+    expect(() => checkAreaVersion({ version: 3 })).not.toThrow();
+    expect(() => checkAreaVersion({ version: 1 })).toThrow(/area\.json.*version 1.*3/);
     expect(() => checkAreaVersion({})).toThrow(/area\.json/);
   });
 });

@@ -1,0 +1,22 @@
+// Reads the baked tiles' collision back for what area.json v3 adds: each tile's land mask and each road's carriageway half-width.
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { decodeCollision, TILE, tileName, type Area } from '../../src/world/format.ts'
+import { halfWidths, landMask, rasterise, surfaceOf, type Raster } from './surface.ts'
+
+type Base = Omit<Area, 'tiles' | 'roadInfo' | 'version' | 'tile'> & { version: number; tile: number } & { tiles: Omit<Area['tiles'][number], 'land'>[]; roadInfo: number[] }
+
+/** `area` with `land` on each tile and the half-width after each road's class, from the .col files in `dir`/tiles; `roadInfo` may have either stride. */
+export function measured(area: Base, dir: string, stride: number): Area {
+  const rasters = new Map<string, Raster>()
+  const tiles = area.tiles.map((tile) => {
+    const name = tileName(tile.i, tile.j)
+    const file = readFileSync(join(dir, 'tiles', `${name}.col`))
+    const raster = rasterise(tile.i, tile.j, decodeCollision(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer, name))
+    rasters.set(name, raster)
+    return { ...tile, land: landMask(raster) }
+  })
+  const widths = halfWidths(area.roads, surfaceOf(rasters))
+  const roadInfo = widths.flatMap((w, road) => [...area.roadInfo.slice(road * stride, road * stride + 4), w])
+  return { ...area, version: 3, tile: TILE, tiles, roadInfo }
+}
