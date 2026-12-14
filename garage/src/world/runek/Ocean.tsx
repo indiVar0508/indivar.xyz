@@ -37,7 +37,31 @@ export interface OceanProps {
   segments?: number
   /** Track the camera horizontally for an endless sea (default true). Set false to pin it. */
   follow?: boolean
+  /** Local: the glint's colour (raw RGB, as the shader writes it); the default is the warm sun's. A cool one is a moon's. */
+  glintColor?: Vec3
+  /** Local: how tight the glint is (default 80); a lower one spreads it. */
+  glintPower?: number
+  /** Local: how bright the glint is (default 0.8). */
+  glintStrength?: number
+  /** Local: how much finer ripples tilt the water for the glint alone (default 0); at night this turns a point of light
+   *  into the long path a low moon leaves across a bay. */
+  glintRipple?: number
+  /** Local: the sky's tint on the water at grazing angles (raw RGB). */
+  skyColor?: Vec3
+  /** Local: a flat plane this wide (default 14000) under the patch, in the same colours, so the sea reaches the horizon
+   *  when the fog is far (the patch alone ends at its size). 0 for none. */
+  farSize?: number
 }
+
+// Long, slow ocean swells (lower frequencies than a Lake's chop), shared by the patch's vertices and the far plane's pixels.
+const WAVES = /* glsl */ `
+  float waveH(vec2 q, float t) {
+    float w1 = sin(q.x * 0.045 + t) * cos(q.y * 0.035 + t * 0.8);
+    float w2 = sin(q.x * 0.018 - t * 0.7) * sin(q.y * 0.06 + t);
+    float w3 = sin((q.x + q.y) * 0.09 + t * 1.4) * 0.25;
+    return (w1 + w2 + w3) * 0.5;
+  }
+`
 
 const VERTEX = /* glsl */ `
   uniform float uTime;
@@ -47,13 +71,7 @@ const VERTEX = /* glsl */ `
   varying vec3 vNormal;
   varying float vWave;
 
-  // Long, slow ocean swells (lower frequencies than a Lake's chop).
-  float waveH(vec2 q, float t) {
-    float w1 = sin(q.x * 0.045 + t) * cos(q.y * 0.035 + t * 0.8);
-    float w2 = sin(q.x * 0.018 - t * 0.7) * sin(q.y * 0.06 + t);
-    float w3 = sin((q.x + q.y) * 0.09 + t * 1.4) * 0.25;
-    return (w1 + w2 + w3) * 0.5;
-  }
+  ${WAVES}
 
   void main() {
     float t = uTime * uWaveSpeed;
@@ -77,6 +95,18 @@ const VERTEX = /* glsl */ `
   }
 `
 
+const FAR_VERTEX = /* glsl */ `
+  varying vec3 vWorldPos;
+  varying vec3 vNormal;
+  varying float vWave;
+  void main() {
+    vWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;
+    vNormal = vec3(0.0, 1.0, 0.0);
+    vWave = 0.0;
+    gl_Position = projectionMatrix * viewMatrix * vec4(vWorldPos, 1.0);
+  }
+`
+
 const FRAGMENT = /* glsl */ `
   uniform vec3 uColorDeep;
   uniform vec3 uColorShallow;
@@ -84,25 +114,59 @@ const FRAGMENT = /* glsl */ `
   uniform vec3 uFogColor;
   uniform float uFogNear;
   uniform float uFogFar;
+  uniform vec3 uGlintColor;
+  uniform float uGlintPower;
+  uniform float uGlintStrength;
+  uniform float uGlintRipple;
+  uniform vec3 uSkyColor;
+  uniform float uTime;
+  uniform float uWaveHeight;
+  uniform float uWaveSpeed;
   varying vec3 vWorldPos;
   varying vec3 vNormal;
   varying float vWave;
 
+  #ifdef FAR
+  ${WAVES}
+  #endif
+
   void main() {
+    #ifdef FAR
+    // The far plane has no vertices to carry the swells: the same waves, per pixel.
+    float ft = uTime * uWaveSpeed;
+    float fh = waveH(vWorldPos.xz, ft);
+    float fx = waveH(vWorldPos.xz + vec2(1.5, 0.0), ft);
+    float fy = waveH(vWorldPos.xz + vec2(0.0, 1.5), ft);
+    vec3 n = normalize(vec3(-(fx - fh) * uWaveHeight / 1.5, 1.0, (fy - fh) * uWaveHeight / 1.5));
+    float vWaveF = fh;
+    #else
     vec3 n = normalize(vNormal);
+    float vWaveF = vWave;
+    #endif
     vec3 viewDir = normalize(cameraPosition - vWorldPos);
 
-    float m = smoothstep(-1.0, 1.0, vWave);
+    float m = smoothstep(-1.0, 1.0, vWaveF);
     vec3 col = mix(uColorDeep, uColorShallow, m);
 
     // sky tint at grazing angles
     float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);
-    col = mix(col, vec3(0.62, 0.78, 0.9), fresnel * 0.5);
+    col = mix(col, uSkyColor, fresnel * 0.5);
 
     // sun glint
-    vec3 r = reflect(-uSunDir, n);
-    float glint = pow(max(dot(r, viewDir), 0.0), 80.0);
-    col += vec3(1.0, 0.95, 0.85) * glint * 0.8;
+    vec3 gn = n;
+    if (uGlintRipple > 0.0) {
+      vec2 q = vWorldPos.xz;
+      float ft2 = uTime * 1.3;
+      // Several crossing ripples, not a grid of them, so the path breaks up like glitter.
+      vec2 rp = 0.5 * vec2(
+        sin(dot(q, vec2(1.3, 0.8)) + ft2) + 0.7 * sin(dot(q, vec2(-0.7, 1.9)) - ft2 * 0.8) + 0.5 * sin(dot(q, vec2(2.3, -1.1)) + ft2 * 1.4),
+        sin(dot(q, vec2(0.9, -1.5)) - ft2) + 0.7 * sin(dot(q, vec2(1.7, 1.2)) + ft2 * 1.2) + 0.5 * sin(dot(q, vec2(-2.1, 0.6)) - ft2 * 0.7)
+      );
+      gn = normalize(n + vec3(rp.x, 0.0, rp.y) * uGlintRipple);
+    }
+    vec3 r = reflect(-uSunDir, gn);
+    float glint = pow(max(dot(r, viewDir), 0.0), uGlintPower);
+    col += uGlintColor * glint * uGlintStrength;
 
     // crest brighten
     col += pow(max(m - 0.6, 0.0), 2.0) * 0.35;
@@ -133,6 +197,12 @@ export function Ocean({
   waveSpeed = 0.6,
   segments = 160,
   follow = true,
+  glintColor = [1, 0.95, 0.85],
+  glintPower = 80,
+  glintStrength = 0.8,
+  glintRipple = 0,
+  skyColor = [0.62, 0.78, 0.9],
+  farSize = 14000,
 }: OceanProps) {
   const { unit, palette, ground } = useWorld()
   const deep = colorDeep ?? palette.waterDeep
@@ -141,6 +211,7 @@ export function Ocean({
   const w = size[0] * unit
   const d = size[1] * unit
   const meshRef = useRef<THREE.Mesh>(null)
+  const farRef = useRef<THREE.Mesh>(null)
 
   const uniforms = useMemo(
     () => ({
@@ -150,11 +221,19 @@ export function Ocean({
       uColorDeep: { value: new THREE.Color(deep) },
       uColorShallow: { value: new THREE.Color(shallow) },
       uSunDir: { value: new THREE.Vector3(...sunPosition).normalize() },
+      uGlintColor: { value: new THREE.Vector3(...glintColor) },
+      uGlintPower: { value: glintPower },
+      uGlintStrength: { value: glintStrength },
+      uGlintRipple: { value: glintRipple },
+      uSkyColor: { value: new THREE.Vector3(...skyColor) },
       uFogColor: { value: new THREE.Color('#ffffff') },
       uFogNear: { value: 1e6 },
       uFogFar: { value: 1e7 },
     }),
-    [waveHeight, waveSpeed, deep, shallow, sunPosition, unit],
+    // The colours, the sun and the glint are written each frame (below), so a change of time never rebuilds the
+    // material and its program: the dependencies are only what the shader's own constants come from.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [waveHeight, waveSpeed, unit],
   )
 
   const nodes = useNodeRenderer() ? waterNodes() : null
@@ -176,9 +255,34 @@ export function Ocean({
     [uniforms],
   )
   useEffect(() => () => glslMaterial.dispose(), [glslMaterial])
+  // The far plane: the same shader, its swells worked out per pixel, over the same uniforms.
+  const farMaterial = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        uniforms,
+        vertexShader: FAR_VERTEX,
+        fragmentShader: FRAGMENT,
+        defines: { FAR: '' },
+        transparent: true,
+      }),
+    [uniforms],
+  )
+  useEffect(() => () => farMaterial.dispose(), [farMaterial])
+  const live = { deep, shallow, sunPosition, glintColor, glintPower, glintStrength, glintRipple, skyColor }
+  const latest = useRef(live)
+  latest.current = live
 
   useFrame((state, delta) => {
     uniforms.uTime.value += delta
+    const now = latest.current
+    uniforms.uColorDeep.value.set(now.deep)
+    uniforms.uColorShallow.value.set(now.shallow)
+    uniforms.uSunDir.value.set(...now.sunPosition).normalize()
+    uniforms.uGlintColor.value.set(...now.glintColor)
+    uniforms.uGlintPower.value = now.glintPower
+    uniforms.uGlintStrength.value = now.glintStrength
+    uniforms.uGlintRipple.value = now.glintRipple
+    uniforms.uSkyColor.value.set(...now.skyColor)
     // Mirror the world's distance fog so the ocean horizon matches everything else.
     const fog = state.scene.fog
     if (fog && 'near' in fog) {
@@ -191,20 +295,33 @@ export function Ocean({
       meshRef.current.position.x = state.camera.position.x + (position?.[0] ?? 0)
       meshRef.current.position.z = state.camera.position.z + (position?.[2] ?? 0)
     }
+    if (farRef.current) {
+      farRef.current.position.x = follow ? state.camera.position.x : (position?.[0] ?? 0)
+      farRef.current.position.z = follow ? state.camera.position.z : (position?.[2] ?? 0)
+    }
   })
 
   const initX = follow ? 0 : (position?.[0] ?? 0)
   const initZ = follow ? 0 : (position?.[2] ?? 0)
 
   return (
-    <mesh
-      ref={meshRef}
-      position={[initX, y, initZ]}
-      rotation={[-Math.PI / 2 + rotation[0], rotation[1], rotation[2]]}
-    >
-      <planeGeometry args={[w, d, segments, segments]} />
-      <primitive object={nodeMaterial ?? glslMaterial} attach="material" />
-    </mesh>
+    <>
+      <mesh
+        ref={meshRef}
+        position={[initX, y, initZ]}
+        rotation={[-Math.PI / 2 + rotation[0], rotation[1], rotation[2]]}
+      >
+        <planeGeometry args={[w, d, segments, segments]} />
+        <primitive object={nodeMaterial ?? glslMaterial} attach="material" />
+      </mesh>
+      {farSize > 0 && !nodeMaterial && (
+        // Half a metre under the swells' troughs, drawn first, so the patch's wave-tops never meet it.
+        <mesh ref={farRef} position={[initX, y - 0.5 - waveHeight * unit, initZ]} rotation={[-Math.PI / 2, 0, 0]} renderOrder={-1} frustumCulled={false}>
+          <planeGeometry args={[farSize * unit, farSize * unit, 1, 1]} />
+          <primitive object={farMaterial} attach="material" />
+        </mesh>
+      )}
+    </>
   )
 }
 

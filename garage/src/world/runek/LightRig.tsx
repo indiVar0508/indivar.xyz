@@ -13,6 +13,10 @@ export interface LightRigProps {
   shadows?: boolean
   /** Half-extent of the shadow camera frustum, in units. */
   shadowRange?: number
+  /** Local: the night light's source. At night the directional light comes from `direction` (a unit vector toward the
+   *  moon) with the moon's tint, at `0.06 + 0.4 * light` (light, 0 to 1, by the moon's phase and height), where it would
+   *  otherwise come from the sun's below-the-horizon position at 0.08. */
+  moon?: { direction: Vec3; light: number }
 }
 
 // Sun tint across the day: warm at the horizon, near-white at noon, cool moonlight at night.
@@ -40,13 +44,15 @@ export function LightRig({
   groundColor = '#4a4030',
   shadows = true,
   shadowRange = 30,
+  moon,
 }: LightRigProps) {
   const sun = useSun()
   const e = sun.elevation
 
-  const position = sunPosition ?? sun.position
+  const byMoon = moon && !sun.day
+  const position = sunPosition ?? (byMoon ? (moon.direction.map((c) => c * 100) as Vec3) : sun.position)
   const color = sunColor ?? sunTint(sun.day, e)
-  const intensity = sunIntensity ?? (sun.day ? 0.3 + 1.4 * e : 0.08)
+  const intensity = sunIntensity ?? (sun.day ? 0.3 + 1.4 * e : byMoon ? 0.06 + 0.4 * moon.light : 0.08)
   const amb = ambient ?? (sun.day ? 0.18 + 0.22 * e : 0.1)
   const hemiIntensity = sun.day ? 0.25 + 0.45 * e : 0.15
 

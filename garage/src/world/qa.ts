@@ -1,3 +1,4 @@
+import { useThree } from '@react-three/fiber';
 import { useRapier } from '@react-three/rapier';
 import { useWorld } from '@runek/core';
 import { useEffect, useRef, type RefObject } from 'react';
@@ -19,11 +20,14 @@ export interface GarageWorldQa {
   worldTime: () => number;
   /** The height of the collision ground at (x, z), found by a ray down from 5 m (the car's body ignored), or null where there is none. */
   groundAt: (x: number, z: number) => number | null;
+  /** How many shader programs the renderer holds: it must not grow once the world is ready (nothing recompiles as the car drives). */
+  programs: () => number;
 }
 
 /** Exposes the physics world and the car (its handle in `car`) to tests while mounted inside the world's physics. */
 export function useWorldQa(car: RefObject<CarHandle | null>): void {
   const { world, rapier } = useRapier();
+  const gl = useThree((state) => state.gl);
   const hours = useWorld().time.hours;
   const time = useRef(hours);
   useEffect(() => {
@@ -48,12 +52,13 @@ export function useWorldQa(car: RefObject<CarHandle | null>): void {
         const hit = world.castRay(new rapier.Ray({ x, y: 5, z }, { x: 0, y: -1, z: 0 }), 50, true, undefined, undefined, undefined, car.current?.body);
         return hit ? 5 - hit.timeOfImpact : null;
       },
+      programs: () => gl.info.programs?.length ?? 0,
     };
     Object.assign(window, { garageWorld: hooks });
     return () => {
       delete (window as { garageWorld?: GarageWorldQa }).garageWorld;
     };
-  }, [world, rapier, car]);
+  }, [world, rapier, car, gl]);
 }
 
 /**
@@ -119,4 +124,24 @@ export function watchTile(scene: Object3D): void {
     queue: () => areaQa.queue(),
   };
   Object.assign(window, { garageArea: hooks });
+}
+
+/** What the night's lamps report for the hooks below. */
+export const nightQa = {
+  /** Lamp posts in the scene, over the tiles that are attached. */
+  instances: 0,
+  lights: () => ({ count: 0, assigned: 0, at: [] as [number, number][] }),
+};
+
+/** What tests read of the night, as `window.garageNight` (with `?qa`). */
+export interface GarageNightQa {
+  /** Lamp posts attached (they come with their tiles). */
+  lampInstances: () => number;
+  /** The real lights through runek's pool: how many there are, how many are held on a lamp, and where (x, z). */
+  lights: () => { count: number; assigned: number; at: [number, number][] };
+}
+
+if (QA) {
+  const hooks: GarageNightQa = { lampInstances: () => nightQa.instances, lights: () => nightQa.lights() };
+  Object.assign(window, { garageNight: hooks });
 }

@@ -32,6 +32,14 @@ Local changes, which `npx @runek/cli add --overwrite` would silently undo:
   instead of passed as a <shaderMaterial uniforms> prop. @react-three/fiber 9.8 copies that prop into records of
   its own, so the time and fog Ocean writes each frame never reached the material: the waves stood still and the
   fog never covered the sea.
+- Ocean.tsx (M2 N2): the glint's colour, tightness, strength and an optional ripple (`glintColor`, `glintPower`,
+  `glintStrength`, `glintRipple`) and the sky's tint (`skyColor`) are props, so the sea can show a cool moon path at
+  night; the colours, the sun and these are written to the uniforms each frame instead of rebuilding the material when
+  they change (one program however the time of day changes); and a flat far plane (`farSize`, default 14 km) under the
+  patch, shaded by the same fragment shader with its swells worked out per pixel, so the sea reaches the horizon when
+  the fog is far (the patch alone ends 200 m out). The TSL twin (nodes/water.ts) is unchanged and not used here.
+- LightRig.tsx (M2 N2): a `moon` prop, {direction, light}: at night the directional light comes from the moon's
+  direction, its strength following the moon's phase and height, instead of from the sun's position below the horizon.
 - nodes/uniforms.ts: a TypeScript parameter property rewritten as a plain field, with the same behaviour, since the
   garage's `erasableSyntaxOnly` rejects parameter properties.
 

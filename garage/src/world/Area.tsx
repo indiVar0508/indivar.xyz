@@ -5,11 +5,14 @@
 
 import { CuboidCollider, RigidBody, TrimeshCollider } from '@react-three/rapier';
 import { useFrame, useThree } from '@react-three/fiber';
-import { use, useEffect, useState, useSyncExternalStore, type RefObject } from 'react';
+import { use, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import type { Material, Mesh, Object3D } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { cached } from './cached';
+import { StreetLights, type LampState } from './components/StreetLights';
+import { night, type NightTier } from './night';
+import { lightWindows } from './windows';
 import { AREA_VERSION, checkAreaVersion, decodeCollision, TILE, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
 import { areaQa, watchTile } from './qa';
 import { ahead, createAttacher, createCounter, createStreamer, nearSet, timeoutSignal } from './streaming';
@@ -63,8 +66,10 @@ function shareMaterials(scene: Object3D): void {
     if (!mesh.isMesh) return;
     const material = mesh.material as Material;
     const first = shared.get(material.name);
-    if (!first) shared.set(material.name, material);
-    else if (first !== material) {
+    if (!first) {
+      shared.set(material.name, material);
+      if (material.name === 'building') lightWindows(material);
+    } else if (first !== material) {
       material.dispose();
       mesh.material = first;
     }
@@ -191,7 +196,34 @@ function releaseTiles(tiles: Iterable<Tile>): void {
 /** Where the car is and how fast it moves, [x, z, vx, vz]: the world writes it each frame; streaming goes nearest where it is heading first. */
 export type Focus = RefObject<[number, number, number, number] | null>;
 
+/** The materials whose meshes a far tile stops drawing: the road's own detail, and roofs, which at a distance, in fog or in
+ *  the dark, are the ground's colour. What stays is the ground (it hides the sea under the city), the buildings and the sea wall. */
+const FAR_DETAIL = new Set(['road', 'marking', 'pavement', 'barrier', 'roof']);
+/** How far (m, from the nearest edge of the tile) a tile still draws that detail: by night the city is seen across the bay;
+ *  by day the fog (180 m) has swallowed anything farther than this. Hundreds of draw calls a frame depend on it. */
+const DETAIL_RANGE = { day: 350, night: 900 };
+
 function TileView({ tile: { name, scene, surface, walls } }: { tile: Tile }) {
+  const detail = useMemo(() => {
+    const meshes: Mesh[] = [];
+    scene.traverse((object) => {
+      const mesh = object as Mesh;
+      if (mesh.isMesh && FAR_DETAIL.has((mesh.material as Material).name)) meshes.push(mesh);
+    });
+    return meshes;
+  }, [scene]);
+  const [centre] = useState(() => {
+    const [i, j] = name.split('_').map(Number);
+    return { x: (i! + 0.5) * TILE, z: (j! + 0.5) * TILE };
+  });
+  const hidden = useRef(false);
+  useFrame(({ camera }) => {
+    const [dx, dz] = [Math.max(0, Math.abs(camera.position.x - centre.x) - TILE / 2), Math.max(0, Math.abs(camera.position.z - centre.z) - TILE / 2)];
+    const far = Math.hypot(dx, dz) > (night.value > 0.5 ? DETAIL_RANGE.night : DETAIL_RANGE.day);
+    if (far === hidden.current) return;
+    hidden.current = far;
+    for (const mesh of detail) mesh.visible = !far;
+  });
   return (
     <group>
       <primitive object={scene} />
@@ -207,10 +239,10 @@ function TileView({ tile: { name, scene, surface, walls } }: { tile: Tile }) {
  * The area: the tiles near the spawn at once, and, once `streaming`, the rest as they arrive, nearest `focus` first, one
  * a frame (its shaders compiled before it joins the scene). A flat ground at y = 0 under the whole area catches a car
  * that outruns the streaming; walls and buildings come with their tiles. Suspends while the near tiles load; must sit
- * inside <DrivePhysics>. React Three Fiber never disposes a <primitive>, so the area lets its renderer go itself when
+ * inside <DrivePhysics>; with `lights`, each tile brings its streetlights. React Three Fiber never disposes a <primitive>, so the area lets its renderer go itself when
  * it unmounts, and aborts what is still loading.
  */
-export function Area({ streaming, focus }: { streaming: boolean; focus: Focus }) {
+export function Area({ streaming, focus, lights }: { streaming: boolean; focus: Focus; lights?: { state: LampState; tier: NightTier } }) {
   const { area: file, near } = useArea();
   const { gl, scene, camera } = useThree();
   const [streamed, setStreamed] = useState<Tile[]>([]);
@@ -269,8 +301,10 @@ export function Area({ streaming, focus }: { streaming: boolean; focus: Focus })
   // the one for the other. A tile that failed keeps it. Open sea (no tile) has none.
   const attached = new Set([...near, ...streamed].map(({ name }) => name));
   const pending = file.tiles.filter(({ i, j }) => !attached.has(tileName(i, j)));
+  const names = useMemo(() => [...near, ...streamed].map(({ name }) => name), [near, streamed]);
   return (
     <>
+      {lights && <StreetLights lamps={file.lamps} tiles={names} tier={lights.tier} state={lights.state} />}
       {pending.length > 0 && (
         <RigidBody type="fixed" colliders={false}>
           {pending.map(({ i, j }) => (

@@ -1,7 +1,7 @@
 import { useFrame, useThree } from '@react-three/fiber';
-import { resolveWorldTime, sunState, useSun, World } from '@runek/core';
+import { resolveWorldTime, sunState, useSun, useWorld, World, type Vec3 } from '@runek/core';
 import { Suspense, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { Object3D, SpotLight, type Group } from 'three';
+import { Color, Object3D, SpotLight, type Group } from 'three';
 import { audio } from '../audio/controller';
 import { engineLive } from '../audio/engineSound';
 import { DRIVE_IO, instantiateP60, P60_CONSTANT, p60Bytes } from '../engine/p60';
@@ -11,6 +11,10 @@ import type { Quality } from '../state/quality';
 import { abortLoads, Area, area, areaFiles, resetStreamFailures, spawnTile, useArea, useStreamFailures, type Focus } from './Area';
 import { cached } from './cached';
 import { Car, DrivePhysics, type CarHandle } from './Car';
+import { LampLights, createLampState, type LampState } from './components/StreetLights';
+import { Moon } from './components/Moon';
+import { liveHours, night, nightFactor, nightTier } from './night';
+import { moonSky, type MoonSky } from './sky/moonSky';
 import { driveIo } from './carPhysics';
 import { ChaseCamera } from './ChaseCamera';
 import { consumeActions, createKeys, createPad, createTouch, holdToTurn, mergeInputs, writeInputs, type PadState, type TouchState } from './input';
@@ -23,19 +27,35 @@ import { Hud, type Dash } from './ui/Hud';
 import { DEFAULT_SETTINGS, Settings, type DriveSettings, type TimeOfDay } from './ui/Settings';
 import { TouchControls } from './ui/TouchControls';
 
-/** The settings' times of day, as runek's `<World>` takes them: a pinned clock, or Mumbai's live one. */
-const CLOCKS: Record<TimeOfDay, { time?: string; timezone?: string }> = {
+/** The settings' times of day, as runek's `<World>` takes them: a pinned clock. Live's is worked out from the real sun (`liveHours`). */
+const CLOCKS: Record<TimeOfDay, { time?: string }> = {
   night: { time: '21:00' },
   day: { time: '16:00' },
-  live: { timezone: 'Asia/Kolkata' },
+  live: {},
 };
 
-// The fog ends inside the ocean patch (400 m, following the camera), so its edge is never seen.
-const FOG = { near: 40, far: 180 };
+/** A runek clock for hours 0 to 24: "HH:MM". */
+function clockOf(hours: number): { time: string } {
+  const minutes = Math.min(Math.floor(hours * 60), 24 * 60 - 1);
+  return { time: `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}` };
+}
+
+// By day the fog ends inside the ocean patch (400 m, following the camera), so its edge and the world's are never seen.
+// At night it reaches across the bay (3.5 km), so the necklace of lamps shows from afar, and the ocean's far plane, in the
+// same colours, goes on to the horizon; the camera's far plane (5 km) is past it.
+const FOG_DAY = { near: 40, far: 180 };
+const FOG_NIGHT = { near: 150, far: 3500 };
 const NIGHT_SKY = '#04060e'; // Sky's own night colour
 const DAY_HAZE = '#b8c4cf';
-// Ocean rebuilds its material when this array changes; its default is a new one every render.
-const SEA_SUN: [number, number, number] = [80, 30, 40];
+/** The camera's range: a near plane that keeps the road markings from z-fighting. By night it reaches 5 km, past the fog and the
+ *  moon; by day the fog hides everything past 180 m, so it stops at 600 m and the far tiles aren't drawn for nothing. */
+const CAMERA_NEAR = 0.25;
+const CAMERA_FAR = { day: 600, night: 5000 };
+// The sea's colours and the sky's tint on it, by day (the world's palette, and the shader's own tint) and by night.
+const SEA_NIGHT = { deep: new Color('#02060d'), shallow: new Color('#06121f') };
+const SKY_DAY: Vec3 = [0.62, 0.78, 0.9];
+const SKY_NIGHT: Vec3 = [0.04, 0.07, 0.13];
+const MOON_GLINT: Vec3 = [0.5, 0.68, 1.0];
 /** The headlights' brightness and reach (m). Their light doesn't fall off with distance inside the reach, so the road
  *  under the bumper camera isn't a glare and the road ahead isn't dark. */
 const HEADLIGHT = { intensity: 10, reach: 70 };
@@ -116,8 +136,17 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
   const [dash] = useState<Dash>(() => ({ kmh: 0, rpm: 0, gear: 0 }));
   const toggleCamera = useCallback(() => setSettings((settings) => ({ ...settings, camera: settings.camera === 'chase' ? 'bumper' : 'chase' })), []);
   const toggleSettings = useCallback(() => setSettingsOpen((open) => !open), []);
-  const clock = CLOCKS[settings.time];
+  // Live is read afresh each minute: its clock, how dark it is (through dusk), and the moon.
+  const tick = useMinute(settings.time === 'live');
+  const clock = useMemo(() => (settings.time === 'live' ? clockOf(liveHours(new Date())) : CLOCKS[settings.time]), [settings.time, tick]);
   const day = sunState(resolveWorldTime(clock).hours).day;
+  const { dark, moon } = useMemo(() => ({ dark: nightFactor(settings.time), moon: moonSky(settings.time) }), [settings.time, tick]);
+  const tier = useMemo(() => nightTier(quality, typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches), [quality]);
+  const [lampState] = useState<LampState>(createLampState);
+  const fog = useMemo(() => {
+    const color = new Color(DAY_HAZE).lerp(new Color(NIGHT_SKY), dark);
+    return { color: `#${color.getHexString()}`, near: FOG_DAY.near + (FOG_NIGHT.near - FOG_DAY.near) * dark, far: FOG_DAY.far + (FOG_NIGHT.far - FOG_DAY.far) * dark };
+  }, [dark]);
   const drawn = useCallback(() => {
     setStage('drawn');
     onReady?.();
@@ -156,21 +185,28 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
           {...clock}
           paused={stage === 'loading' || (stage === 'drawn' && !live)}
           lights={false}
-          fog={{ color: day ? DAY_HAZE : NIGHT_SKY, ...FOG }}
+          fog={fog}
+          lightBudget={{ point: tier.lights, spot: 0 }}
           dpr={quality === 'high' ? [1, 1.5] : [0.75, 1]}
           preserveDrawingBuffer={QA}
         >
+          {/* The sky's colour behind everything, and the fog's: Sky's own (attached to its wrapper, not the scene) leaves the canvas clear. */}
+          <color attach="background" args={[fog.color]} />
           <AroundCamera>
             <Sky />
           </AroundCamera>
-          <LightRig shadows={false} />
-          <Ocean position={[0, -0.6, 0]} sunPosition={SEA_SUN} />
+          <LightRig shadows={false} moon={{ direction: moon.direction, light: moon.light }} />
+          <Night target={dark} />
+          <CameraRange far={dark > 0.15 ? CAMERA_FAR.night : CAMERA_FAR.day} />
+          <Moon moon={moon} />
+          <Sea dark={dark} moon={moon} />
+          <LampLights count={tier.lights} state={lampState} />
           <FastShaders />
           <ReleaseDfgLut />
           <EarlyCompile />
           <DrivePhysics>
             <Suspense fallback={null}>
-              <Area streaming={stage === 'drawn' && !exiting} focus={focus} />
+              <Area streaming={stage === 'drawn' && !exiting} focus={focus} lights={{ state: lampState, tier }} />
               <Driving live={live} focus={focus} settings={settings} touch={touch} dash={dash} onCamera={toggleCamera} onSettings={toggleSettings} />
               <WorldReady onCompiled={() => setStage((now) => (now === 'loading' ? 'compiled' : now))} onDrawn={drawn} onFailed={setFailure} />
             </Suspense>
@@ -201,15 +237,25 @@ function EarlyCompile() {
   useEffect(() => {
     let mounted = true;
     const compile = (object: Object3D, target?: Object3D) => {
+      // A world whose context is already lost (it is on its way out) has nothing to compile on.
+      if (gl.getContext().isContextLost()) return Promise.resolve();
       const stand = new SpotLight();
       scene.add(stand);
       const done = gl.compileAsync(object, camera, target as typeof scene | undefined).catch(() => undefined);
       scene.remove(stand);
       return done;
     };
-    void compile(scene);
+    // The world's lights (runek's pool, and the streetlights' emitters) join the scene in this same commit, after this
+    // effect: compile once they have, or the programs of every lit material are made for another number of lights.
+    let frames = 0;
+    const withLights = () => {
+      if (!mounted) return;
+      if (!scene.getObjectByName('runek:lights') && frames++ < 30) return void requestAnimationFrame(withLights);
+      void compile(scene);
+    };
+    queueMicrotask(withLights);
     spawnTile().then(
-      (tile) => void (mounted && compile(tile.scene, scene)),
+      (tile) => void waitForLights(scene).then(() => void (mounted && compile(tile.scene, scene))),
       () => undefined,
     );
     return () => {
@@ -217,6 +263,78 @@ function EarlyCompile() {
     };
   }, [gl, scene, camera]);
   return null;
+}
+
+/** Resolves once runek's light pool is in the scene (or after a few frames, whatever the reason it isn't). */
+function waitForLights(scene: Object3D): Promise<void> {
+  return new Promise((resolve) => {
+    let frames = 0;
+    const check = () => (scene.getObjectByName('runek:lights') || frames++ >= 30 ? resolve() : void requestAnimationFrame(check));
+    check();
+  });
+}
+
+/** A number that goes up every minute while `on`: what makes Live's moon and dusk move. */
+function useMinute(on: boolean): number {
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (!on) return;
+    const timer = setInterval(() => setTick((now) => now + 1), 60_000);
+    return () => clearInterval(timer);
+  }, [on]);
+  return tick;
+}
+
+/** Drives the night factor the world's shaders read (`night`): at once the first time, then smoothly. */
+function Night({ target }: { target: number }) {
+  const first = useRef(true);
+  if (first.current) {
+    first.current = false;
+    night.value = target;
+  }
+  useFrame((_, dt) => {
+    night.value += (target - night.value) * Math.min(1, dt * 4);
+    if (Math.abs(target - night.value) < 0.002) night.value = target;
+  });
+  return null;
+}
+
+/** The camera's near and far planes (the world is 4 km across, and at night seen across the bay). */
+function CameraRange({ far }: { far: number }) {
+  const camera = useThree((state) => state.camera);
+  useLayoutEffect(() => {
+    Object.assign(camera, { near: CAMERA_NEAR, far });
+    camera.updateProjectionMatrix();
+  }, [camera, far]);
+  return null;
+}
+
+/**
+ * The sea, by the time of day: its palette by day, a dark one at night; the glint from the sun by day (as the sky draws it)
+ * and, at night, a cool path from the moon, tighter or broader with the moon's height.
+ */
+function Sea({ dark, moon }: { dark: number; moon: MoonSky }) {
+  const { palette } = useWorld();
+  const sun = useSun();
+  const colours = useMemo(() => {
+    const [deep, shallow] = [new Color(palette.waterDeep).lerp(SEA_NIGHT.deep, dark), new Color(palette.waterShallow).lerp(SEA_NIGHT.shallow, dark)];
+    return { deep: `#${deep.getHexString()}`, shallow: `#${shallow.getHexString()}` };
+  }, [palette, dark]);
+  const byMoon = dark > 0.5;
+  const skyTint = useMemo(() => SKY_DAY.map((c, k) => c + (SKY_NIGHT[k]! - c) * dark) as Vec3, [dark]);
+  return (
+    <Ocean
+      position={[0, -0.6, 0]}
+      colorDeep={colours.deep}
+      colorShallow={colours.shallow}
+      skyColor={skyTint}
+      sunPosition={byMoon ? moon.direction : sun.position}
+      glintColor={byMoon ? MOON_GLINT : undefined}
+      glintPower={byMoon ? 40 : 80}
+      glintStrength={byMoon ? (moon.visible ? 0.45 + 1.4 * moon.light : 0) : 0.8}
+      glintRipple={byMoon ? 0.09 : 0}
+    />
+  );
 }
 
 /**
