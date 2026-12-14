@@ -39,6 +39,20 @@ function QaDriveWorld({ quality }: { quality: Quality }) {
   return shown ? <DriveWorld quality={quality} onExit={leaveQaWorld} /> : null;
 }
 
+/**
+ * The loading screen over the open door. It reads the store's progress itself, so that App, the garage's canvas and the
+ * world are not re-rendered on every tick of it (EngineDock does the same for the Drive out button).
+ */
+function LoadingScreen({ onCancel }: { onCancel: () => void }) {
+  const worldProgress = useGarage((state) => state.worldProgress);
+  const coveredTop = useGarage((state) => state.coveredTop);
+  return (
+    <Suspense fallback={null}>
+      <WorldLoading progress={worldProgress} coveredTop={coveredTop} onCancel={onCancel} />
+    </Suspense>
+  );
+}
+
 /** Calls `onDrawn` once the canvas has drawn its first frame. */
 function Drawn({ onDrawn }: { onDrawn: () => void }) {
   const first = useRef(true);
@@ -67,13 +81,13 @@ export function App() {
   const mode = useGarage((state) => state.mode);
   const leftAt = useGarage((state) => state.leftAt);
   const reducedMotion = useGarage((state) => state.reducedMotion);
-  const worldProgress = useGarage((state) => state.worldProgress);
-  const coveredTop = useGarage((state) => state.coveredTop);
   // Each the Drive out (its leftAt) it happened for: the door is up; the world has drawn.
   const [doorUp, setDoorUp] = useState(-1);
   const [drawn, setDrawn] = useState(-1);
   const [arrived, setArrived] = useState(false);
   const [dark, setDark] = useState(false);
+  // The Drive out (its leftAt) the loading screen showed for.
+  const [loadingAt, setLoadingAt] = useState(-1);
 
   useEffect(() => {
     if (mode !== 'drive') return;
@@ -82,8 +96,14 @@ export function App() {
   }, [mode, leftAt, reducedMotion]);
 
   const out = mode === 'drive' && !arrived && doorUp === leftAt && drawn === leftAt;
-  // The door is up and the world has not drawn yet: the city is still coming in behind it.
-  const loading = mode === 'drive' && doorUp === leftAt && drawn !== leftAt;
+  // The door is up and the world has not drawn yet: the city is still coming in behind it. Latched while rendering, so
+  // the screen appears in the same frame as the open door.
+  const waiting = mode === 'drive' && doorUp === leftAt && drawn !== leftAt;
+  if (waiting && loadingAt !== leftAt) setLoadingAt(leftAt);
+  // Once it has shown for this Drive out it stays, under the darkening curtain, until `arrived` takes it away with the
+  // picture already black: unmounting it as the world draws would show the garage darkening for the curtain's fade. A
+  // world that had already drawn when the door came up never shows it (`waiting` never was, for this leftAt).
+  const loading = mode === 'drive' && !arrived && loadingAt === leftAt;
   useEffect(() => {
     if (!out) return;
     setDark(true);
@@ -148,11 +168,7 @@ export function App() {
         </>
       )}
       <Loader />
-      {loading && (
-        <Suspense fallback={null}>
-          <WorldLoading progress={worldProgress} coveredTop={coveredTop} onCancel={() => backToGarage()} />
-        </Suspense>
-      )}
+      {loading && <LoadingScreen onCancel={() => backToGarage()} />}
       <RadioDock />
       <div className={dark ? 'curtain is-dark' : 'curtain'} aria-hidden="true" />
     </>

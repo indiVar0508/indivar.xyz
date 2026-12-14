@@ -99,3 +99,33 @@ test('keeps the radio dock uncovered while the overlay shows', async ({ page }) 
   ).toBe(true);
   expect(errors).toEqual([]);
 });
+
+test('keeps the overlay up, under the curtain, until the drive is black: no flash of the garage', async ({ page }) => {
+  test.setTimeout(240_000);
+  const errors = await openGarage(page);
+  // One observer, before Drive out: records arrive in mutation order, so walking them in order says whether the curtain
+  // was black at the record that took the overlay away.
+  await page.evaluate(() => {
+    const state = { dark: !!document.querySelector('.curtain')?.classList.contains('is-dark'), atRemoval: null as boolean | null };
+    (window as unknown as { curtainAtOverlayRemoval: typeof state }).curtainAtOverlayRemoval = state;
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === 'attributes') state.dark = (record.target as Element).classList.contains('is-dark');
+        else {
+          for (const node of record.removedNodes) {
+            if (node instanceof Element && (node.matches('.loading') || node.querySelector('.loading') !== null)) state.atRemoval = state.dark;
+          }
+        }
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+  });
+  await slowTiles(page, 4_000);
+  await driveOutButton(page).click();
+  await expect(overlay(page)).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('body')).toHaveAttribute('data-world-ready', 'true', { timeout: 120_000 });
+  await expect(overlay(page)).toHaveCount(0);
+  const atRemoval = await page.evaluate(() => (window as unknown as { curtainAtOverlayRemoval: { atRemoval: boolean | null } }).curtainAtOverlayRemoval.atRemoval);
+  expect(atRemoval).toBe(true);
+  expect(errors).toEqual([]);
+});
