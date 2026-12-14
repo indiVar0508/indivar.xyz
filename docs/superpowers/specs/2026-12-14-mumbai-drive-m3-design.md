@@ -1,6 +1,6 @@
 # Mumbai drive M3: make it feel like Marine Drive
 
-**Status.** A draft for the owner's approval, written 2026-12-14. It builds on M2 (branch `garage-mumbai-m2`). Codex reviewed it as builder and critic the same day, and its points are folded in.
+**Status.** Approved by the owner on 2026-12-15 ("go ahead and implement"). Written 2026-12-14; it builds on M2 (branch `garage-mumbai-m2`). Codex reviewed it as builder and critic the same day, and its points are folded in.
 
 ## Why
 
@@ -117,7 +117,7 @@ If 4.5 s proves impossible, report the measured floor; don't tune the test to pa
 **Measure first.** Record absolute frame times on M2 before adding any effect. The diagnosis saw a 33.3 ms median frame after the reveal on the owner's machine.
 - Record the median and p95, per tier, while driving the waterfront once streaming has settled.
 - Keep the 350-draw-call and 600k-triangle ceilings.
-- Bloom and the sun shadow ship only where measured headroom allows. The frame-rate target is the owner's call; see Open question.
+- Bloom and the sun shadow ship only where measured headroom allows. The frame-rate target is settled at checkpoint 4; see The frame-rate question.
 
 **Presets:** Golden hour (new, default), Day, Night, and Live Mumbai time (the real sun and moon, as now).
 - **Golden hour:** a low sun (about 6–8° up) in the west, warm. Hazy Mumbai sky. The necklace lamps just switched on.
@@ -275,7 +275,7 @@ Cut the rendered land back to the wall. Derive all of these from the same shorel
 
 - The page freezes while loading, or hitches at the reveal or the teardown.
 - The handling fights the player by default, or the assists visibly yank the car.
-- Phones run under 30 fps on their tier. The desktop target is pending the owner's answer to the Open question.
+- Phones run under 30 fps on their tier, or desktop under a steady 40 fps (see The frame-rate question).
 - The garage chunk goes over 450 KB gzip (it's at 447). All new code loads with the drive.
 - Copyrighted textures, photos or models, game rips, or recreating any specific game's look.
 - Cold white or orange sodium lamps. The necklace is warm yellow LED.
@@ -339,9 +339,9 @@ Each checkpoint ends with everything green (unit, tsc, build, budgets, Playwrigh
 - **Seated people come into scope.** Walkers and joggers stay stretch goals.
 - **One convincing stretch before the whole city,** and the checkpoint order above.
 
-## Open question for the owner
+## The frame-rate question
 
-On the owner's laptop, frames already take about 33 ms (30 fps) after the reveal. If the richer look can't hold 60 fps there, which should the default be? Either a richer look at a steady 40 fps or so, or 60 fps with fewer effects (no sun shadows or bloom)?
+The owner approved the design without choosing between a richer look at a steady ~40 fps and 60 fps with fewer effects. Claude's call: nothing before checkpoint 4 depends on it, since bloom and the sun shadow only arrive there. At checkpoint 4 the owner gets measured numbers for both and picks. Until then, the default holds the frame rate: 60 fps where the machine reaches it, never below a steady 40 fps on desktop. Sun shadows and bloom are added only within that.
 
 ## Left to the builder
 
