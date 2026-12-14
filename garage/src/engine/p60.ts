@@ -27,7 +27,7 @@ export type P60Exports = {
 };
 
 /** Indexes for `p60_constant`. */
-export const P60_CONSTANT = { crankRadius: 0, rodLength: 1, compressionHeight: 2, valveLift: 3, valveDuration: 4, camBaseRadius: 5, idleRpm: 6, limitRpm: 7, tyreRadius: 8, shiftSeconds: 9, efficiency: 10, suspensionRest: 11, mass: 12, stoppedSpeed: 13, turnPedal: 14 } as const;
+export const P60_CONSTANT = { crankRadius: 0, rodLength: 1, compressionHeight: 2, valveLift: 3, valveDuration: 4, camBaseRadius: 5, idleRpm: 6, limitRpm: 7, tyreRadius: 8, shiftSeconds: 9, efficiency: 10, suspensionRest: 11, mass: 12, stoppedSpeed: 13, turnPedal: 14, frontBrake: 15, rearBrake: 16, stabilityBrake: 17 } as const;
 
 /** Where each value sits in a kinematics frame. Cylinder indexes are 0–7 for cylinders 1–8. */
 export const FRAME = {
@@ -66,6 +66,10 @@ export const FRAME = {
  *   the limiter or an upshift cuts it), the torque through the clutch (N·m), and backward (1 while the automatic box
  *   reverses: its pedals swap, and the accelerator held at a standstill turns the car round again). While driving, the
  *   engine sound follows rpm, load, gear, pedal, cut and clutch (`audio.follow`).
+ * - Assists (read after a step): each wheel's slip ratio (its tyre's, in the last sub-step), the service brake torque
+ *   each wheel actually gets after ABS (N·m), the traction control's drive-torque scale (0 cut, 1 full), and the
+ *   stability assist's corrective brake torque on each wheel (N·m). They are what the handling tests log to prove an
+ *   assist ramps rather than yanks.
  */
 export const DRIVE_IO = {
   throttle: 0,
@@ -93,7 +97,11 @@ export const DRIVE_IO = {
   cut: 49,
   clutch: 50,
   backward: 51,
-  length: 52,
+  slip: (wheel: number) => 52 + wheel,
+  brakeTorque: (wheel: number) => 56 + wheel,
+  traction: 60,
+  stabilityTorque: (wheel: number) => 61 + wheel,
+  length: 65,
 } as const;
 
 /** The gearbox behind the engine, from the crate (crates/p60/src/drivetrain.rs). */

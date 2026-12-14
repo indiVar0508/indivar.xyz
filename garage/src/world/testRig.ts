@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as RAPIER from '@dimforge/rapier3d/rapier.js';
-import type { P60Exports } from '../engine/p60';
+import { DRIVE_IO, type P60Exports } from '../engine/p60';
 import type { Vec3 } from '../math';
 import { CHASSIS, chassisMass, createCarSim, driveIo, REST_HEIGHT, STEP, stepCar, type CarSim } from './carPhysics';
 
@@ -42,7 +42,7 @@ const pageEngine = async (): Promise<P60Exports> => (await WebAssembly.instantia
  * A car on its wheels at rest height (raised by `drop`), facing +z, in a world with a flat 2 km floor unless `ground`
  * is false, and a pavement 0.15 m high from z = 10 on with `kerb`.
  */
-export async function rig({ drop = 0, ground = true, gravity = -9.81, kerb = false } = {}): Promise<Rig> {
+export async function rig({ drop = 0, ground = true, gravity = -9.81, kerb = false, assists = false } = {}): Promise<Rig> {
   const engine = await pageEngine();
   const world = new RAPIER.World({ x: 0, y: gravity, z: 0 });
   world.timestep = STEP;
@@ -53,6 +53,9 @@ export async function rig({ drop = 0, ground = true, gravity = -9.81, kerb = fal
   }
   const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setCanSleep(false).setCcdEnabled(true).setTranslation(0, REST_HEIGHT + drop, 0));
   const sim = createCarSim(engine, MARKERS);
+  // Set the fixture's assist explicitly: the crate's default is the assisted car (as the Settings page has it), but
+  // these tests measure the raw car unless they say otherwise (the handling driver writes it every step).
+  driveIo(sim)[DRIVE_IO.assists] = assists ? 1 : 0;
   // As @react-three/rapier builds the collider from its props: the shape, then its mass properties.
   const collider = world.createCollider(RAPIER.ColliderDesc.cuboid(...CHASSIS.half).setTranslation(...CHASSIS.centre), body);
   const mass = chassisMass(sim);

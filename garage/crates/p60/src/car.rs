@@ -46,10 +46,43 @@ const ROLLING_RESISTANCE: f32 = 0.015;
 const FRONT_INERTIA: f32 = 1.0;
 const REAR_INERTIA: f32 = AXLE_INERTIA / 2.0;
 
-/// Each wheel's brake torque at full pedal (N·m): enough to lock it, as there is no ABS. The handbrake works the rears.
-const FRONT_BRAKE: f32 = 3_000.0;
-const REAR_BRAKE: f32 = 2_000.0;
+/// Each wheel's brake torque at full pedal (N·m): enough to lock it without the assists. The handbrake works the rears.
+pub const FRONT_BRAKE: f32 = 3_000.0;
+pub const REAR_BRAKE: f32 = 2_000.0;
 const HANDBRAKE: f32 = 3_000.0;
+
+/// The assists (all only with `Inputs::assists` on). Everything they move ramps over at least `0.1 s`, so a step
+/// never changes one by more than a twelfth of its range; the blend lets switching the setting mid-corner fade out.
+const ASSIST_BLEND: f32 = 0.25;
+/// ABS: the least speed (m/s) it works at, and how long its brake torque takes to reach the friction circle's limit.
+/// It caps each wheel's service brake at the longitudinal force the tyre's lateral grip leaves (`MU · load` less what
+/// cornering is using), and lets go as the slip passes `ABS_SLIP`; the handbrake is not in this path.
+const ABS_SECONDS: f32 = 0.25;
+/// ABS lets go much faster than it takes hold: a wheel already sliding has to roll again within a step or two, while
+/// applying the brake gently is what keeps it from locking in the first place.
+const ABS_RELEASE_SECONDS: f32 = 0.1;
+/// The slip ratio (negative: the tread slower than the road) ABS holds a braked wheel at, and the band below it over
+/// which its brake is let go. Both are past the tyre's peak (0.1), where its force is still near the limit.
+const ABS_SLIP: f32 = -0.12;
+const ABS_BAND: f32 = 0.08;
+const ABS_SPEED: f32 = 1.5;
+/// Traction control: the rear slip ratios between which the drive torque is cut from full to nothing, and the least
+/// speed (m/s) it works at.
+const TRACTION_LOW: f32 = 0.12;
+const TRACTION_HIGH: f32 = 0.18;
+const TRACTION_SECONDS: f32 = 0.12;
+const TRACTION_SPEED: f32 = 2.0;
+/// The most the applied drive scale may move per second: a twelfth of its range in one 1/120 s step, so switching the
+/// assists off mid-cut can't jerk the axle even though its parts move on different clocks.
+const TRACTION_RAMP: f32 = 10.0;
+/// The stability assist: the most corrective brake torque one front wheel gets (N·m), how far the rear axle's slip
+/// angle must pass the front's (rad) before it calls it oversteer, and how long its torque cut and brake take to move.
+pub const STABILITY_BRAKE: f32 = 1_200.0;
+const OVERSTEER_MARGIN: f32 = 0.03;
+const OVERSTEER_BAND: f32 = 0.15;
+const STABILITY_SECONDS: f32 = 0.2;
+/// The automatic box holds its gear while the steering asks more than this share of the lock.
+const CORNER_STEER: f32 = 0.3;
 
 /// The viscous differential's locking torque, N·m per rad/s between the rear wheels.
 const LSD: f32 = 40.0;
@@ -250,8 +283,9 @@ impl AutoBox {
     }
 
     /// Chooses the gear for the pedals as `pedals` gives them (`go` drives, `stop` brakes), at the engine's speed and
-    /// the car's (m/s, forward positive).
-    pub fn choose(&mut self, drive: &mut Drivetrain, rpm: f32, speed: f32, go: f32, stop: f32, dt: f32) {
+    /// the car's (m/s, forward positive). `cornering` holds the gear: with the assists on, the box doesn't change up
+    /// while the steering asks much of the lock. It still changes down, so a kickdown works in a corner.
+    pub fn choose(&mut self, drive: &mut Drivetrain, rpm: f32, speed: f32, go: f32, stop: f32, dt: f32, cornering: bool) {
         if drive.reverse {
             self.backward = true;
         } else if drive.gear > 0 {
@@ -301,7 +335,7 @@ impl AutoBox {
                 let kicking = go >= KICKDOWN && lower < KICKDOWN_RPM;
                 if gear == 1 && !pressed && now < REST_RPM {
                     drive.shift_down();
-                } else if pressed && stop < PEDAL && now > up && gear < GEARS {
+                } else if pressed && stop < PEDAL && now > up && gear < GEARS && !cornering {
                     drive.shift_up();
                 } else if !sliding && (falling || kicking) {
                     drive.shift_down();
@@ -325,6 +359,20 @@ pub struct Car {
     brake: f32,
     handbrake: f32,
     lever: i32,
+    /// The assists are on, and how much they are blended in (0 with them off, 1 with them on; it ramps either way).
+    assists: bool,
+    blend: f32,
+    /// Each wheel's service brake torque after ABS (N·m); with the assists off the raw pedal's is used instead.
+    abs: [f32; 4],
+    /// The traction control's drive-torque scale, 1 full and 0 cut, and the stability assist's demand (0 to 1).
+    traction: f32,
+    /// The drive scale actually applied, after the stability cut and the assist blend, rate-limited as a whole.
+    traction_applied: f32,
+    stability: f32,
+    /// The stability assist acts (tests switch it off alone to compare matched runs).
+    stability_assist: bool,
+    /// The stability assist's corrective brake torque at each wheel (N·m): one outer front at a time.
+    stability_brake: [f32; 4],
 }
 
 impl Default for Car {
@@ -340,7 +388,46 @@ impl Car {
         engine.status = Status::Running;
         engine.rpm = IDLE_RPM;
         engine.drive.road = true;
-        Self { engine, wheels: [Wheel::default(); 4], steer: 0.0, auto: true, gearbox: AutoBox::default(), speed: 0.0, brake: 0.0, handbrake: 0.0, lever: 0 }
+        Self {
+            engine,
+            wheels: [Wheel::default(); 4],
+            steer: 0.0,
+            auto: true,
+            gearbox: AutoBox::default(),
+            speed: 0.0,
+            brake: 0.0,
+            handbrake: 0.0,
+            lever: 0,
+            assists: true,
+            blend: 0.0,
+            abs: [0.0; 4],
+            traction: 1.0,
+            traction_applied: 1.0,
+            stability: 0.0,
+            stability_assist: true,
+            stability_brake: [0.0; 4],
+        }
+    }
+
+    /// The service brake torque each wheel actually got after ABS (N·m), blended with the raw pedal as the setting
+    /// moves: what the page reads to show, and the handling tests read to prove the assist ramps rather than yanks.
+    pub fn brake_torque(&self) -> [f32; 4] {
+        core::array::from_fn(|i| {
+            let raw = (if i < RL { FRONT_BRAKE } else { REAR_BRAKE }) * self.brake;
+            // ABS only ever takes brake away from the pedal's demand: it can't add torque, and a released pedal (or
+            // the automatic box swapping the pedals into reverse) is zero on the very next step.
+            (raw + (self.abs[i] - raw) * self.blend).min(raw).max(0.0)
+        })
+    }
+
+    /// The traction control's drive-torque scale after blending: 1 is full torque, 0 is cut.
+    pub fn traction_scale(&self) -> f32 {
+        self.traction_applied
+    }
+
+    /// The stability assist's corrective brake torque at each wheel (N·m), after blending.
+    pub fn stability_torque(&self) -> [f32; 4] {
+        self.stability_brake.map(|torque| torque * self.blend)
     }
 
     /// Takes the engine over from the garage as it drives out: running at `rpm`, kept between idle and the limiter,
@@ -362,6 +449,7 @@ impl Car {
     /// the gearbox, and sets the pedals.
     pub fn prepare(&mut self, dt: f32, inputs: Inputs) {
         let dt = dt.clamp(0.0, MAX_STEP);
+        self.assists = inputs.assists;
         let aim = steering_lock(self.speed, inputs.assists) * inputs.steer.clamp(-1.0, 1.0);
         if inputs.assists {
             self.steer = aim;
@@ -370,10 +458,11 @@ impl Car {
         }
         let (throttle, brake) = (inputs.throttle.clamp(0.0, 1.0), inputs.brake.clamp(0.0, 1.0));
         self.auto = inputs.auto;
+        let cornering = inputs.assists && inputs.steer.abs() > CORNER_STEER;
         let drive = &mut self.engine.drive;
         if self.auto {
             let (go, stop) = self.gearbox.pedals(throttle, brake);
-            self.gearbox.choose(drive, self.engine.rpm, self.speed, go, stop, dt);
+            self.gearbox.choose(drive, self.engine.rpm, self.speed, go, stop, dt, cornering);
         } else {
             if inputs.shift != self.lever {
                 match inputs.shift {
@@ -413,20 +502,30 @@ impl Car {
     /// One sub-step: each tyre's force at its wheel's spin, then the wheels' new spins. Returns the tyres' forces.
     fn substep(&mut self, h: f32, contacts: &[Contact; 4], loads: &[f32; 4]) -> [(f32, f32); 4] {
         let mut tyres = [(0.0, 0.0); 4];
+        // Each tyre's slip angle at its wheel's spin, before the assists move this sub-step.
+        let mut angle = [0.0; 4];
         // How fast each tyre's torque on its wheel grows with the wheel's spin (N·m per rad/s). Adding h × this to the
         // wheel's inertia steps the spin implicitly against the tyre, so a light wheel on a stiff tyre stays stable.
         let mut stiffness = [0.0; 4];
-        // The torque the brakes and rolling resistance can put against each wheel's spin (N·m).
-        let mut friction = [0.0; 4];
         for i in 0..4 {
             let (contact, load, wheel) = (&contacts[i], loads[i], &mut self.wheels[i]);
-            let (ratio, angle) = slips(contact.forward_speed, contact.side_speed, wheel.spin * TYRE_RADIUS);
-            tyres[i] = tyre_force(ratio, angle, load);
+            let (r, a) = slips(contact.forward_speed, contact.side_speed, wheel.spin * TYRE_RADIUS);
+            angle[i] = a;
+            tyres[i] = tyre_force(r, a, load);
             let speed = contact.forward_speed.abs().max(BLEND_SPEED);
-            stiffness[i] = traction_slope(ratio, angle, load) * TYRE_RADIUS * TYRE_RADIUS / speed;
-            wheel.slip = if load > 0.0 { ratio } else { 0.0 };
-            let brakes = if i < RL { FRONT_BRAKE * self.brake } else { REAR_BRAKE * self.brake + HANDBRAKE * self.handbrake };
-            friction[i] = brakes + ROLLING_RESISTANCE * load * TYRE_RADIUS;
+            stiffness[i] = traction_slope(r, a, load) * TYRE_RADIUS * TYRE_RADIUS / speed;
+            wheel.slip = if load > 0.0 { r } else { 0.0 };
+        }
+        self.assist(h, contacts, loads, &angle, &tyres);
+        // The torque the brakes and rolling resistance put against each wheel's spin (N·m). The service brake is the
+        // raw pedal blended with ABS's own torque; the handbrake is separate, so ABS never touches it, and the
+        // stability assist adds its own on the outer front.
+        let mut friction = [0.0; 4];
+        let brakes = self.brake_torque();
+        let stability = self.stability_torque();
+        for i in 0..4 {
+            let handbrake = if i < RL { 0.0 } else { HANDBRAKE * self.handbrake };
+            friction[i] = brakes[i] + stability[i] + handbrake + ROLLING_RESISTANCE * loads[i] * TYRE_RADIUS;
         }
         for i in [FL, FR] {
             let inertia = FRONT_INERTIA + h * stiffness[i];
@@ -435,6 +534,86 @@ impl Car {
         }
         self.rear_axle(h, &tyres, &stiffness, &friction);
         tyres
+    }
+
+    /// Moves the assists on this sub-step: their blend in or out, ABS's brake torque at each wheel, the traction
+    /// control's drive scale, and the stability assist's demand and corrective brake torque. Every target moves at most
+    /// a fixed share of its range per second, so a 1/120 s step can't change one by more than a twelfth of its range.
+    fn assist(&mut self, h: f32, contacts: &[Contact; 4], loads: &[f32; 4], angle: &[f32; 4], tyres: &[(f32, f32); 4]) {
+        let toward = |current: f32, target: f32, most: f32| current + (target - current).clamp(-most, most);
+        let blending = if self.assists { 1.0 } else { 0.0 };
+        self.blend = toward(self.blend, blending, h / ASSIST_BLEND).clamp(0.0, 1.0);
+
+        // ABS: each wheel's brake is let go when its slip passes the target and reapplied as it rolls again. The
+        // torque it may put in is what the friction circle leaves for braking once the tyre's lateral force is paid
+        // for, so a wheel that is also cornering hard releases earlier and recovers instead of staying locked.
+        for i in 0..4 {
+            let front = i < RL;
+            let raw = (if front { FRONT_BRAKE } else { REAR_BRAKE }) * self.brake;
+            let moving = contacts[i].hit && contacts[i].forward_speed.abs() > ABS_SPEED && loads[i] > 0.0;
+            let target = if self.assists && self.brake > PEDAL && moving {
+                let lateral = tyres[i].1.abs();
+                let capacity = ((MU * loads[i]).powi(2) - lateral * lateral).max(0.0).sqrt() * TYRE_RADIUS;
+                // Full capacity while the wheel is at or above the target slip, nothing once it is ABS_BAND past it.
+                let feedback = ((self.wheels[i].slip - (ABS_SLIP - ABS_BAND)) / ABS_BAND).clamp(0.0, 1.0);
+                (capacity * feedback).min(raw)
+            } else {
+                raw
+            };
+            let range = if front { FRONT_BRAKE } else { REAR_BRAKE };
+            if !self.assists && self.blend == 0.0 {
+                self.abs[i] = raw;
+            } else {
+                let seconds = if target < self.abs[i] { ABS_RELEASE_SECONDS } else { ABS_SECONDS };
+                self.abs[i] = toward(self.abs[i], target, range * h / seconds).clamp(0.0, range);
+            }
+        }
+
+        // Traction control: a rear slip ratio beyond the low mark cuts the drive torque, fully by the high mark. In
+        // reverse the wheels spin the other way, so it reads the slip's sign from the direction the box is driving.
+        let reverse = self.engine.drive.reverse;
+        let rear_slip = if reverse { -self.wheels[RL].slip.min(self.wheels[RR].slip) } else { self.wheels[RL].slip.max(self.wheels[RR].slip) };
+        let driven = self.engine.pedal() > PEDAL && self.speed.abs() > TRACTION_SPEED;
+        let traction = if self.assists && driven {
+            ((TRACTION_HIGH - rear_slip) / (TRACTION_HIGH - TRACTION_LOW)).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+
+        // Stability: oversteer is the rear axle's slip angle past the front's and past the tyre's peak. It derives it
+        // from the wheels' own contact speeds, not from the body's sideslip.
+        let front = 0.5 * (angle[FL].abs() + angle[FR].abs());
+        let rear = 0.5 * (angle[RL] + angle[RR]);
+        let oversteer = self.assists
+            && self.stability_assist
+            && self.handbrake < PEDAL
+            && contacts[RL].hit
+            && contacts[RR].hit
+            && rear.abs() > PEAK_SLIP_ANGLE
+            && rear.abs() > front + OVERSTEER_MARGIN;
+        let demand = if oversteer {
+            ((rear.abs() - (front + OVERSTEER_MARGIN)) / OVERSTEER_BAND).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.stability = toward(self.stability, demand, h / STABILITY_SECONDS).clamp(0.0, 1.0);
+        let scale = toward(self.traction, traction.min(1.0 - self.stability), h / TRACTION_SECONDS).clamp(0.0, 1.0);
+        self.traction = scale;
+        // Rate-limit the scale the axle actually gets, as a whole: the traction and blend ramps moving at once could
+        // otherwise add up to more than a twelfth of the range in a step when the assists are switched off mid-cut.
+        let applied = 1.0 + (self.traction - 1.0) * self.blend;
+        self.traction_applied = toward(self.traction_applied, applied, h * TRACTION_RAMP).clamp(0.0, 1.0);
+
+        // Once the torque is cut, brake the outer front (the right in a left turn, where the rear's slip angle is
+        // negative) to bring the nose back round. Bounded, and ramped in and out over STABILITY_SECONDS.
+        let mut targets = [0.0; 4];
+        if self.assists && self.stability > 0.3 {
+            let wheel = if rear < 0.0 { FR } else { FL };
+            targets[wheel] = STABILITY_BRAKE * ((self.stability - 0.3) / 0.7).clamp(0.0, 1.0);
+        }
+        for i in 0..4 {
+            self.stability_brake[i] = toward(self.stability_brake[i], targets[i], STABILITY_BRAKE * h / STABILITY_SECONDS).clamp(0.0, STABILITY_BRAKE);
+        }
     }
 
     /// The rear wheels: the drivetrain turns the differential against both tyres, and the viscous coupling leans
@@ -450,6 +629,7 @@ impl Car {
             load += (friction[RL] + friction[RR]) * self.engine.drive.wheel.signum();
         }
         let inertia = AXLE_INERTIA + h * (stiffness[RL] + stiffness[RR]);
+        self.engine.drive_scale = self.traction_scale();
         self.engine.step_road(h, Axle { inertia, load });
         let drive = &mut self.engine.drive;
         let carrier = drive.clutch * drive.ratio() * EFFICIENCY;
@@ -688,16 +868,180 @@ mod tests {
     }
 
     #[test]
-    fn hard_braking_at_100_kmh_locks_the_wheels() {
+    fn hard_braking_without_the_assists_locks_the_wheels() {
         let (mut car, mut rig) = rolling(100.0 / 3.6, 3);
         let mut locked = None;
-        drive(&mut car, &mut rig, Inputs { brake: 1.0, ..AUTO }, 0.5, |car, rig, _| {
+        drive(&mut car, &mut rig, Inputs { brake: 1.0, assists: false, ..AUTO }, 0.5, |car, rig, _| {
             if locked.is_none() && car.wheels.iter().all(|wheel| wheel.spin == 0.0) {
                 locked = Some(rig.speed);
             }
         });
         let ground = locked.expect("all four wheels lock");
         assert!(ground > 20.0, "locked with the ground at {ground} m/s");
+    }
+
+    #[test]
+    fn the_abs_keeps_every_wheel_rolling_under_full_braking_and_stops() {
+        let (mut car, mut rig) = rolling(100.0 / 3.6, 3);
+        let mut worst = 0.0f32;
+        let mut checked = false;
+        drive(&mut car, &mut rig, Inputs { brake: 1.0, auto: false, ..AUTO }, 3.5, |car, rig, _| {
+            if rig.speed > 2.0 {
+                checked = true;
+                for wheel in &car.wheels {
+                    worst = worst.min(wheel.slip);
+                }
+            }
+        });
+        assert!(checked, "the car was still moving");
+        assert!(worst > -0.2, "a wheel locked: slip ratio {worst}");
+        assert!(rig.speed.abs() < STOPPED_SPEED, "stopped at {} m/s", rig.speed);
+    }
+
+    #[test]
+    fn the_handbrake_still_locks_the_rears_with_the_assists_on() {
+        let (mut car, mut rig) = rolling(60.0 / 3.6, 3);
+        let mut rear = 0.0f32;
+        drive(&mut car, &mut rig, Inputs { handbrake: 1.0, ..AUTO }, 0.6, |car, _, _| {
+            rear = rear.min(car.wheels[RL].slip.min(car.wheels[RR].slip));
+        });
+        assert!(rear < -0.8, "the handbrake locked the rears: slip ratio {rear}");
+    }
+
+    #[test]
+    fn traction_control_holds_the_rear_slip_from_a_roll() {
+        let (mut car, mut rig) = rolling(20.0 / 3.6, 1);
+        let manual = Inputs { throttle: 1.0, auto: false, ..AUTO };
+        let mut rear = 0.0f32;
+        let mut seconds = 0.0;
+        drive(&mut car, &mut rig, manual, 2.0, |car, _, _| {
+            seconds += 1.0 / HZ;
+            if seconds > 0.2 {
+                rear = rear.max(car.wheels[RL].slip.max(car.wheels[RR].slip));
+            }
+        });
+        assert!(rear <= 0.15, "the rears spun to a slip ratio of {rear}");
+    }
+
+    #[test]
+    fn switching_the_assists_off_never_moves_the_applied_drive_scale_more_than_a_twelfth_in_a_step() {
+        // Lightly loaded wheels at 8 m/s with the rears spinning: the traction control is cutting hard, then the
+        // assists are switched off. The scale the axle actually gets must not jump even though its parts move apart.
+        let mut car = Car::new();
+        car.assists = true;
+        car.blend = 1.0;
+        car.speed = 8.0;
+        car.engine.set_pedal(1.0);
+        car.wheels[RL].slip = 0.3;
+        car.wheels[RR].slip = 0.3;
+        let contacts = [contact(0.002, 8.0, 0.0); 4];
+        let loads = [200.0; 4];
+        let angle = [0.0; 4];
+        let tyres = [(0.0, 0.0); 4];
+        for _ in 0..240 {
+            car.assist(1.0 / HZ, &contacts, &loads, &angle, &tyres);
+        }
+        assert!(car.traction_scale() < 0.05, "the cut settled at {}", car.traction_scale());
+        car.assists = false;
+        let mut last = car.traction_scale();
+        let mut most = 0.0f32;
+        for _ in 0..240 {
+            car.assist(1.0 / HZ, &contacts, &loads, &angle, &tyres);
+            let now = car.traction_scale();
+            most = most.max((now - last).abs());
+            last = now;
+        }
+        assert!(most <= 1.0 / 12.0 + 1e-4, "the applied scale moved {most} in one step");
+        assert!((last - 1.0).abs() < 1e-4, "back to full: {last}");
+    }
+
+    #[test]
+    fn the_stability_brake_reverses_sides_without_flipping_whole_in_a_step() {
+        let mut car = Car::new();
+        car.assists = true;
+        car.blend = 1.0;
+        let contacts = [contact(0.02, 20.0, 0.0); 4];
+        let loads = [3000.0; 4];
+        let tyres = [(0.0, 0.0); 4];
+        // The rear axle is well past the front and the tyre's peak: oversteer one way...
+        let mut angle = [0.0; 4];
+        angle[RL] = 0.2;
+        angle[RR] = 0.2;
+        for _ in 0..240 {
+            car.assist(1.0 / HZ, &contacts, &loads, &angle, &tyres);
+        }
+        let one = car.stability_torque();
+        assert!(one[FL] > 1000.0 && one[FR] == 0.0, "brakes the left front: {one:?}");
+        // ...then the other. Each wheel ramps, so the signed differential crosses over small rather than swapping.
+        let mut last = one;
+        let mut most = 0.0f32;
+        angle[RL] = -0.2;
+        angle[RR] = -0.2;
+        for _ in 0..240 {
+            car.assist(1.0 / HZ, &contacts, &loads, &angle, &tyres);
+            let now = car.stability_torque();
+            let before = last[FL] - last[FR];
+            let after = now[FL] - now[FR];
+            most = most.max((after - before).abs());
+            last = now;
+        }
+        assert!(last[FR] > 1000.0 && last[FL] == 0.0, "brakes the right front: {last:?}");
+        assert!(most <= STABILITY_BRAKE / 6.0 + 1e-3, "the differential moved {most} in one step");
+    }
+
+    #[test]
+    fn from_matched_state_only_the_stability_assist_applies_a_corrective_torque() {
+        // Two identical cars, the same contacts and the same oversteer; the only difference is the stability assist.
+        let mut on = Car::new();
+        let mut off = Car::new();
+        for car in [&mut on, &mut off] {
+            car.assists = true;
+            car.blend = 1.0;
+        }
+        off.stability_assist = false;
+        let contacts = [contact(0.02, 20.0, 0.0); 4];
+        let loads = [3000.0; 4];
+        let tyres = [(0.0, 0.0); 4];
+        let mut angle = [0.0; 4];
+        angle[RL] = 0.2;
+        angle[RR] = 0.2;
+        for _ in 0..240 {
+            on.assist(1.0 / HZ, &contacts, &loads, &angle, &tyres);
+            off.assist(1.0 / HZ, &contacts, &loads, &angle, &tyres);
+        }
+        let assisted = on.stability_torque();
+        let plain = off.stability_torque();
+        assert!(assisted.iter().any(|&torque| torque > 1000.0), "corrects: {assisted:?}");
+        assert!(plain.iter().all(|&torque| torque == 0.0), "no assist: {plain:?}");
+    }
+
+    #[test]
+    fn the_box_holds_its_gear_in_a_corner_but_kicks_down() {
+        let mut drive = Drivetrain::default();
+        drive.road = true;
+        drive.gear = 2;
+        drive.wheel = 40.0 / TYRE_RADIUS;
+        drive.locked = true;
+        let mut gearbox = AutoBox::default();
+        gearbox.choose(&mut drive, 8000.0, 40.0, 1.0, 0.0, 1.0 / HZ, true);
+        assert_eq!(drive.gear, 2, "held 2nd in the corner");
+        drive.shift = 0.0;
+        gearbox.choose(&mut drive, 8000.0, 40.0, 1.0, 0.0, 1.0 / HZ, false);
+        assert_eq!(drive.gear, 3, "changed up on the straight");
+
+        let mut drive = Drivetrain::default();
+        drive.road = true;
+        drive.gear = 3;
+        drive.wheel = 30.0 / TYRE_RADIUS;
+        drive.locked = true;
+        let mut gearbox = AutoBox::default();
+        let kickdown = Inputs { throttle: 1.0, steer: 1.0, ..AUTO };
+        for _ in 0..2 {
+            gearbox.choose(&mut drive, 4000.0, 30.0, kickdown.throttle, 0.0, 1.0 / HZ, true);
+            drive.shift = 0.0;
+            drive.locked = true;
+        }
+        assert!(drive.gear < 3, "kicks down in the corner: {}", drive.gear);
     }
 
     fn contact(compression: f32, forward: f32, side: f32) -> Contact {
@@ -841,14 +1185,14 @@ mod tests {
         let (mut car, mut rig) = rolling(160.0 / 3.6, 4);
         let allowed = |car: &Car, rig: &Rig| car.gear() < 1 || road_revs(rig.speed, car.gear() as usize) <= LIMIT_RPM;
         let mut locked = false;
-        drive(&mut car, &mut rig, Inputs { brake: 1.0, ..AUTO }, 0.7, |car, rig, _| {
+        drive(&mut car, &mut rig, Inputs { brake: 1.0, assists: false, ..AUTO }, 0.7, |car, rig, _| {
             locked |= car.wheels[RL].spin == 0.0 && car.wheels[RR].spin == 0.0;
             assert!(allowed(car, rig), "braking: gear {} at {} m/s", car.gear(), rig.speed);
         });
         assert!(locked, "the rears lock");
         // Off the brake and flat out: the rears roll again and the drivetrain doesn't drag them back into a slide.
         let (mut seconds, mut rolling_again) = (0.0, None);
-        drive(&mut car, &mut rig, Inputs { throttle: 1.0, ..AUTO }, 2.0, |car, rig, _| {
+        drive(&mut car, &mut rig, Inputs { throttle: 1.0, assists: false, ..AUTO }, 2.0, |car, rig, _| {
             seconds += 1.0 / HZ;
             assert!(allowed(car, rig), "flat out: gear {} at {} m/s", car.gear(), rig.speed);
             let slip = car.wheels[RL].slip.min(car.wheels[RR].slip);
