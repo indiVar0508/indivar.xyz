@@ -72,13 +72,17 @@ Checkpoints 2–4 get their own plans, written once this one is done.
 
 ## Order and tracks
 
-- **P0 runs first and alone.** The baseline must be measured on M2, on a quiet machine.
-- **Then four tracks run in parallel,** at most two pi tasks at a time:
-  - Handling: H1, then H2. H3 can run alongside either.
-  - Loading: L1, then L2, then L3.
-  - Light: G1, then G2, then V1.
-  - Sea face: S1, then S2.
-- **Measurements run alone.** No other build or test runs during perf-harness measurements or the frame-time project.
+Most tasks touch `DriveWorld.tsx`, `Settings.tsx` or the Ocean, so tasks run in waves of two that share as little as possible. Each task keeps its logic in its own module and wires it into `DriveWorld.tsx` in as few lines as it can. Claude rebases each finished task onto the current branch, resolves conflicts and reruns the affected checks before fast-forwarding.
+
+1. **P0, alone.** The baseline is measured on M2, on a quiet machine.
+2. **H1 and S1.** The crate and inputs; the bake.
+3. **H2 and L1.** The crate; the loading path in `App.tsx` and the loading UI.
+4. **H3 and G1.** The camera; the sky, the presets and the lamps.
+5. **G2 and V1.** Fog and draw distance; vehicle shadows and lights.
+6. **L2 and S2.** Compiling after G1 and V1 have settled the materials; choosing the view once H3, S1, G1, G2 and V1 are in.
+7. **L3, alone at the end,** with the final timing gates.
+
+Measurements, the frame-time project and every timing gate run with nothing else running.
 
 ## Tasks
 
@@ -445,6 +449,93 @@ If a target can't be met, report the floor with its breakdown. Don't tune the te
 - **The full suite:** unit, tsc, build, check:bundle, and Playwright desktop, phone and frame, plus the perf harness against the baseline and the targets.
 - **Codex** critiques the screenshots (golden hour, Day, Night, phone) against the spec's success picture, and reviews the branch's code. There is one fix round.
 - **The owner** gets a preview to try, and the screenshots.
+
+## Corrections from Codex's critique (2026-12-15)
+
+Codex checked the plan against the code. Where these notes and a task above disagree, the notes win. File references are under `garage/`.
+
+**P0**
+- Pin `?quality=high` (desktop) or `?quality=low` (phone): it works without `?qa` (`src/qa.ts`). Otherwise the garage drops its tier after 2 s idle (`src/state/quality.ts`, `FrameMonitor.tsx`).
+- Record the drawing-buffer size (runek adapts DPR) and the GPU renderer string. Reject a run on software rendering, the wrong tier or size, a failed request, a missing boundary or a car that doesn't move.
+- Keyboard listeners mount only once the drive is live (`DriveWorld.tsx`), so a key held earlier is lost. Press W when `.drive-dash` appears, and time `interactive` from the first positive `.drive-speed b` after it. Record ready, reveal and response separately.
+- Without `?qa` there is no streaming queue to read. Count the tile responses (`.glb`, `.col`) against area.json, then require 3 s without a request.
+- On M2 the 12 s wait is only an idle control; M2 has no idle prefetch. Name it so.
+- rAF gaps can miss compositor stalls. Install observers before the click, keep every run's worst gaps, and once per case confirm with a Chromium trace (`Tracing` via CDP, frame events). Take no screenshots while measuring.
+- Frames: a fixed reference drive (the M2 start, traffic Low, W 4 s then coast 6 s), asserting that the car moved at least 40 m. Golden hour is compared with Day's baseline, Live with Night's.
+
+**H1**
+- The wasm ABI is in `crates/p60/src/lib.rs` (the input layout, its initialisation, decoding and publishing). An extra input slot must be added through all of them, and the `AUTO` fixture in `car.rs`'s tests updated.
+- `npm run build:wasm` also writes `crates/p60/wasm-source.sha256`, which `src/engine/p60.test.ts` checks. Commit both.
+- `input.ts` merges sources per axis: the pedals take the maximum, steering the source that moved last, and shifts are consumed once. Ramp the keyboard source itself, once per fixed step, before merging; keep that arbitration. With assists off, every new behaviour is bypassed, ramps included.
+- Lateral acceleration: the change in WORLD velocity over 5 steps, projected on the body's side axis, divided by 5·STEP, with the turn's sign normalised. Require a non-zero steady value before computing the 63%.
+- Write the tests first and record their numbers on the unchanged crate with the same driver: that is test 9's baseline. Bound every speed-reaching loop and assert the entry speed.
+- Test 6 can't hold 2nd gear on the automatic box at 40 km/h (it kicks down). Use the manual gearbox in 2nd, assert the gear, keep full steer through the throttle phase, and test kickdown separately.
+- Add from the spec: a slalom (cones 20 m apart at 60 km/h, keys-only driver, |β| ≤ 6°), straight-line braking from 100 km/h (stops; |β| ≤ 3°), and recovery (a handbrake-provoked slide at 60 km/h settles to |β| ≤ 3° within 1.5 s of release).
+
+**H2**
+- H1's manoeuvres don't brake, so H2 adds tests that each fail before its assist exists: ABS (slip stays above about −0.2 under full brake from 100 km/h; the handbrake still locks the rears), traction control (rear slip at most about 0.15 at full throttle from 20 km/h), no upshift mid-corner, kickdown still works, the stability assist (a provoked oversteer settles faster with it than without), smooth intervention (no assist's torque changes by more than 1/12 of its range per step), and switching assists while one is acting.
+- Apply each control in the real wheel and axle torque path, on the substep time. Keep the handbrake's torque separate.
+
+**H3**
+- Exponential damping and shortest-angle wrapping already exist in `ChaseCamera.tsx`. Read the velocity from `CarHandle.body` (`Car.tsx`). Runek's field of view is 60°. Keep teleport and reverse behaviour, and restore the bumper camera's field of view.
+- Frame-rate independence: one timestamped trajectory, the same initial state and the same end time, sampled at 30 and 144 fps. Test a held heading step separately from a moving target.
+
+**L1**
+- The overlay waits on the 2 s door animation, the lazy world import and area.json (`src/App.tsx`, `src/scene/departure.ts`, `ui/WorldLoading.tsx`). The visible answer within 100 ms is the door starting, with the button pressed. The door then runs with no frame gap over 100 ms, and the staged progress shows from the door's end, or earlier if a small indicator fits.
+- Render that indicator outside the lazy world boundary, keep the engine-start gesture, and ignore callbacks from a previous trip.
+- Progress is a pure reducer with unit tests (stage order, never backwards). The e2e holds the tile downloads with route interception to see each stage.
+- L1 defines the progress events; L2 and L3 emit their detailed ones.
+- There is no separate world manifest, and `Area.tsx` already fetches the whole near set on intent. Reuse that cache.
+
+**L2**
+- The drive's car shares the garage's images: one cached GLB (`src/car/useCarRig.ts`, `Car.tsx`), and the raw assets and KTX tools aren't in a fresh worktree. So make the drive's GPU copies from the KTX2 mip chain starting one level down (`mipmaps.slice(1)`, 1024²). This replaces the plan's "at the source".
+- `?qa` turns on synchronous shader diagnostics (`src/dfgLut.ts`). Take the inventory there; time production separately.
+- Without `KHR_parallel_shader_compile`, three reports programs ready at once. Check for first-use stalls.
+- Use the browser's rAF while the World is paused. Don't let the early and the full compiles overlap. Compile representative meshes against the final scene.
+- L2's timing window ends before the garage teardown.
+
+**L3**
+- `forceContextLoss` is R3F's, triggered by unmounting at `src/App.tsx`. Schedule the unmount itself.
+- If the garage stays mounted, `reveal.spec` and `drive.spec` (one canvas) must change to "one visible rendering canvas and a bounded context count". `leak.spec` must count the garage's contexts too.
+- A snapshot must be taken in the frame it renders, since production doesn't preserve the drawing buffer.
+- Idle prefetch can beat the failure and slow-network routes the tests install after opening the garage. Install them before navigation. Cover Data Saver beyond the idle delay, and 2G/3G.
+
+**G1**
+- In three r186, Lambert does take diffuse light from the environment, but no reflections. Traffic is Lambert; the car's paint and glass are already physical (`src/car/paint.ts`). Convert traffic only if the screenshots justify it.
+- Runek's clock can't place the sun anywhere (its sun state fixes one axis). Give Sky, LightRig and the Ocean one shared, explicit sun direction and moon direction.
+- **The start faces 029° (north-north-east).** A golden-hour sun at 245–295° is to the left or behind-left. Then it front-lights the Art Deco row on the right and Malabar Hill ahead, as the spec's picture says, while the sea on the left is lit from beside. Pick the azimuth within 245–295° from screenshots.
+- **Night's moon stays ahead and to the left, over the bay** (M2 placed it at 357° for this reason; `sky/moonSky.ts`), low enough for its path to lie on the bay seen from the start. The spec's 240–270° was for the open sea, not this view.
+- An environment map changes program keys, so make one of a fixed format and size before compiling, and keep it for every preset. Keep the sky and stars mounted.
+- Count real `linkProgram` calls per world context (the hook in `reveal.spec.ts`), not program totals. Switch presets after streaming has settled, check the car keeps moving, time the switches without `?qa`, and pin Live's date.
+- Update `drive.spec.ts`' settings checks, select Night explicitly in `night.spec.ts`, and update `sky/moonSky.test.ts` and `ui/loadingTime.ts`.
+- Also from the spec: the necklace becomes warm yellow LED (about 2200–2700 K), not sodium (`components/StreetLights.tsx`); Day's sea is a desaturated blue-green. Lamp brightness depends on the preset, not on the fog or the daylight factor.
+
+**G2**
+- The detail cutoff is 350 m by day and 450 m at night (`Area.tsx`), lamp blocks stop at 600 m by day (`StreetLights.tsx`), and the ocean's near patch reaches only 200 m from the camera along each axis (`runek/Ocean.tsx`). Reconcile each with the new fog on its own; don't extend all night geometry to the horizon.
+- three's fog uses view-space depth, the Ocean radial distance. Make them agree.
+- No pop: log each mesh's visibility changes with the fog's opacity at the nearest visible geometry, rather than sampling screenshots.
+
+**V1**
+- The headlight already exists, at zero by day (`DriveWorld.tsx`), and traffic already has instanced running and brake lights (`traffic/Traffic.tsx`). Reuse both.
+- Draw the shadows from the final drawn poses, including bumped and distant vehicles. The brake lights follow the effective brake, after the reverse pedal swap.
+- High traffic isn't offered on low quality: assert High on desktop and Medium on the phone. Sample the peak draw calls and triangles through a drive, and assert the shadows' instance count and their two-call limit.
+
+**S1**
+- New material classes must be added to `src/world/manifest.ts` and `tools/world/tiles.ts`, or the tile GLB silently drops them. The land masks come from `tools/world/measure.ts`, which hard-codes the area version.
+- Replace the existing shore, pavement and wall on the stretch. Render and collision come from one continuous boundary. Check the emitted GLB and col files.
+- A version bump touches `carPhysics.test.ts`, `format.test.ts`, `areaFile.test.ts`, `manifest.test.ts` and `drive.spec.ts`.
+- Rewrite `coast.spec`: pick a non-near tile at run time, prove the car approaches and is stopped by the real wall, then check the tile attached. Masks are 8 m cells, so allow a tolerance of one cell.
+
+**S2**
+- `spawn.ts` walks the centreline and has no lane choice; add one. `tools/world/lamps.ts` lists the sea-side ways. `tools/shot.ts` hangs on `?qa&drive`.
+- Coverage: a `?qa` pass with depth-tested, opaque flat colours, without fog or tone mapping, with occluders kept and the waves frozen, measured in the first visible second. Separate bands for water, the revetment (the tetrapods' stand-in) and a foam band at the waterline. Each has a positive floor on both screen shapes.
+- Apply each candidate before the near set is chosen and traffic is seeded. Keep traffic on when checking the clearance. Update `spawn.test.ts`, `bake.test.ts`, `Area.test.ts` and `drive.spec.ts`.
+
+**Close**
+- `frametime.spec.ts` skips without `GARAGE_FRAME_BASELINE_MS`: supply it from P0. Run the frame projects with `--workers=1 --no-deps` after desktop and phone.
+- Frame-time gates are absolute: desktop high holds a steady 40 fps or better; the phone tier holds 30 fps or better (spec, anti-goals). If M2 already misses them, say so.
+- Transfer budget: new assets add at most about 3 MB on desktop and 1.5 MB on phones.
+- The curtain (z-index 45) covers the radio dock (30) while it fades. Check the dock during the fade, especially if L1 uses the curtain.
 
 ## Delegation
 
