@@ -43,6 +43,8 @@ async function slowTiles(page: Page, ms: number): Promise<void> {
 
 const driveOutButton = (page: Page) => page.getByRole('button', { name: 'Drive out', exact: true });
 const overlay = (page: Page) => page.locator('.loading');
+/** The drive world's own chunk: the built JS under /assets/ whose name starts with `world-`. */
+const WORLD_CHUNK = /\/assets\/world-[^/]*\.js(\?[^/]*)?$/;
 /** The Queen's Necklace's kind 0 lamps in the area: one dot each. */
 const NECKLACE = 130;
 
@@ -98,6 +100,37 @@ test('keeps the radio dock uncovered while the overlay shows', async ({ page }) 
     }),
   ).toBe(true);
   expect(errors).toEqual([]);
+});
+
+test('goes back to the garage, not the page, when the world chunk fails after the door is up, and drives out on the next try', async ({ page }) => {
+  test.setTimeout(300_000);
+  const errors = await openGarage(page);
+  await page.getByRole('button', { name: 'Most Wanted radio' }).click();
+  await expect(page.locator('.radio')).toBeVisible();
+  // Held back until the door is up (2 s) and the loading screen is waiting on the same chunk: a hover over Drive
+  // out prefetches it, so the request is already in flight.
+  let blocked = true;
+  await page.route(WORLD_CHUNK, async (route) => {
+    if (!blocked) return route.continue();
+    await page.waitForTimeout(4_000);
+    await route.abort('failed').catch(() => undefined);
+  });
+  await driveOutButton(page).click();
+  // The world's own failure: the garage, its canvas and the radio, and not the page's error instead of them.
+  await expect(page.getByText('Couldn’t load Mumbai')).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText('Couldn’t load the garage')).toHaveCount(0);
+  await expect(page.locator('canvas')).toHaveCount(1);
+  await expect(page.locator('.radio')).toBeVisible();
+  await expect(page.locator('.drive-dash')).toHaveCount(0);
+  await expect(driveOutButton(page)).toBeEnabled({ timeout: 60_000 });
+  expect(errors.filter((error) => !/drive world failed to open|The above error occurred|dynamically imported module|ERR_FAILED/.test(error))).toEqual([]);
+  // The lazy imports are new, so the next Drive out gets the chunk.
+  blocked = false;
+  await page.unroute(WORLD_CHUNK);
+  await driveOutButton(page).click();
+  await expect(page.locator('body')).toHaveAttribute('data-world-ready', 'true', { timeout: 120_000 });
+  await expect(page.locator('.drive-dash')).toBeVisible();
+  expect(errors.filter((error) => !/drive world failed to open|The above error occurred|dynamically imported module|ERR_FAILED/.test(error))).toEqual([]);
 });
 
 test('keeps the overlay up, under the curtain, until the drive is black: no flash of the garage', async ({ page }) => {

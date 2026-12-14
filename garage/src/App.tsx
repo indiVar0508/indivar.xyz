@@ -18,7 +18,7 @@ const loadWorld = () => import('./world').then((world) => ({ default: world.Driv
 let DriveWorld = lazy(loadWorld);
 // The loading screen over the open door: the world chunk's, loaded the same way, so the garage's stays small.
 const loadLoading = () => import('./world').then((world) => ({ default: world.WorldLoading }));
-const WorldLoading = lazy(loadLoading);
+let WorldLoading = lazy(loadLoading);
 
 /** How long the picture takes to fade to black, and back (ms): as `.curtain` in hud.css. */
 const FADE_MS = 400;
@@ -65,7 +65,9 @@ function Drawn({ onDrawn }: { onDrawn: () => void }) {
 }
 
 function worldFailed(error: unknown) {
+  // Both lazies load the one chunk: a failure in either is made good for the next Drive out by loading it again.
   DriveWorld = lazy(loadWorld);
+  WorldLoading = lazy(loadLoading);
   console.error('The drive world failed to open:', error);
   useGarage.getState().backToGarage('Couldn’t load Mumbai. Check your connection and try again.');
 }
@@ -168,7 +170,12 @@ export function App() {
         </>
       )}
       <Loader />
-      {loading && <LoadingScreen onCancel={() => backToGarage()} />}
+      {/* In its own boundary: the loading screen is the world chunk too, and a failure there must go back to the garage, not the page. */}
+      {loading && (
+        <ErrorBoundary onError={worldFailed}>
+          <LoadingScreen onCancel={() => backToGarage()} />
+        </ErrorBoundary>
+      )}
       <RadioDock />
       <div className={dark ? 'curtain is-dark' : 'curtain'} aria-hidden="true" />
     </>
