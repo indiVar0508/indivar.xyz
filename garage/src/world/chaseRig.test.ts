@@ -1,0 +1,209 @@
+import { Euler, Object3D, Quaternion, Vector3 } from 'three';
+import { describe, expect, it } from 'vitest';
+import { BLEND, BUMPER, BUMPER_FOV, CHASE, CHASE_FOV, blendOf, bumper, chase, createBumper, createRig, damp, fovAt, headingOf, shortest, type CarMotion, type ChaseRig } from './chaseRig';
+
+const FRAME = 1 / 60;
+/** A 20° slide: the car's travel, off its nose. */
+const SLIP = (20 * Math.PI) / 180;
+const deg = (radians: number) => (radians * 180) / Math.PI;
+const about = (actual: Vector3, expected: [number, number, number]) => expect(actual.toArray().map((v) => +v.toFixed(6))).toEqual(expected);
+
+/** A car at `at`, its nose `heading` radians round from +z, moving at `velocity` (m/s). */
+function car(at: [number, number, number], heading: number, velocity: [number, number, number] = [0, 0, 0]): CarMotion {
+  return { at: new Vector3(...at), heading, velocity: new Vector3(...velocity) };
+}
+/** The rig after `seconds` of a car held in one state, at `fps` frames a second: the first frame snaps it into place. */
+function settle(motion: CarMotion, seconds = 6, fps = 60): ChaseRig {
+  const rig = chase(createRig(), motion, 1 / fps);
+  for (let n = Math.round(seconds * fps); n > 1; n--) chase(rig, motion, 1 / fps);
+  return rig;
+}
+/** The camera's yaw as a heading (0 faces +z): the way it looks, which is the way it sits behind the car. */
+const yawOf = (rig: ChaseRig) => Math.atan2(rig.lookAt.x - rig.position.x, rig.lookAt.z - rig.position.z);
+
+describe('the chase camera', () => {
+  it('sits behind and above the car, looking down past it', () => {
+    const rig = chase(createRig(), car([10, 0, 5], Math.PI / 2), FRAME); // facing +x
+    about(rig.position, [10 - CHASE.back, CHASE.up, 5]);
+    about(rig.lookAt, [10 + CHASE.ahead, CHASE.lift, 5]);
+    expect(rig.fov).toBe(CHASE_FOV.base);
+    const look = rig.lookAt.clone().sub(rig.position).normalize();
+    expect(look.x).toBeGreaterThan(0.9);
+    expect(deg(Math.asin(look.y))).toBeLessThan(0);
+    expect(deg(Math.asin(look.y))).toBeGreaterThan(-15);
+  });
+
+  it('swings round after the car turns rather than with it', () => {
+    const rig = settle(car([0, 0, 0], 0), 1); // snaps behind a car facing +z
+    chase(rig, car([0, 0, 0], Math.PI / 2), FRAME);
+    expect(deg(rig.yaw)).toBeGreaterThan(0);
+    expect(deg(rig.yaw)).toBeLessThan(10);
+    const settled = settle(car([0, 0, 0], Math.PI / 2), 6);
+    expect(deg(settled.yaw)).toBeCloseTo(90, 6);
+  });
+
+  it('takes the short way round across ±180°', () => {
+    const rig = chase(createRig(), car([0, 0, 0], Math.PI - 0.1), FRAME);
+    chase(rig, car([0, 0, 0], -Math.PI + 0.1), 0.05);
+    // Still behind a car that faces about -z, having turned a little past the seam, not most of the way round.
+    expect(rig.position.z).toBeGreaterThan(CHASE.back - 0.1);
+    expect(Math.abs(deg(rig.yaw))).toBeGreaterThan(180 - 6);
+  });
+});
+
+describe('the blend toward the direction of travel', () => {
+  /** The camera's yaw for a car driving `speed` m/s with its tail out 20°: the travel is 20° off its nose to follow. */
+  const sliding = (speed: number) => deg(yawOf(settle(car([0, 0, 0], 0, [speed * Math.sin(SLIP), 0, speed * Math.cos(SLIP)]))));
+
+  it('follows the nose below 8 m/s, and the travel above 8 m/s by `BLEND.yaw` of the way', () => {
+    expect(sliding(5)).toBeCloseTo(0, 6);
+    expect(blendOf(car([0, 0, 0], 0, [5 * Math.sin(SLIP), 0, 5 * Math.cos(SLIP)]))).toBe(0);
+  });
+
+  it('is halfway through the fade at 10 m/s, and all of it at or above 12', () => {
+    // Half of BLEND.yaw of a 20° slide, then all of it: 3°, then 6°.
+    expect(sliding(10)).toBeCloseTo((BLEND.yaw * 20) / 2, 6);
+    expect(sliding(20)).toBeCloseTo(BLEND.yaw * 20, 6);
+    expect(blendOf(car([0, 0, 0], 0, [10 * Math.sin(SLIP), 0, 10 * Math.cos(SLIP)]))).toBeCloseTo(BLEND.yaw / 2, 6);
+    expect(blendOf(car([0, 0, 0], 0, [20 * Math.sin(SLIP), 0, 20 * Math.cos(SLIP)]))).toBe(BLEND.yaw);
+  });
+
+  it('watches a car sliding 20° at 25 m/s between its heading and its travel', () => {
+    const rig = settle(car([0, 0, 0], 0, [25 * Math.sin(SLIP), 0, 25 * Math.cos(SLIP)]));
+    const yaw = deg(yawOf(rig));
+    expect(yaw).toBeGreaterThan(0.5); // toward the travel
+    expect(yaw).toBeLessThan(20); // but not all the way: the car is still watched from behind its nose
+    expect(yaw).toBeCloseTo(BLEND.yaw * 20, 6); // BLEND.yaw of the 20° slide
+    // and it looks ahead along that blended heading, not along the car's own
+    const look = rig.lookAt.clone().sub(rig.position).setY(0);
+    expect(deg(Math.atan2(look.x, look.z))).toBeCloseTo(yaw, 6);
+  });
+
+  it('ignores the velocity when reversing or nearly stopped', () => {
+    expect(blendOf(car([0, 0, 0], 0, [0, 0, -8]))).toBe(0); // reversing at 8 m/s
+    expect(blendOf(car([0, 0, 0], 0, [0.2, 0, 0.2]))).toBe(0); // crawling, sideways
+    // A car reversing keeps its camera behind its nose, where it is going backwards from.
+    expect(deg(yawOf(settle(car([0, 0, 0], 0, [0, 0, -8]))))).toBeCloseTo(0, 6);
+  });
+});
+
+describe('the field of view', () => {
+  it('is runek’s 60° at rest, and 66° at 200 km/h', () => {
+    expect(fovAt(0)).toBe(CHASE_FOV.base);
+    expect(fovAt(200 / 3.6)).toBe(CHASE_FOV.base + CHASE_FOV.gain);
+    expect(fovAt(80)).toBe(CHASE_FOV.base + CHASE_FOV.gain); // and no wider past it
+    expect(settle(car([0, 0, 0], 0, [0, 0, 200 / 3.6])).fov).toBeCloseTo(CHASE_FOV.base + CHASE_FOV.gain, 6);
+  });
+});
+
+describe('the frame rate', () => {
+  /** A car changing lanes at 25 m/s while its tail steps out: the nose turns with the wheel (a sine) and its travel follows
+   *  the path, which is the nose's integral, so the slip between them comes and goes every couple of seconds. */
+  const PATH = { speed: 25, lane: 3, rate: 0.7, slip: 0.12, slipRate: 0.9 };
+  function laneChange(t: number): CarMotion {
+    const { speed, lane, rate, slip, slipRate } = PATH;
+    const travel = Math.atan2(lane * rate * Math.cos(rate * t), speed);
+    const heading = travel + slip * Math.sin(slipRate * t);
+    const velocity = new Vector3(speed * Math.sin(travel), 0, speed * Math.cos(travel));
+    return { at: new Vector3(lane * Math.sin(rate * t), 0, speed * t), heading, velocity };
+  }
+  /** The same trajectory sampled at `fps` frames a second for `seconds`, from a fresh rig, ending at exactly `seconds`. */
+  function sample(fps: number, seconds = 6): ChaseRig {
+    const dt = 1 / fps;
+    const rig = chase(createRig(), laneChange(0), dt);
+    for (let n = 1; n <= Math.round(seconds * fps); n++) chase(rig, laneChange(n * dt), dt);
+    return rig;
+  }
+
+  it('ends a timestamped trajectory at the same pose at 30 and at 144 frames a second', () => {
+    const [slow, fast] = [sample(30), sample(144)];
+    expect(slow.position.distanceTo(fast.position)).toBeLessThan(0.01);
+    expect(Math.abs(deg(shortest(slow.yaw, fast.yaw)))).toBeLessThan(0.2);
+    expect(Math.abs(slow.fov - fast.fov)).toBeLessThan(0.2);
+    expect(slow.lookAt.distanceTo(fast.lookAt)).toBeLessThan(0.01);
+  });
+
+  it('settles a held heading step the same at both rates', () => {
+    // Behind the car first, facing +z, and then its heading is held at +90°: the camera swings round on its own time.
+    const held = (fps: number, seconds: number) => {
+      const rig = chase(createRig(), car([0, 0, 0], 0), 1 / fps);
+      const turned = car([0, 0, 0], Math.PI / 2);
+      for (let n = Math.round(seconds * fps); n > 0; n--) chase(rig, turned, 1 / fps);
+      return rig;
+    };
+    for (const fps of [30, 144]) {
+      const settled = held(fps, 3);
+      expect(deg(settled.yaw)).toBeCloseTo(90, 2);
+      // Half a second in, it is still on its way round (1 - e^(-0.5/0.3) of 90° is 73°), not there yet: a heading that
+      // jumped in one frame is followed at half the rate for that frame, which is a degree at 144 frames a second.
+      expect(deg(held(fps, 0.5).yaw)).toBeGreaterThan(60);
+      expect(deg(held(fps, 0.5).yaw)).toBeLessThan(85);
+    }
+    const [slow, fast] = [held(30, 3), held(144, 3)];
+    expect(Math.abs(deg(shortest(slow.yaw, fast.yaw)))).toBeLessThan(0.2);
+    expect(slow.position.distanceTo(fast.position)).toBeLessThan(0.01);
+  });
+
+  it('damps a target that moved over the frame, not one that stood still', () => {
+    // A target climbing 1 rad/s: at either rate the lag behind it is SWING seconds of its climb, not a frame's share.
+    const run = (fps: number) => {
+      let yaw = 0;
+      let from = 0;
+      for (let n = 1; n <= 3 * fps; n++) {
+        const to = n / fps;
+        yaw = damp(yaw, from, to, 1 / fps, 0.3);
+        from = to;
+      }
+      return yaw;
+    };
+    expect(run(30)).toBeCloseTo(2.7, 3);
+    expect(run(144)).toBeCloseTo(run(30), 4);
+  });
+});
+
+describe('a car that was put somewhere new', () => {
+  it('takes the camera with it at once, rather than swinging across the world after it', () => {
+    const rig = settle(car([0, 0, 0], Math.PI / 2), 1); // facing +x, the camera behind it at -x
+    expect(deg(rig.yaw)).toBeCloseTo(90, 6);
+    chase(rig, car([100, 0, 40], Math.PI, [0, 0, 0]), FRAME); // a reset: 100 m away, facing -z
+    about(rig.position, [100, CHASE.up, 40 + CHASE.back]);
+    expect(deg(rig.yaw)).toBeCloseTo(180, 6);
+    expect(deg(yawOf(rig))).toBeCloseTo(180, 6);
+  });
+
+  it('tells a reset from a fast car: below the jump it swings round instead', () => {
+    const rig = settle(car([0, 0, 0], 0), 1);
+    chase(rig, car([0, 0, 10], Math.PI / 2), FRAME); // 10 m in one frame: driven, if briskly
+    expect(deg(rig.yaw)).toBeLessThan(45);
+  });
+});
+
+describe('the bumper camera', () => {
+  it('rides on the nose, looking ahead and leaning with the car', () => {
+    const rig = createBumper();
+    const turn = new Quaternion().setFromEuler(new Euler(0, 0.7, 0.2, 'YXZ'));
+    const at = new Vector3(3, 0.2, -4);
+    bumper(rig, { at, turn });
+    expect(rig.position.toArray().map((v) => +v.toFixed(6))).toEqual(new Vector3(...BUMPER).applyQuaternion(turn).add(at).toArray().map((v) => +v.toFixed(6)));
+    const ahead = new Vector3(0, 0, 1).applyQuaternion(turn);
+    expect(new Vector3(0, 0, -1).applyQuaternion(rig.turn).dot(ahead)).toBeCloseTo(1, 6);
+    const up = new Vector3(0, 1, 0);
+    expect(up.clone().applyQuaternion(rig.turn).dot(up.clone().applyQuaternion(turn))).toBeCloseTo(1, 6);
+    expect(rig.fov).toBe(BUMPER_FOV);
+  });
+});
+
+describe('the heading of a car', () => {
+  it('is its nose’s angle about +y, and the last yaw when it has none', () => {
+    const object = new Object3D();
+    object.quaternion.setFromEuler(new Euler(0, 1.2, 0, 'YXZ'));
+    expect(headingOf(object.quaternion)).toBeCloseTo(1.2, 6);
+    // On its side: no nose to point anywhere, so the camera keeps the yaw it had.
+    expect(headingOf(new Quaternion().setFromEuler(new Euler(Math.PI / 2, 1.2, 0, 'YXZ')), 0.4)).toBeCloseTo(0.4, 6);
+  });
+
+  it('takes the short way from one heading to another', () => {
+    expect(shortest(0.1, Math.PI - 0.1)).toBeCloseTo(Math.PI - 0.2, 6);
+    expect(shortest(Math.PI - 0.1, -Math.PI + 0.1)).toBeCloseTo(0.2, 6);
+  });
+});
