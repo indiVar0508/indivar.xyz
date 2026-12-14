@@ -84,7 +84,8 @@ export function waterMaterial(record: WaterUniforms, shape: WaterShape) {
   const hx = waveH(q.add(vec2(shape.eps, 0)), t)
   const hy = waveH(q.add(vec2(0, shape.eps)), t)
   const slope = waveHeight.div(shape.eps)
-  const n = normalize(vec3(hx.sub(h).mul(slope).negate(), hy.sub(h).mul(slope).negate(), 1))
+  // The mesh's local y runs along the world's -z, so the z slope enters the local normal with the opposite sign.
+  const n = normalize(vec3(hx.sub(h).mul(slope).negate(), hy.sub(h).mul(slope), 1))
   const displaced = positionLocal.add(vec3(0, 0, h.mul(waveHeight)))
 
   const worldNormal = varying(normalize(modelWorldMatrix.mul(vec4(n, 0)).xyz))

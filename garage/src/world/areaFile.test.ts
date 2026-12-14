@@ -1,5 +1,6 @@
-// The baked area file's schema (spec 2026-11-28 §5.2, M2 §N1): version 3, the per-road metadata for traffic as a
-// flat parallel array, and the street lamps as a flat array. Read from the committed file, as the world reads it.
+// The baked area file's schema (spec 2026-11-28 §5.2, M2 §N1, M3 S1): version 4, the per-road metadata for traffic as
+// a flat parallel array, the street lamps as a flat array, and the sea face's three lines. Read from the committed
+// file, as the world reads it.
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -9,8 +10,8 @@ import { lampAt, LAMPS, ROAD_CLASSES, roadInfoOf, ROAD_INFO, type Area } from '.
 const area: Area = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../public/world/mumbai/area.json'), 'utf8'));
 
 describe('the baked area file', () => {
-  it('is version 3, with road info parallel to the roads', () => {
-    expect(area.version).toBe(3);
+  it('is version 4, with road info parallel to the roads', () => {
+    expect(area.version).toBe(4);
     expect(area.tile).toBe(256);
     expect(area.roads.length).toBeGreaterThan(0);
     expect(area.roadInfo).toHaveLength(area.roads.length * ROAD_INFO);
@@ -40,6 +41,29 @@ describe('the baked area file', () => {
     expect(counts.filter((n) => n > 0)).toHaveLength(4);
   });
 
+  it("carries the sea face's kerb, wall and revetment lines, each a polyline from Nariman Point north", () => {
+    const { kerb, wall, revetment } = area.seaface;
+    expect(kerb.length).toBeGreaterThan(20);
+    expect(wall).toHaveLength(kerb.length);
+    expect(revetment).toHaveLength(kerb.length);
+    for (const line of [kerb, wall, revetment]) {
+      for (const point of line) expect(point.every(Number.isFinite)).toBe(true);
+    }
+    // The wall is 8.6 m seaward of the kerb and the revetment's edge 12 m beyond that: each of their points is that far
+    // from the kerb's own segment (measured to its line, since a bend's mitre lands beyond a short neighbour's end),
+    // not "as far as itself", which any pair of lines would pass.
+    const lineOff = (p: [number, number], i: number) => {
+      const [[ax, az], [bx, bz]] = [kerb[i], kerb[i + 1]];
+      const [dx, dz] = [bx - ax, bz - az];
+      return Math.abs((p[0] - ax) * dz - (p[1] - az) * dx) / Math.hypot(dx, dz);
+    };
+    for (let i = 0; i + 1 < kerb.length; i++) {
+      // The lines are rounded to 0.1 m, so the offset is exact to about that.
+      expect(Math.abs(lineOff(wall[i], i) - 8.6), `the wall ${i} steps along`).toBeLessThan(0.12);
+      expect(Math.abs(lineOff(revetment[i], i) - 20.6), `the revetment ${i} steps along`).toBeLessThan(0.12);
+    }
+  });
+
   it('names the road classes in the order the file indexes them', () => {
     expect(ROAD_CLASSES).toEqual(['motorway', 'primary', 'secondary', 'tertiary', 'residential', 'service', 'living_street', 'unclassified', 'link']);
   });
@@ -47,13 +71,13 @@ describe('the baked area file', () => {
   it("gives every tile a land mask, and the coast tiles the share of land the bake's own ground covers", () => {
     for (const tile of area.tiles) expect(decodeLand(tile.land)).toHaveLength(1024);
     const share = (i: number, j: number) => landShare(decodeLand(area.tiles.find((t) => t.i === i && t.j === j)!.land));
-    // The review summed the ground triangles' areas: 0.33, 0.07, 0.05. For 0_2 that counts the land and the road over it
-    // twice (and road triangles reaching past the tile); the land they actually cover is 0.24 (a Monte Carlo of the
-    // union gives 0.242), so that is what the mask must have. The other two sum to what they cover.
-    expect(Math.abs(share(0, 2) - 0.24)).toBeLessThan(0.05);
+    // M3 S1 cut the land back to the sea face's wall along the classic stretch, so the coast tiles hold less land than the
+    // M2 sums (0.33, 0.07, 0.05): the promenade's 8 m is still land, the 6 m from the wall to the old shoreline is not.
+    // 0_2's mask came out at 0.196 and 0_1's at 0.018. The other tile is off the sea face and keeps its 0.039.
+    expect(Math.abs(share(0, 2) - 0.196)).toBeLessThan(0.03);
     expect(share(0, 2)).toBeLessThan(0.33);
-    expect(Math.abs(share(0, 1) - 0.07)).toBeLessThan(0.05);
-    expect(Math.abs(share(-1, -3) - 0.05)).toBeLessThan(0.05);
+    expect(Math.abs(share(0, 1) - 0.018)).toBeLessThan(0.03);
+    expect(Math.abs(share(-1, -3) - 0.039)).toBeLessThan(0.02);
   });
 
   it('floors only land: a tile with no land gets no floor and no wall', () => {

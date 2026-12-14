@@ -1,12 +1,16 @@
 // Cutting the bake into 256 m tiles on the local grid (src/world/format.ts) and writing a tile's render GLB.
 //
 // Meshes go to tiles triangle by triangle, by where each triangle's centre is; a triangle across a tile's edge is
-// not split, so a tile's meshes can reach a little past its square. Polygons as big as the land are cut along the
-// tile edges instead, so no tile holds a triangle kilometres long.
+// not split, so a tile's meshes can reach a little past its square. The sea face's meshes and collision are cut at the
+// tile edges instead (clipByTile): its barrier is split by a tile edge, never by a centroid, so a tile's own file holds
+// every metre of wall inside its square. Polygons as big as the land are cut along the tile edges too, so no tile holds
+// a triangle kilometres long.
 //
 // A tile's GLB has one mesh per material, merged, each on a node of the same name, with flat-shaded normals and no
 // UVs (shaders that need them use world x and z, so overlapping road polygons look the same). The colours are M1's
-// plain stand-ins. Geometry is meshopt-compressed, as tools/build-drivetrain.ts does with the gltf-transform CLI.
+// plain stand-ins. Geometry is meshopt-compressed, as tools/build-drivetrain.ts does with the gltf-transform CLI; its
+// quantization grid is the whole tile's (16 bits, so under 1 cm for a tile), not each mesh's own, so the meshes that
+// share an edge (the promenade and the wall, the wall and the revetment) snap to it alike and leave no crack.
 
 import { Document, Logger, NodeIO, type TypedArray } from '@gltf-transform/core'
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions'
@@ -19,6 +23,81 @@ import { clipRing } from './clip.ts'
 import { untangle, type Polygon } from './polygon.ts'
 
 export const tileOf = (x: number, z: number): [i: number, j: number] => [Math.floor(x / TILE), Math.floor(z / TILE)]
+
+/**
+ * A mesh cut to the tile squares: each triangle is clipped at the tile edges before it is written, so a quad that
+ * crosses an edge is split there and each tile owns its complete share of it. Splitting by a triangle's centre instead
+ * left one tile with a half quad and the other with none, so a streamed tile could lose part of a wall that is inside
+ * its own square. The pieces meet exactly: an edge cut by the same tile line gives the same point from both triangles.
+ */
+export function clipByTile(mesh: Mesh): Map<string, Mesh> {
+  const tiles = new Map<string, { positions: number[]; indices: number[] }>()
+  const { positions, indices } = mesh
+  for (let t = 0; t < indices.length; t += 3) {
+    const triangle = [0, 1, 2].map((k): V3 => {
+      const i = indices[t + k] * 3
+      return [positions[i], positions[i + 1], positions[i + 2]]
+    })
+    const [xs, zs] = [triangle.map((p) => p[0]), triangle.map((p) => p[2])]
+    const [i0, i1] = [Math.floor(Math.min(...xs) / TILE), Math.floor(Math.max(...xs) / TILE)]
+    const [j0, j1] = [Math.floor(Math.min(...zs) / TILE), Math.floor(Math.max(...zs) / TILE)]
+    for (let i = i0; i <= i1; i++) {
+      for (let j = j0; j <= j1; j++) {
+        // The square is closed: a triangle on an edge lands in both tiles, and the piece with no area is dropped.
+        const piece = clipTriangle(triangle, i * TILE, (i + 1) * TILE, j * TILE, (j + 1) * TILE)
+        // A wall's face is vertical: no plan area at all, and still a triangle. Only a piece with no area in space is
+        // dropped (a triangle that touches the square at one point).
+        if (area3(piece) <= 1e-9) continue
+        const key = tileName(i, j)
+        let tile = tiles.get(key)
+        if (!tile) tiles.set(key, (tile = { positions: [], indices: [] }))
+        const base = tile.positions.length / 3
+        for (const [x, y, z] of piece) tile.positions.push(x, y, z)
+        for (let k = 1; k + 1 < piece.length; k++) tile.indices.push(base, base + k, base + k + 1)
+      }
+    }
+  }
+  return new Map([...tiles].map(([key, t]) => [key, { positions: new Float32Array(t.positions), indices: new Uint32Array(t.indices) }]))
+}
+
+type V3 = [number, number, number]
+
+// A triangle cut to a square in plan (Sutherland-Hodgman, x and z), its heights carried along the edges it is cut at.
+function clipTriangle(triangle: V3[], west: number, east: number, south: number, north: number): V3[] {
+  let out = triangle
+  for (const [at, bound, keep] of [
+    [0, west, 1],
+    [0, east, -1],
+    [2, south, 1],
+    [2, north, -1],
+  ] as [0 | 2, number, 1 | -1][]) {
+    const before = out
+    out = []
+    before.forEach((p, k) => {
+      const q = before[(k + 1) % before.length]
+      const [gp, gq] = [(p[at] - bound) * keep, (q[at] - bound) * keep]
+      const [inP, inQ] = [gp >= 0, gq >= 0]
+      if (inP) out.push(p)
+      if (inP === inQ) return
+      const s = gp / (gp - gq)
+      out.push([p[0] + (q[0] - p[0]) * s, p[1] + (q[1] - p[1]) * s, p[2] + (q[2] - p[2]) * s])
+    })
+    if (out.length < 3) return []
+  }
+  return out
+}
+
+// A polygon's area in space: half the length of the vector sum of its corners' cross products (exact for a planar one).
+function area3(polygon: V3[]): number {
+  let [cx, cy, cz] = [0, 0, 0]
+  for (let i = 0; i < polygon.length; i++) {
+    const [a, b] = [polygon[i], polygon[(i + 1) % polygon.length]]
+    cx += a[1] * b[2] - a[2] * b[1]
+    cy += a[2] * b[0] - a[0] * b[2]
+    cz += a[0] * b[1] - a[1] * b[0]
+  }
+  return Math.hypot(cx, cy, cz) / 2
+}
 
 export function splitByTile(mesh: Mesh): Map<string, Mesh> {
   const tiles = new Map<string, { positions: number[]; indices: number[]; remap: Map<number, number> }>()
@@ -73,6 +152,9 @@ const LOOK: Record<WorldMesh, [r: number, g: number, b: number, roughness: numbe
   building: [0.55, 0.47, 0.36, 0.9],
   roof: [0.22, 0.21, 0.2, 0.95],
   seawall: [0.32, 0.3, 0.27, 0.9],
+  promenade: [0.55, 0.52, 0.47, 0.9], // pale warm grey paving
+  wall: [0.5, 0.5, 0.49, 0.85], // light grey, weathered concrete
+  revetment: [0.26, 0.26, 0.26, 0.95], // mid grey rubble bed
   barrier: [0.4, 0.39, 0.37, 0.9], // plain concrete
 }
 
@@ -100,7 +182,7 @@ export async function tileGlb(meshes: Partial<Record<WorldMesh, Mesh>>): Promise
       .setMaterial(material)
     scene.addChild(document.createNode(name).setMesh(document.createMesh(name).addPrimitive(primitive)))
   }
-  await document.transform(meshopt({ encoder: MeshoptEncoder, level: 'medium' }))
+  await document.transform(meshopt({ encoder: MeshoptEncoder, level: 'medium', quantizationVolume: 'scene', quantizePosition: 16 }))
   return io.writeBinary(document)
 }
 

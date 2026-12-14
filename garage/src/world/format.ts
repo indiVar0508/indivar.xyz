@@ -6,6 +6,9 @@
 
 /** The side of a tile, in metres. Tile (i, j) covers x from 256 i to 256 (i + 1) and z from 256 j to 256 (j + 1). */
 export const TILE = 256;
+/** The sea's surface, in metres above the ground: mid-to-high tide, so the water reaches the outer half of the sea face's
+ *  revetment (tools/world/seaface.ts). The Ocean is drawn at this height. */
+export const WATER_LEVEL = -0.5;
 export const CREDIT = '© OpenStreetMap contributors';
 
 /** The road classes the area's roads are indexed by, in `roadInfo`'s `cls` order. */
@@ -21,8 +24,8 @@ export type RoadInfo = { dir: 0 | 1; lanesForward: number; lanesBackward: number
 /** A street lamp: `yaw` is the direction its arm points, toward the road, as `forward(yaw)`; `kind` is 0 necklace, 1 median, 2 major road, 3 minor road. */
 export type Lamp = { x: number; z: number; yaw: number; kind: number };
 
-/** The version of `area.json` this code reads. The file is asked for by it (`area.json?v=3`), so a cached older file isn't paired with newer code. */
-export const AREA_VERSION = 3;
+/** The version of `area.json` this code reads. The file is asked for by it (`area.json?v=4`), so a cached older file isn't paired with newer code. */
+export const AREA_VERSION = 4;
 
 /** Throws a clear error if the loaded area.json is not the version this code reads. */
 export function checkAreaVersion(file: { version?: unknown }): void {
@@ -33,7 +36,7 @@ export function checkAreaVersion(file: { version?: unknown }): void {
 
 /** `area.json`. */
 export type Area = {
-  version: 3;
+  version: 4;
   tile: typeof TILE;
   /** The bake area's extent. */
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
@@ -51,6 +54,12 @@ export type Area = {
   roadInfo: number[];
   /** Street lamps, LAMPS numbers each: x, z, yaw toward the road, and kind. */
   lamps: number[];
+  /**
+   * The classic sea face's cross-section, from Nariman Point north, as [x, z] polylines (tools/world/seaface.ts): the
+   * seaward kerb the promenade starts at, the wall's seaward face where the revetment starts and the land ends, and the
+   * revetment's outer edge under the water. Checkpoint 2's tetrapods and foam read them.
+   */
+  seaface: { kerb: [number, number][]; wall: [number, number][]; revetment: [number, number][] };
   credit: typeof CREDIT;
 };
 

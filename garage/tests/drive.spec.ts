@@ -747,7 +747,7 @@ test.describe('out of the door and back', () => {
     await expect(page.getByText('Couldn’t load Mumbai')).toBeVisible({ timeout: 120_000 });
     await expect(driveOutButton(page)).toBeEnabled();
     await expect(page.locator('canvas')).toHaveCount(1);
-    expect(asked[0]).toBe('?v=3');
+    expect(asked[0]).toBe('?v=4');
     expect(errors.some((error) => error.includes('area.json is version 1'))).toBe(true);
     await page.unroute('**/world/mumbai/area.json*');
     await driveOut(page);

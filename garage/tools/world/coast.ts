@@ -24,9 +24,10 @@ import { AREA, type Area, type Projection } from './project.ts'
 const EDGE_STEP = 100 // metres: the longest straight step along the area's edge
 const ON_EDGE = 0.01 // metres: how close to the edge a piece of shore must end
 
-// The land inside the area, as simple counter-clockwise polygons.
-export function landPolygon(osm: Osm, proj: Projection, area: Area = AREA): Polygon[] {
-  return land(osm, proj, area).polygons
+// The land inside the area, as simple counter-clockwise polygons. `shore` replaces the coastline (the sea face cuts the
+// land back to its wall on the classic stretch, tools/world/seaface.ts); by default it is the snapshot's.
+export function landPolygon(osm: Osm, proj: Projection, area: Area = AREA, shore?: Polyline[]): Polygon[] {
+  return land(osm, proj, area, shore).polygons
 }
 
 // The coastline inside the area: where the car meets the sea. The ways carry no tag that tells Marine Drive's
@@ -43,9 +44,9 @@ export function edgeWalls(osm: Osm, proj: Projection, area: Area = AREA): Polyli
 }
 
 // The land, and the stretches of the area's edge it runs along.
-function land(osm: Osm, proj: Projection, area: Area): { polygons: Polygon[]; edges: Polyline[] } {
+function land(osm: Osm, proj: Projection, area: Area, override?: Polyline[]): { polygons: Polygon[]; edges: Polyline[] } {
   const edge = perimeter(area, proj)
-  const pieces = shore(osm, proj, area)
+  const pieces = override ?? shore(osm, proj, area)
   const where = ([x, z]: Point) => proj.toLatLon(x, z).map((d) => d.toFixed(6)).join(', ')
 
   const islands = pieces.filter(isClosed).map((line) => line.slice(0, -1))

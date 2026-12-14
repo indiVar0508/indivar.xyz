@@ -3,6 +3,7 @@ import { lazyModule, useNodeRenderer, useWorld, type Vec3 } from '@runek/core'
 import { useEffect, useMemo, useRef } from 'react'
 import * as THREE from 'three'
 import type { WaterShape } from './nodes/water'
+import { normalGlsl, patchNormalGlsl } from './waveNormal'
 
 // The WebGPU (TSL) twin of the shader below, loaded only under a node renderer.
 const waterNodes = lazyModule(() => import('./nodes/water'))
@@ -87,7 +88,9 @@ const VERTEX = /* glsl */ `
     float eps = 1.5;
     float hx = waveH(wxz + vec2(eps, 0.0), t);
     float hy = waveH(wxz + vec2(0.0, eps), t);
-    vec3 n = normalize(vec3(-(hx - h) * uWaveHeight / eps, -(hy - h) * uWaveHeight / eps, 1.0));
+    // The plane's local y runs along the world's -z (it is turned -90 deg about x), so the world's z slope enters the
+    // local normal with the opposite sign: (-dh/dx, +dh/dz, 1), which patchNormalGlsl writes (its test guards it).
+    vec3 n = ${patchNormalGlsl('(hx - h) * uWaveHeight / eps', '(hy - h) * uWaveHeight / eps')};
     vNormal = normalize(mat3(modelMatrix) * n);
 
     vWorldPos = (modelMatrix * vec4(p, 1.0)).xyz;
@@ -137,7 +140,7 @@ const FRAGMENT = /* glsl */ `
     float fh = waveH(vWorldPos.xz, ft);
     float fx = waveH(vWorldPos.xz + vec2(1.5, 0.0), ft);
     float fy = waveH(vWorldPos.xz + vec2(0.0, 1.5), ft);
-    vec3 n = normalize(vec3(-(fx - fh) * uWaveHeight / 1.5, 1.0, (fy - fh) * uWaveHeight / 1.5));
+    vec3 n = ${normalGlsl('(fx - fh) * uWaveHeight / 1.5', '(fy - fh) * uWaveHeight / 1.5')};
     float vWaveF = fh;
     #else
     vec3 n = normalize(vNormal);

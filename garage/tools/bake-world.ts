@@ -9,6 +9,13 @@
 // draws over the one below; the sea is not baked (the world draws runek's Ocean). The sea wall is drawn as a slab
 // out over the sea, the edge and portal walls as a 0.3 m `barrier` (R21): at the edge on the land's side, its
 // collision face moved onto the slab's land face, and at a portal behind its collision face, on the tunnel's side.
+//
+// The classic sea face (M3 S1, tools/world/seaface.ts): along the stretch the land ends at the sitting wall, and the
+// promenade, the wall and the revetment replace the old pavement, the flat ground and the 1 m sea wall. North and south
+// of it the shoreline and its sea wall stay as they were, and a return wall stands on the seam each end closes on, from
+// the old sea wall to the new one: no gap at either end, drawn or collided. The sea face's meshes and collision are cut at
+// the tile edges before they are written (tiles.ts's clipByTile), so a streamed tile owns its whole share of the barrier.
+// area.json carries the stretch's kerb, wall and revetment edge.
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -21,13 +28,14 @@ import { closeRing, flat, level, merge, triangleList } from './world/mesh.ts'
 import { readOsm } from './world/osm.ts'
 import { streetLamps } from './world/lamps.ts'
 import { pavements } from './world/pavements.ts'
+import { seaface, seaSideChain } from './world/seaface.ts'
 import { coverage, type Point, type Polyline } from './world/polygon.ts'
 import { AREA, placeOf, projection } from './world/project.ts'
 import { buildRoads } from './world/roads.ts'
 import { findSpawn } from './world/spawn.ts'
 import { areaJson } from './world/areaJson.ts'
 import { measured } from './world/measure.ts'
-import { clipToTiles, splitByTile, tileGlb } from './world/tiles.ts'
+import { clipByTile, clipToTiles, splitByTile, tileGlb } from './world/tiles.ts'
 import { BARRIER_THICKNESS, faces, offset, portalWalls, SEA_WALL_THICKNESS, slab, WALL_HEIGHT } from './world/walls.ts'
 
 const root = resolve(import.meta.dirname, '..')
@@ -56,8 +64,10 @@ if (inGraph(UNDER_HQ)) throw new Error(`way ${UNDER_HQ}, beneath Western Railway
 const centrelines = roads.graph.edges.map((edge) => edge.points)
 const buildings = extrudeBuildings(osm, proj, centrelines)
 const footprints = buildingWalls(osm, proj, centrelines)
-const land = landPolygon(osm, proj)
 const shore = seaWall(osm, proj)
+const face = seaface(seaSideChain(osm, proj), roads.kerbs, shore)
+// The land is cut back to the sea face's wall along the stretch: one shoreline feeds the ground, the masks and collision.
+const land = landPolygon(osm, proj, AREA, face.boundary)
 const edges = edgeWalls(osm, proj)
 const portals = portalWalls(osm, proj, roads)
 const onRoad = coverage(roads.surfaces)
@@ -78,7 +88,8 @@ const behind = portals.map(reversed) // portal walls face the road on their righ
 const edgeFaces = inland.map((line) => offset(line, BARRIER_THICKNESS)) // the edge barrier's land face
 const roadMesh = flat(roads.surfaces, ROAD_Y, 'a road surface', where)
 // Pavements stop at the shore, at the barrier's land face, and at the area's edge (for a kerb that ends under the barrier).
-const pavement = pavements(roads.kerbs, { roads: roads.surfaces, buildings: footprints, shore: [...shore, ...edgeFaces, ...edges] })
+// The promenade takes over the seaward kerb along the stretch, so no 3 m pavement is laid there.
+const pavement = pavements(face.pavementKerbs, { roads: roads.surfaces, buildings: footprints, shore: [...face.boundary, ...edgeFaces, ...edges], aside: [face.promenadePlan] })
 const markingRings = roads.markings.map((marking) => marking.ring)
 const render: [WorldMesh, Mesh][] = [
   ['road', roadMesh],
@@ -86,12 +97,19 @@ const render: [WorldMesh, Mesh][] = [
   ['pavement', pavement.render],
   ['building', buildings.walls],
   ['roof', buildings.roofs],
-  ['seawall', slab(shore, WALL_HEIGHT.sea, SEA_WALL_THICKNESS)],
+  ['seawall', slab(face.seawall, WALL_HEIGHT.sea, SEA_WALL_THICKNESS)],
   ['barrier', merge([slab(inland, WALL_HEIGHT.edge, BARRIER_THICKNESS), slab(behind, WALL_HEIGHT.portal, BARRIER_THICKNESS)])],
+]
+// The sea face's meshes are cut at the tile edges rather than split by triangle centre (tiles.ts), so a tile's own file
+// has every metre of the barrier inside its square, the returns included: a streamed tile can't leave a gap at a seam.
+const seafaces: [WorldMesh, Mesh][] = [
+  ['promenade', face.promenade],
+  ['wall', face.wall],
+  ['revetment', face.revetment],
 ]
 const walls = merge([
   faces(footprints.map(closeRing), WALL_HEIGHT.building),
-  faces(shore.map(reversed), WALL_HEIGHT.sea),
+  faces(face.seawall.map(reversed), WALL_HEIGHT.sea),
   faces(edgeFaces, WALL_HEIGHT.edge),
   faces(portals, WALL_HEIGHT.portal),
 ])
@@ -109,6 +127,7 @@ const tile = (key: string) => {
   return t
 }
 for (const [name, mesh] of render) for (const [key, part] of splitByTile(mesh)) (tile(key).render[name] ??= []).push(part)
+for (const [name, mesh] of seafaces) for (const [key, part] of clipByTile(mesh)) (tile(key).render[name] ??= []).push(part)
 for (const [key, pieces] of clipToTiles(land)) {
   const ground = flat(pieces, 0, 'the land', where)
   tile(key).render.ground = [ground]
@@ -116,7 +135,9 @@ for (const [key, pieces] of clipToTiles(land)) {
 }
 for (const [key, part] of splitByTile(level(roadMesh, 0))) tile(key).ground.push(part)
 for (const [key, part] of splitByTile(pavement.collision)) tile(key).kerbs.push(part)
+for (const [key, part] of clipByTile(face.promenadeCollision)) tile(key).kerbs.push(part)
 for (const [key, part] of splitByTile(walls)) tile(key).walls.push(part)
+for (const [key, part] of clipByTile(face.wallCollision)) tile(key).walls.push(part)
 
 rmSync(join(OUT, 'tiles'), { recursive: true, force: true })
 mkdirSync(join(OUT, 'tiles'), { recursive: true })
@@ -143,8 +164,9 @@ const edge = Array.from({ length: 101 }, (_, k) => k / 100).flatMap((t) => {
   const [lat, lon] = [AREA.south + (AREA.north - AREA.south) * t, AREA.west + (AREA.east - AREA.west) * t]
   return [proj.toLocal(AREA.south, lon), proj.toLocal(AREA.north, lon), proj.toLocal(lat, AREA.west), proj.toLocal(lat, AREA.east)]
 })
+const lines = (line: [number, number][]) => line.map(([x, z]): [number, number] => [round(x, 1), round(z, 1)])
 const baked = {
-  version: 3 as const,
+  version: 4 as const,
   tile: TILE,
   bounds: {
     minX: round(Math.min(...edge.map((p) => p[0]))),
@@ -157,6 +179,7 @@ const baked = {
   roads: centrelines.map((line) => line.map(([x, z]): [number, number] => [round(x), round(z)])),
   roadInfo: roads.graph.edges.flatMap((edge) => [edge.dir, edge.lanesForward, edge.lanesBackward, edge.cls]),
   lamps: lamps.flatMap((lamp) => [round(lamp.x, 1), round(lamp.z, 1), round(lamp.yaw), lamp.kind]),
+  seaface: { kerb: lines(face.lines.kerb), wall: lines(face.lines.wall), revetment: lines(face.lines.revetment) },
   credit: CREDIT as typeof CREDIT,
 }
 // The land masks and the roads' carriageway half-widths are read back from the tiles just written.
@@ -174,6 +197,7 @@ console.log(`${entries.length} tiles, ${(total / MB).toFixed(2)} MB in all (area
 console.log(`${triangles} triangles drawn, ${collisionTriangles} for collision`)
 console.log(`drawn by material: ${Object.entries(byMaterial).map(([name, n]) => `${name} ${n}`).join(', ')}`)
 console.log(`largest tile ${biggest.i}_${biggest.j}: ${(biggest.bytes / MB).toFixed(2)} MB; most triangles ${densest.i}_${densest.j}: ${densest.triangles}`)
+console.log(`sea face: ${face.length.toFixed(0)} m from Nariman Point (ways ${face.ways.join(', ')}), kerb ${face.lines.kerb.length} points`)
 console.log(`${roads.graph.edges.length} roads, ${portals.length} tunnel portals walled off`)
 console.log(`spawn: way ${spawn.way} (${spawn.length.toFixed(0)} m), at x ${sx.toFixed(2)}, z ${sz.toFixed(2)} (${lat.toFixed(6)}, ${lon.toFixed(6)}), heading ${((spawn.heading * 180) / Math.PI).toFixed(1)}° anticlockwise from north`)
 const lampCounts = [0, 0, 0, 0]

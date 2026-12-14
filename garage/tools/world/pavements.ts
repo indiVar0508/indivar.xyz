@@ -28,6 +28,7 @@ export interface Obstacles {
   roads: Polygon[]
   buildings: Polygon[]
   shore: Polyline[] // lines a pavement may not cross: the coast and the area's edge walls
+  aside: Polygon[] // surfaces a pavement may not cover: the sea face's promenade and wall
 }
 
 export interface Pavements {
@@ -72,8 +73,8 @@ export function pavements(kerbs: Polyline[], obstacles: Obstacles): Pavements {
 
 // How far a pavement can run out from a point along a unit direction: up to `most`, short of any road, building or
 // shore.
-function reacher({ roads, buildings, shore }: Obstacles): Reach {
-  const blocked = coverage([...roads, ...buildings])
+function reacher({ roads, buildings, shore, aside }: Obstacles): Reach {
+  const blocked = coverage([...roads, ...buildings, ...aside])
   const crosses = crossing(shore)
   return (from, dir, most = PAVEMENT_WIDTH) => {
     const at = (d: number): Point => [from[0] + dir[0] * d, from[1] + dir[1] * d]

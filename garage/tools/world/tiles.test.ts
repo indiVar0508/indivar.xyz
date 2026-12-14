@@ -3,7 +3,7 @@ import { ALL_EXTENSIONS } from '@gltf-transform/extensions'
 import { MeshoptDecoder } from 'meshoptimizer'
 import { describe, expect, it } from 'vitest'
 import { area, type Polygon } from './polygon.ts'
-import { clipToTiles, splitByTile, tileGlb } from './tiles.ts'
+import { clipByTile, clipToTiles, splitByTile, tileGlb } from './tiles.ts'
 
 const mesh = (positions: number[], indices: number[]) => ({ positions: new Float32Array(positions), indices: new Uint32Array(indices) })
 
@@ -15,6 +15,39 @@ describe('splitByTile', () => {
     expect([...tiles.get('0_0')!.positions]).toEqual([0, 0, 0, 0, 0, 30, 30, 0, 0])
     expect([...tiles.get('0_0')!.indices]).toEqual([0, 1, 2])
     expect([...tiles.get('-1_2')!.positions]).toEqual([10, 0, 590, -30, 0, 600, -40, 0, 610])
+  })
+})
+
+describe('clipByTile', () => {
+  it('cuts a triangle at the tile edges, both halves complete and meeting exactly', () => {
+    // A quad 40 m wide across x = 256: 236 to 276.
+    const tiles = clipByTile(mesh([236, 0, 0, 276, 0, 0, 276, 0, 40, 236, 0, 0, 276, 0, 40, 236, 0, 40], [0, 1, 2, 3, 4, 5]))
+    expect([...tiles.keys()].sort()).toEqual(['0_0', '1_0'])
+    const [left, right] = [tiles.get('0_0')!, tiles.get('1_0')!]
+    // Each side has the whole of its own part, up to the shared edge, and no more.
+    for (const [tile, most] of [[left, 256], [right, Infinity]] as const) {
+      for (let v = 0; v < tile.positions.length; v += 3) expect(tile.positions[v]).toBeLessThanOrEqual(most)
+    }
+    for (let v = 0; v < right.positions.length; v += 3) expect(right.positions[v]).toBeGreaterThanOrEqual(256)
+    // The cut leaves a point at x = 256 on both sides, at the same place: the pieces meet.
+    const onEdge = (tile: typeof left) => [...tile.positions].filter((_, k) => k % 3 === 0 && tile.positions[k] === 256)
+    expect(onEdge(left).length).toBeGreaterThan(0)
+    expect(onEdge(right).length).toBeGreaterThan(0)
+    // The whole area is kept: half of the quad's 40 m by 40 m each side.
+    const plan = (tile: { positions: Float32Array; indices: Uint32Array }) => {
+      let sum = 0
+      for (let t = 0; t < tile.indices.length; t += 3) {
+        const [a, b, c] = [0, 1, 2].map((k) => [tile.positions[tile.indices[t + k] * 3], tile.positions[tile.indices[t + k] * 3 + 2]])
+        sum += Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2
+      }
+      return sum
+    }
+    expect(plan(left) + plan(right)).toBeCloseTo(40 * 40, 3)
+  })
+
+  it('keeps a vertical wall face, which has no plan area at all', () => {
+    const tiles = clipByTile(mesh([250, 0, 0, 250, 0.75, 0, 250, 0.75, 20, 250, 0, 0, 250, 0.75, 20, 250, 0, 20], [0, 1, 2, 0, 2, 3]))
+    expect(tiles.get('0_0')!.indices.length).toBeGreaterThan(0)
   })
 })
 
@@ -55,7 +88,37 @@ describe('tileGlb', () => {
     const corner = road.getMesh()!.listPrimitives()[0].getAttribute('POSITION')!.getElement(1, [])
     const world = road.getWorldMatrix()
     const y = world[1] * corner[0] + world[5] * corner[1] + world[9] * corner[2] + world[13]
-    expect(y).toBeCloseTo(0.02, 6)
+    // The tile's quantization grid is shared by all its meshes (a 16-bit grid over the tile's own bounds), so a
+    // position comes back within a millimetre or two of where it went in.
+    expect(y).toBeCloseTo(0.02, 2)
     expect(root.listMeshes()[0].listPrimitives()[0].getAttribute('NORMAL')).not.toBeNull()
+  })
+
+  it('snaps all of a tile\'s meshes to one grid, so meshes that share an edge leave no crack', async () => {
+    // Two meshes that share the corners (100, 0.15, 100) and (140, 0.15, 140): the promenade's top, 256 m across, and
+    // the wall's face, 40 m. Each mesh's own grid would quantize the shared corners apart (the promenade's step is a
+    // centimetre and a half); one grid over the tile snaps them to the same place.
+    const shared = [100, 0.15, 100, 140, 0.15, 140]
+    const promenade = mesh([0, 0.15, 0, 256, 0.15, 0, ...shared], [0, 1, 2, 0, 2, 3])
+    const wall = mesh([...shared, 140, 0.75, 140, 100, 0.75, 100], [0, 1, 2, 0, 2, 3])
+    const glb = await tileGlb({ promenade, wall })
+    await MeshoptDecoder.ready
+    const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.decoder': MeshoptDecoder })
+    const document = await io.readBinary(glb)
+    const world = document.getRoot().listNodes().map((node) => {
+      const m = node.getWorldMatrix()
+      const position = node.getMesh()!.listPrimitives()[0].getAttribute('POSITION')!
+      return Array.from({ length: position.getCount() }, (_, i) => {
+        const corner = position.getElement(i, [])
+        const [x, y, z] = [corner[0]!, corner[1]!, corner[2]!]
+        return [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]]
+      })
+    })
+    for (const point of [shared.slice(0, 3), shared.slice(3)]) {
+      for (const vertices of world) {
+        const near = vertices.filter(([x, y, z]) => Math.hypot(x - point[0], y - point[1], z - point[2]) < 0.003)
+        expect(near, `the shared corner ${point.join(',')}`).toHaveLength(1)
+      }
+    }
   })
 })

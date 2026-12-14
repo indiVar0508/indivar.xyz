@@ -3,10 +3,16 @@
 // seconds, so the whole area is built once.
 import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
+import { NodeIO } from '@gltf-transform/core'
+import { ALL_EXTENSIONS } from '@gltf-transform/extensions'
+import { MeshoptDecoder } from 'meshoptimizer'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { forward, ROAD_CLASSES } from '../../src/world/format.ts'
+import { decodeCollision, forward, ROAD_CLASSES, TILE, tileName, WATER_LEVEL, type Area } from '../../src/world/format.ts'
+import { decodeLand } from '../../src/world/land.ts'
+import { PAVEMENT_HEIGHT } from './pavements.ts'
+import { isSimpleLine, PROMENADE_HEIGHT, PROMENADE_WIDTH, REVETMENT_WIDTH, seaface, seaSideChain as seaChainOf, seawardKerb, WALL_TOP, WALL_WIDTH } from './seaface.ts'
 import { buildingWalls } from './buildings.ts'
-import { landPolygon } from './coast.ts'
+import { landPolygon, seaWall } from './coast.ts'
 import { SEA_SIDE_WAYS, streetLamps, type Lamp } from './lamps.ts'
 import { readOsm, type Osm } from './osm.ts'
 import { contains, coverage, distanceToSegment, type Point, type Polygon } from './polygon.ts'
@@ -256,5 +262,382 @@ describe('the start', () => {
     while (d <= 60 && landAt([x + left[0] * d, z + left[1] * d])) d += 1
     expect(d).toBeLessThanOrEqual(60)
     expect(landAt([x + left[0] * d, z + left[1] * d])).toBe(false)
+  })
+})
+
+// --- the sea face, as baked ---
+// The classic stretch's cross-section, read back from the committed tiles and area.json: every 25 m, from the seaward
+// kerb out, the promenade, the wall, the revetment and where the land stops.
+const BAKED = new URL('../../public/world/mumbai/', import.meta.url)
+type Tri = [number, number, number][]
+
+// A tile's triangles in world metres: meshopt compresses the positions into each node's own frame, so the node's world
+// matrix is applied, as three's loader does when the world draws them.
+function tileTriangles(document: Awaited<ReturnType<NodeIO['readBinary']>>): Record<string, Tri[]> {
+  const out: Record<string, Tri[]> = {}
+  for (const node of document.getRoot().listNodes()) {
+    const mesh = node.getMesh()
+    if (!mesh) continue
+    const m = node.getWorldMatrix()
+    const toWorld = ([x, y, z]: number[]): number[] => [
+      m[0] * x + m[4] * y + m[8] * z + m[12],
+      m[1] * x + m[5] * y + m[9] * z + m[13],
+      m[2] * x + m[6] * y + m[10] * z + m[14],
+    ]
+    const tris: Tri[] = []
+    for (const primitive of mesh.listPrimitives()) {
+      const position = primitive.getAttribute('POSITION')!
+      const indices = primitive.getIndices()
+      const count = indices ? indices.getCount() : position.getCount()
+      for (let i = 0; i < count; i += 3) {
+        const corners = [0, 1, 2].map((k) => {
+          const v = indices ? indices.getScalar(i + k) : i + k
+          return toWorld(position.getElement(v, []) as number[])
+        })
+        tris.push(corners as Tri)
+      }
+    }
+    out[node.getName() || mesh.getName()] = [...(out[node.getName() || mesh.getName()] ?? []), ...tris]
+  }
+  return out
+}
+
+// The topmost surface of a mesh at a ground point, or null where it does not cover it.
+function surfaceAt(tris: Tri[], x: number, z: number): number | null {
+  let best: number | null = null
+  for (const [a, b, c] of tris) {
+    if (x < Math.min(a[0], b[0], c[0]) || x > Math.max(a[0], b[0], c[0]) || z < Math.min(a[2], b[2], c[2]) || z > Math.max(a[2], b[2], c[2])) continue
+    const det = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2])
+    if (Math.abs(det) < 1e-9) continue
+    const l1 = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / det
+    const l2 = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / det
+    if (l1 < -1e-9 || l2 < -1e-9 || 1 - l1 - l2 < -1e-9) continue
+    const y = l1 * a[1] + l2 * b[1] + (1 - l1 - l2) * c[1]
+    best = best === null ? y : Math.max(best, y)
+  }
+  return best
+}
+
+// A point `u` metres from the first of two lines towards the second, `width` apart.
+const between = (a: Point, c: Point, u: number, width: number): Point => [a[0] + ((c[0] - a[0]) * u) / width, a[1] + ((c[1] - a[1]) * u) / width]
+
+const distanceToSegment2d = (p: [number, number], a: [number, number], b: [number, number]): number => {
+  const [dx, dz] = [b[0] - a[0], b[1] - a[1]]
+  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz || 1)))
+  return Math.hypot(p[0] - (a[0] + dx * t), p[1] - (a[1] + dz * t))
+}
+
+// A point `s` metres along a line, and the line's direction there.
+function along(line: Point[], s: number): { point: Point; dir: Point } {
+  let walked = 0
+  for (let i = 0; i + 1 < line.length; i++) {
+    const [a, b] = [line[i], line[i + 1]]
+    const length = Math.hypot(b[0] - a[0], b[1] - a[1])
+    if (s <= walked + length || i === line.length - 2) {
+      const t = Math.min(1, (s - walked) / length)
+      return { point: [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], dir: [(b[0] - a[0]) / length, (b[1] - a[1]) / length] }
+    }
+    walked += length
+  }
+  throw new Error(`no point ${s} m along a line ${line.length} points long`)
+}
+
+interface Section {
+  s: number
+  promenadeWidth: number
+  wallHeight: number
+  bandWidth: number
+  bareGround: number
+  outerEdge: number
+  wallCollision: number
+  landEnds: number
+}
+
+// The plan distance from a point to a triangle: 0 inside it, else the nearest of its three edges.
+function planDistanceTo([x, z]: [number, number], t: Tri): number {
+  const [a, b, c] = t
+  const det = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2])
+  if (Math.abs(det) > 1e-9) {
+    const l1 = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / det
+    const l2 = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / det
+    if (l1 >= 0 && l2 >= 0 && 1 - l1 - l2 >= 0) return 0
+  }
+  return Math.min(
+    distanceToSegment2d([x, z], [a[0], a[2]], [b[0], b[2]]),
+    distanceToSegment2d([x, z], [b[0], b[2]], [c[0], c[2]]),
+    distanceToSegment2d([x, z], [c[0], c[2]], [a[0], a[2]]),
+  )
+}
+
+// The tallest face within `within` metres in plan of a point: how far it stands, from its foot to its top. A cap or a
+// top surface is no barrier by itself, so the measure is the face's height, not its top's.
+function barrierAt(tris: Tri[], p: [number, number], within: number): number {
+  let height = 0
+  for (const t of tris) {
+    if (planDistanceTo(p, t) > within) continue
+    const ys = t.map(([, y]) => y)
+    height = Math.max(height, Math.max(...ys) - Math.min(...ys))
+  }
+  return height
+}
+
+const WALL_FROM_KERB = PROMENADE_WIDTH + WALL_WIDTH
+
+// The same lookup over a grid of 32 m cells, for walks of a few thousand samples along the barrier.
+function barrierIndex(tris: Tri[]): (p: [number, number], within: number) => number {
+  const CELL = 32
+  const grid = new Map<string, Tri[]>()
+  const key = (i: number, j: number) => `${i},${j}`
+  for (const t of tris) {
+    const [xs, zs] = [t.map((q) => q[0]), t.map((q) => q[2])]
+    for (let i = Math.floor(Math.min(...xs) / CELL); i <= Math.floor(Math.max(...xs) / CELL); i++) {
+      for (let j = Math.floor(Math.min(...zs) / CELL); j <= Math.floor(Math.max(...zs) / CELL); j++) {
+        const list = grid.get(key(i, j))
+        if (list) list.push(t)
+        else grid.set(key(i, j), [t])
+      }
+    }
+  }
+  return (p, within) => {
+    let top = -Infinity
+    for (let i = Math.floor((p[0] - within) / CELL); i <= Math.floor((p[0] + within) / CELL); i++) {
+      for (let j = Math.floor((p[1] - within) / CELL); j <= Math.floor((p[1] + within) / CELL); j++) {
+        for (const t of grid.get(key(i, j)) ?? []) {
+          if (t.every(([, y]) => y < 0.05) || planDistanceTo(p, t) > within) continue
+          for (const [, y] of t) if (y > top) top = y
+        }
+      }
+    }
+    return top
+  }
+}
+
+describe('the sea face, as baked', () => {
+  const file: Area = JSON.parse(readFileSync(new URL('area.json', BAKED), 'utf8'))
+  const { kerb, wall, revetment } = file.seaface
+  const stretch = kerb.slice(1).reduce((sum, b, i) => sum + Math.hypot(b[0] - kerb[i][0], b[1] - kerb[i][1]), 0)
+  const sections: Section[] = []
+  let face: ReturnType<typeof seaface>
+  // The tiles the sea face runs through, each on its own (its GLB's meshes, its own .col), and all of them pooled.
+  const meshes = new Map<string, Record<string, Tri[]>>()
+  const cols = new Map<string, ReturnType<typeof decodeCollision>>()
+  const pool: Record<string, Tri[]> = {}
+  const wallCollision: Tri[] = []
+  let onLand: (x: number, z: number) => boolean
+
+  beforeAll(async () => {
+    await MeshoptDecoder.ready
+    face = seaface(seaChainOf(osm, proj), roads.kerbs, seaWall(osm, proj))
+    const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.decoder': MeshoptDecoder })
+    const xs = [...face.boundary[0], ...revetment].map((p) => p[0])
+    const zs = [...face.boundary[0], ...revetment].map((p) => p[1])
+    const names = file.tiles
+      .filter(({ i, j }) => i * TILE <= Math.max(...xs) && (i + 1) * TILE >= Math.min(...xs) && j * TILE <= Math.max(...zs) && (j + 1) * TILE >= Math.min(...zs))
+      .map(({ i, j }) => tileName(i, j))
+    for (const name of names) {
+      const document = await io.readBinary(new Uint8Array(readFileSync(new URL(`tiles/${name}.glb`, BAKED))))
+      meshes.set(name, tileTriangles(document))
+      for (const [mesh, tris] of Object.entries(meshes.get(name)!)) pool[mesh] = [...(pool[mesh] ?? []), ...tris]
+      const bytes = readFileSync(new URL(`tiles/${name}.col`, BAKED))
+      const col = decodeCollision(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, `${name}.col`)
+      cols.set(name, col)
+      for (let t = 0; t < col.walls.length; t += 9) {
+        wallCollision.push([0, 1, 2].map((v) => [col.walls[t + v * 3], col.walls[t + v * 3 + 1], col.walls[t + v * 3 + 2]] as [number, number, number]))
+      }
+    }
+    const masks = new Map(file.tiles.map((t) => [tileName(t.i, t.j), decodeLand(t.land)]))
+    onLand = (x, z) => {
+      const [i, j] = [Math.floor(x / TILE), Math.floor(z / TILE)]
+      const mask = masks.get(tileName(i, j))
+      if (!mask) return false
+      return mask[Math.floor((z - j * TILE) / 8) * 32 + Math.floor((x - i * TILE) / 8)] === 1
+    }
+
+    // Every 25 m, a section clear of the two ends, where the land closes round the revetment's end edge.
+    const stations = Array.from({ length: Math.floor((stretch - 50) / 25) + 1 }, (_, k) => 25 + k * 25)
+    for (const s of stations) {
+      const { point, dir } = along(kerb, s)
+      const seaward: Point = [-dir[1], dir[0]]
+      const at = (d: number): Point => [point[0] + seaward[0] * d, point[1] + seaward[1] * d]
+      let [promenadeWidth, bandWidth, bareGround] = [0, 0, 0]
+      let wallTop = -Infinity
+      for (let k = 0; k <= 24 * 10; k++) {
+        const d = k / 10
+        const [x, z] = at(d)
+        const promenade = surfaceAt(pool.promenade ?? [], x, z)
+        const wallSurface = surfaceAt(pool.wall ?? [], x, z)
+        const revetmentSurface = surfaceAt(pool.revetment ?? [], x, z)
+        const ground = surfaceAt(pool.ground ?? [], x, z)
+        if (promenade !== null && Math.abs(promenade - PROMENADE_HEIGHT) < 0.05) promenadeWidth += 0.1
+        if (wallSurface !== null && d < PROMENADE_WIDTH + WALL_WIDTH + 0.5) wallTop = Math.max(wallTop, wallSurface)
+        if (revetmentSurface !== null && d > PROMENADE_WIDTH) bandWidth += 0.1
+        if (d < PROMENADE_WIDTH + WALL_WIDTH && Math.max(promenade ?? -Infinity, wallSurface ?? -Infinity, ground ?? -Infinity) < 0.1) bareGround += 0.1
+      }
+      // The revetment's outer edge, and the wall's collision: from the tiles' own triangles.
+      const outer = PROMENADE_WIDTH + WALL_WIDTH + REVETMENT_WIDTH
+      const outerEdge = surfaceAt(pool.revetment ?? [], ...(at(outer - 0.1) as [number, number])) ?? NaN
+      const wallPoint = at(PROMENADE_WIDTH)
+      const collided = barrierAt(wallCollision, [wallPoint[0], wallPoint[1]], 0.5)
+      // Where the land mask stops: the last metre out from the kerb that is still land.
+      let landEnds = 0
+      for (let d = 0; d <= 30; d += 0.5) {
+        const [x, z] = at(d)
+        if (onLand(x, z)) landEnds = d
+      }
+      sections.push({ s, promenadeWidth, wallHeight: wallTop - PROMENADE_HEIGHT, bandWidth, bareGround, outerEdge, wallCollision: collided, landEnds })
+    }
+  }, 600_000)
+
+  it('runs the classic stretch from Nariman Point to the reclamation, about 1.5 km', () => {
+    expect(stretch).toBeGreaterThan(1500)
+    expect(stretch).toBeLessThan(1600)
+    expect(kerb.length).toBeGreaterThan(20)
+    expect(wall).toHaveLength(kerb.length)
+    expect(revetment).toHaveLength(kerb.length)
+    // The lines the world will use to place checkpoint 2's tetrapods are simple ones.
+    for (const line of [kerb, wall, revetment]) expect(isSimpleLine(line as Point[])).toBe(true)
+    expect(sections.length).toBeGreaterThanOrEqual(60)
+  })
+
+  it('cross-sections every 25 m: promenade 7-9 m, wall 0.55-0.65 m, band 10 m or more, no bare flat ground over 2 m', () => {
+    for (const section of sections) {
+      expect(section.promenadeWidth, `promenade at ${section.s} m`).toBeGreaterThanOrEqual(7)
+      expect(section.promenadeWidth, `promenade at ${section.s} m`).toBeLessThanOrEqual(9)
+      expect(section.wallHeight, `wall at ${section.s} m`).toBeGreaterThanOrEqual(0.55)
+      expect(section.wallHeight, `wall at ${section.s} m`).toBeLessThanOrEqual(0.65)
+      expect(section.bandWidth, `band at ${section.s} m`).toBeGreaterThanOrEqual(10)
+      expect(section.bareGround, `bare ground at ${section.s} m`).toBeLessThanOrEqual(2)
+    }
+    const mean = (pick: (s: Section) => number) => sections.reduce((sum, s) => sum + pick(s), 0) / sections.length
+    console.log(
+      `sea face: promenade ${mean((s) => s.promenadeWidth).toFixed(2)} m, wall ${(mean((s) => s.wallHeight)).toFixed(2)} m, band ${mean((s) => s.bandWidth).toFixed(2)} m, bare ground ${mean((s) => s.bareGround).toFixed(2)} m, ${sections.length} sections`,
+    )
+  })
+
+  it("puts the revetment's outer edge below the water, and stands the wall in the collision", () => {
+    for (const section of sections) {
+      expect(section.outerEdge, `revetment edge at ${section.s} m`).toBeLessThan(WATER_LEVEL)
+      expect(section.wallCollision, `wall collider at ${section.s} m`).toBeGreaterThan(WALL_TOP - 0.2)
+    }
+  })
+
+  it('ends the land at the wall, within one 8 m cell', () => {
+    for (const section of sections) {
+      const wallD = PROMENADE_WIDTH + WALL_WIDTH
+      expect(section.landEnds, `land at ${section.s} m`).toBeGreaterThanOrEqual(wallD - 8)
+      expect(section.landEnds, `land at ${section.s} m`).toBeLessThanOrEqual(wallD + 8)
+    }
+  })
+
+  it('leaves no gap over 0.5 m in the barrier, from the old sea wall north of the stretch round both ends to its south', () => {
+    // The barrier's plan path: the old sea wall's end at the north coast, both returns, the wall's collision face and the
+    // 0.6 m ends that join it to the wall's seaward line, and the old sea wall's end at the south.
+    const path = face.barrier
+    expect(path.length).toBeGreaterThan(40)
+    const render = [...(pool.wall ?? []), ...(pool.seawall ?? [])]
+    const collided = barrierIndex(wallCollision)
+    const drawn = barrierIndex(render)
+    let checked = 0
+    for (let i = 0; i + 1 < path.length; i++) {
+      const [a, b] = [path[i], path[i + 1]]
+      const length = Math.hypot(b[0] - a[0], b[1] - a[1])
+      for (let k = 0; k <= Math.ceil(length / 0.25); k++) {
+        const t = length ? k / Math.ceil(length / 0.25) : 0
+        const p: [number, number] = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+        expect(collided(p, 0.5), `the collision ${a[0].toFixed(1)}, ${a[1].toFixed(1)} → ${b[0].toFixed(1)}, ${b[1].toFixed(1)} at ${(t * length).toFixed(2)} m`).toBeGreaterThan(0.5)
+        expect(drawn(p, 0.5), `the render at ${p[0].toFixed(1)}, ${p[1].toFixed(1)}`).toBeGreaterThan(0.5)
+        checked++
+      }
+    }
+    console.log(`barrier: ${checked} points along ${path.length} steps, the longest gap under 0.5 m`)
+  }, 120_000)
+
+  it('gives each tile the whole of the wall inside its own square, in its own .col alone', () => {
+    // A tile's share: the part of the wall's collision line inside its square, 0.5 m clear of the edges so no sample
+    // depends on the neighbour. Its own file must hold the barrier along all of it.
+    const inner = face.inner
+    let shares = 0
+    for (const [name, col] of cols) {
+      const [i, j] = name.split('_').map(Number) as [number, number]
+      const [w, e, s, n] = [i * TILE + 0.5, (i + 1) * TILE - 0.5, j * TILE + 0.5, (j + 1) * TILE - 0.5]
+      const walls: Tri[] = []
+      for (let t = 0; t < col.walls.length; t += 9) walls.push([0, 1, 2].map((v) => [col.walls[t + v * 3], col.walls[t + v * 3 + 1], col.walls[t + v * 3 + 2]] as [number, number, number]))
+      const kerbs: Tri[] = []
+      for (let t = 0; t < col.kerbs.length; t += 9) kerbs.push([0, 1, 2].map((v) => [col.kerbs[t + v * 3], col.kerbs[t + v * 3 + 1], col.kerbs[t + v * 3 + 2]] as [number, number, number]))
+      let share = 0
+      for (let k = 0; k + 1 < inner.length; k++) {
+        const [a, b] = [inner[k], inner[k + 1]]
+        const length = Math.hypot(b[0] - a[0], b[1] - a[1])
+        // From 0.25 m along, so no sample sits on a cross-section's own edge.
+        for (let step = 1; step * 0.25 <= length; step++) {
+          const t = Math.min(1, (step * 0.25) / length)
+          const p: [number, number] = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+          if (p[0] < w || p[0] > e || p[1] < s || p[1] > n) continue
+          share++
+          expect(barrierAt(walls, p, 0.5), `tile ${name} at ${p[0].toFixed(1)}, ${p[1].toFixed(1)}`).toBeGreaterThan(WALL_TOP - 0.2)
+          // The promenade's own floor is here too, in this tile's own kerbs: its top, not the ground underneath it.
+          const [pa, pb] = [between(face.lines.kerb[k], face.lines.wall[k], 4, WALL_FROM_KERB), between(face.lines.kerb[k + 1], face.lines.wall[k + 1], 4, WALL_FROM_KERB)]
+          const promenade: [number, number] = [pa[0] + (pb[0] - pa[0]) * t, pa[1] + (pb[1] - pa[1]) * t]
+          if (promenade[0] < w || promenade[0] > e || promenade[1] < s || promenade[1] > n) continue
+          expect(surfaceAt(kerbs, promenade[0], promenade[1]), `tile ${name}'s promenade at ${promenade[0].toFixed(1)}, ${promenade[1].toFixed(1)}`).toBeCloseTo(PROMENADE_HEIGHT, 1)
+        }
+      }
+      if (share) shares++
+    }
+    // Every tile the wall runs through has some of it, and the shares add up to the whole stretch.
+    expect(shares).toBeGreaterThanOrEqual(6)
+    console.log(`the wall's own collision covers its share in ${shares} tiles`)
+  })
+
+  it('leaves no pavement or old sea wall over the promenade or the wall, and no ground under the revetment', () => {
+    // Sampled in the sea face's own frame: between the kerb and the wall (the promenade and the wall), and between the
+    // wall and the revetment's edge, every point of every strip, not just the ones clear of a bend.
+    const lerp = (a: Point, b: Point, t: number): Point => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+    let checked = 0
+    for (let i = 0; i + 1 < face.lines.kerb.length; i++) {
+      for (const t of [0.1, 0.5, 0.9]) {
+        for (const u of [0.5, 2, 4, 6, 7.5, 8.1, 8.5]) {
+          const q = lerp(between(face.lines.kerb[i], face.lines.wall[i], u, WALL_FROM_KERB), between(face.lines.kerb[i + 1], face.lines.wall[i + 1], u, WALL_FROM_KERB), t)
+          expect(surfaceAt(pool.pavement ?? [], q[0], q[1]), `a pavement over the promenade at step ${i}, ${u} m out`).toBeNull()
+          expect(surfaceAt(pool.seawall ?? [], q[0], q[1]), `the old sea wall at step ${i}, ${u} m out`).toBeNull()
+        }
+        // The ground ends at the wall: nothing of it under the revetment, the end cross-sections included.
+        for (const u of [0.3, 3, 6, 9, 11.5]) {
+          const q = lerp(between(face.lines.wall[i], face.lines.revetment[i], u, REVETMENT_WIDTH), between(face.lines.wall[i + 1], face.lines.revetment[i + 1], u, REVETMENT_WIDTH), t)
+          expect(surfaceAt(pool.ground ?? [], q[0], q[1]), `ground under the revetment at step ${i}, ${u} m out`).toBeNull()
+        }
+        checked++
+      }
+    }
+    expect(checked).toBeGreaterThan(100)
+  })
+
+  it('keeps pavement just outside both ends of the stretch, the 21.6 m at the south end included', () => {
+    // The seaward kerb runs on past the stretch at both ends, and the pavements along it must too: the south end's
+    // connection to Nariman Point was being cut away with the stretch's own kerb.
+    const { source } = seawardKerb(seaChainOf(osm, proj), roads.kerbs)
+    const hi = Math.max(source.from, source.to)
+    // The south end's kept kerb, and the pavement 1.5 m seaward of it: the strip the old cut dropped.
+    const [a, b] = [source.line[hi], source.line[hi + 1]]
+    const length = Math.hypot(b[0] - a[0], b[1] - a[1])
+    const seaward: Point = [-(b[1] - a[1]) / length, (b[0] - a[0]) / length]
+    for (const t of [0.25, 0.5, 0.75]) {
+      const [x, z] = [a[0] + (b[0] - a[0]) * t + seaward[0] * 1.5, a[1] + (b[1] - a[1]) * t + seaward[1] * 1.5]
+      expect(surfaceAt(pool.pavement ?? [], x, z), `the pavement outside the south end, ${(t * length).toFixed(1)} m along`).toBeCloseTo(PAVEMENT_HEIGHT, 1)
+    }
+    // Both ends: pavement stands just beyond each end of the stretch (the north end's junction cuts its strip into
+    // pieces, so it is measured as an area rather than a line).
+    const ends = [face.lines.kerb[0], face.lines.kerb[face.lines.kerb.length - 1]]
+    const area = [0, 0]
+    for (const t of pool.pavement ?? []) {
+      if (t.every(([, y]) => Math.abs(y - PAVEMENT_HEIGHT) > 0.05)) continue
+      const [cx, cz] = [(t[0][0] + t[1][0] + t[2][0]) / 3, (t[0][2] + t[1][2] + t[2][2]) / 3]
+      const plan = Math.abs((t[1][0] - t[0][0]) * (t[2][2] - t[0][2]) - (t[2][0] - t[0][0]) * (t[1][2] - t[0][2])) / 2
+      ends.forEach((e, k) => {
+        if (Math.hypot(cx - e[0], cz - e[1]) < 25) area[k] += plan
+      })
+    }
+    console.log(`pavement within 25 m of the stretch's ends: ${area.map((a2) => a2.toFixed(0)).join(' and ')} m²`)
+    for (const [k, a2] of area.entries()) expect(a2, `the pavement at the ${k ? 'south' : 'north'} end`).toBeGreaterThan(5)
   })
 })

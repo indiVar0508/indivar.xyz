@@ -11,6 +11,7 @@ import type { Quality } from '../state/quality';
 import { abortLoads, Area, area, resetStreamFailures, spawnTile, useArea, useStreamFailures, type Focus } from './Area';
 import { cached } from './cached';
 import { Car, DrivePhysics, type CarHandle } from './Car';
+import { WATER_LEVEL } from './format';
 import { LampLights, createLampState, type LampState } from './components/StreetLights';
 import { Moon } from './components/Moon';
 import { mark } from './driveMarks';
@@ -334,7 +335,7 @@ function Sea({ dark, moon }: { dark: number; moon: MoonSky }) {
   const skyTint = useMemo(() => SKY_DAY.map((c, k) => c + (SKY_NIGHT[k]! - c) * dark) as Vec3, [dark]);
   return (
     <Ocean
-      position={[0, -0.6, 0]}
+      position={[0, WATER_LEVEL, 0]}
       colorDeep={colours.deep}
       colorShallow={colours.shallow}
       skyColor={skyTint}
