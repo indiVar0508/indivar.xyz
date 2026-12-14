@@ -10,7 +10,7 @@ import type { Material, Mesh, Object3D } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { cached } from './cached';
-import { decodeCollision, TILE, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
+import { AREA_VERSION, checkAreaVersion, decodeCollision, TILE, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
 import { areaQa, watchTile } from './qa';
 import { ahead, createAttacher, createCounter, createStreamer, nearSet, timeoutSignal } from './streaming';
 
@@ -105,7 +105,11 @@ function loadTile(name: string): Promise<Tile> {
 
 let areaJson: Promise<AreaFile> | null = null;
 function loadAreaJson(): Promise<AreaFile> {
-  areaJson ??= tracked(async (signal) => (await fetched(`${ROOT}area.json`, signal)).json() as Promise<AreaFile>).catch((error: unknown) => {
+  areaJson ??= tracked(async (signal) => {
+    const file = (await (await fetched(`${ROOT}area.json?v=${AREA_VERSION}`, signal)).json()) as AreaFile;
+    checkAreaVersion(file);
+    return file;
+  }).catch((error: unknown) => {
     areaJson = null;
     throw error;
   });

@@ -164,25 +164,47 @@ test("switches runek's world to Day from the settings, which start at Night, Aut
   expect(errors).toEqual([]);
 });
 
-test('keeps the car on the ground inside the area when driven at the sea wall for 10 s', async ({ page }) => {
+test('keeps the car on the road and the ground when driven flat out along Marine Drive for 10 s', async ({ page }) => {
   const errors = await open(page);
-  const { bounds, spawn } = await area(page);
+  const world = await area(page);
+  const { bounds, spawn } = world;
   const [sx, , sz] = await position(page);
   expect(Math.hypot(sx - spawn.position[0], sz - spawn.position[2])).toBeLessThan(0.3);
-  // The spawn faces Marine Drive; the sea wall is 83 m ahead, across it and the promenade.
+  // The start faces along Marine Drive's northbound carriageway, with open road for more than 150 m.
   await hold(page, 'w', 10_000);
   const [x, y, z] = await position(page);
   const [fx, fz] = forward(spawn.heading);
-  const along = (x - sx) * fx + (z - sz) * fz;
-  expect(along).toBeGreaterThan(60);
-  expect(along).toBeLessThan(83);
+  expect((x - sx) * fx + (z - sz) * fz).toBeGreaterThan(100);
+  expect(fromRoads(world, x, z)).toBeLessThan(12);
   expect(x).toBeGreaterThan(bounds.minX);
   expect(x).toBeLessThan(bounds.maxX);
   expect(z).toBeGreaterThan(bounds.minZ);
   expect(z).toBeLessThan(bounds.maxZ);
-  // Over the wall there is only sea, with nothing to land on.
-  expect(y).toBeGreaterThan(-0.3);
-  expect(y).toBeLessThan(1);
+  expect(Math.abs(y)).toBeLessThan(0.3);
+  expect(errors).toEqual([]);
+});
+
+test('stops at the sea wall when steered hard left across the road, and does not pass through it', async ({ page }) => {
+  const errors = await open(page);
+  const { spawn } = await area(page);
+  const [sx, , sz] = await position(page);
+  const [fx, fz] = forward(spawn.heading);
+  // The sea is to the left: the wall is about 26 m from the start, past the road.
+  const left = (x: number, z: number) => (x - sx) * fz - (z - sz) * fx;
+  let furthest = 0;
+  await page.keyboard.down('w');
+  await page.keyboard.down('a');
+  for (let n = 0; n < 16; n++) {
+    await page.waitForTimeout(500);
+    const [x, y, z] = await position(page);
+    furthest = Math.max(furthest, left(x, z));
+    // Over the wall there is only sea, with nothing to land on.
+    expect(y).toBeGreaterThan(-0.3);
+  }
+  await page.keyboard.up('a');
+  await page.keyboard.up('w');
+  expect(furthest).toBeGreaterThan(10);
+  expect(furthest).toBeLessThan(40);
   expect(errors).toEqual([]);
 });
 
@@ -207,7 +229,9 @@ test('puts the car back on the nearest road with R', async ({ page }) => {
   const errors = await open(page);
   const world = await area(page);
   // Across Marine Drive onto the promenade, against the sea wall.
+  await page.keyboard.down('a');
   await hold(page, 'w', 7_000);
+  await page.keyboard.up('a');
   const [x, , z] = await position(page);
   expect(fromRoads(world, x, z)).toBeGreaterThan(2);
   await page.keyboard.press('r');
@@ -575,7 +599,7 @@ test.describe('out of the door and back', () => {
   test('rests with the door shut and nothing showing through its slats; the night outside shows only while it is open', async ({ page }) => {
     const errors = await openGarage(page);
     expect(await outside(page)).toBe(false);
-    await page.route('**/world/mumbai/area.json', () => undefined); // never answers: the world waits
+    await page.route('**/world/mumbai/area.json*', () => undefined); // never answers: the world waits
     await driveOutButton(page).click();
     await expect.poll(() => outside(page)).toBe(true);
     await page.getByRole('button', { name: /^Cancel/ }).click();
@@ -586,7 +610,7 @@ test.describe('out of the door and back', () => {
 
   test('cancels a Drive out that never finishes, by its button or Esc, back to the garage', async ({ page }) => {
     const errors = await openGarage(page);
-    await page.route('**/world/mumbai/area.json', () => undefined); // a stalled download
+    await page.route('**/world/mumbai/area.json*', () => undefined); // a stalled download
     for (const how of ['button', 'Escape'] as const) {
       await driveOutButton(page).click();
       const cancel = page.getByRole('button', { name: /^Cancel/ });
@@ -604,7 +628,7 @@ test.describe('out of the door and back', () => {
 
   test('falls back to the garage when the world loses its WebGL context while it loads', async ({ page }) => {
     const errors = await openGarage(page);
-    await page.route('**/world/mumbai/area.json', () => undefined);
+    await page.route('**/world/mumbai/area.json*', () => undefined);
     await driveOutButton(page).click();
     await expect(page.locator('canvas')).toHaveCount(2, { timeout: 60_000 });
     // The world's canvas comes first on the page, under the garage's.
@@ -703,5 +727,22 @@ test.describe('out of the door and back', () => {
     await page.waitForTimeout(1_500);
     expect(requests).toEqual([]);
     expect(errors).toEqual([]);
+  });
+  test('asks for area.json by version, and goes back to the garage with a message when a cached older file answers', async ({ page }) => {
+    const file = await area(page);
+    const asked: string[] = [];
+    await page.route('**/world/mumbai/area.json*', (route) => {
+      asked.push(new URL(route.request().url()).search);
+      return route.fulfill({ json: { ...file, version: 1 } });
+    });
+    const errors = await openGarage(page);
+    await driveOutButton(page).click();
+    await expect(page.getByText('Couldn’t load Mumbai')).toBeVisible({ timeout: 120_000 });
+    await expect(driveOutButton(page)).toBeEnabled();
+    await expect(page.locator('canvas')).toHaveCount(1);
+    expect(asked[0]).toBe('?v=2');
+    expect(errors.some((error) => error.includes('area.json is version 1'))).toBe(true);
+    await page.unroute('**/world/mumbai/area.json*');
+    await driveOut(page);
   });
 });

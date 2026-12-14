@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeCollision, encodeCollision, forward, lampAt, LAMPS, ROAD_CLASSES, roadInfoOf, ROAD_INFO, tileName } from './format';
+import { AREA_VERSION, checkAreaVersion, decodeCollision, encodeCollision, forward, lampAt, LAMPS, ROAD_CLASSES, roadInfoOf, ROAD_INFO, tileName } from './format';
 
 // Two triangles of ground, one of kerb, none of wall; x y z per vertex.
 const ground = new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, -1, 10.5, 0, 3.25, 11, 0, 3, 10, 0, 2.75]);
@@ -81,5 +81,17 @@ describe('road info and lamps', () => {
 
   it('names the road classes in index order', () => {
     expect(ROAD_CLASSES).toEqual(['motorway', 'primary', 'secondary', 'tertiary', 'residential', 'service', 'living_street', 'unclassified', 'link']);
+  });
+});
+
+describe('the area file’s version', () => {
+  it('is asked for by version, so a browser’s cached older file is never paired with this code', () => {
+    expect(AREA_VERSION).toBe(2);
+  });
+
+  it('is checked: another version is an error that says what to do', () => {
+    expect(() => checkAreaVersion({ version: 2 })).not.toThrow();
+    expect(() => checkAreaVersion({ version: 1 })).toThrow(/area\.json.*version 1.*2/);
+    expect(() => checkAreaVersion({})).toThrow(/area\.json/);
   });
 });

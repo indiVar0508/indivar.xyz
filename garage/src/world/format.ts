@@ -21,6 +21,16 @@ export type RoadInfo = { dir: 0 | 1; lanesForward: number; lanesBackward: number
 /** A street lamp: `yaw` is the direction its arm points, toward the road, as `forward(yaw)`; `kind` is 0 necklace, 1 median, 2 major road, 3 minor road. */
 export type Lamp = { x: number; z: number; yaw: number; kind: number };
 
+/** The version of `area.json` this code reads. The file is asked for by it (`area.json?v=2`), so a cached older file isn't paired with newer code. */
+export const AREA_VERSION = 2;
+
+/** Throws a clear error if the loaded area.json is not the version this code reads. */
+export function checkAreaVersion(file: { version?: unknown }): void {
+  if (file.version !== AREA_VERSION) {
+    throw new Error(`area.json is version ${String(file.version)}; this build reads version ${AREA_VERSION}. Reload the page to get the current files.`);
+  }
+}
+
 /** `area.json`. */
 export type Area = {
   version: 2;
