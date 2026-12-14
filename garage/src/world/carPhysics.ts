@@ -68,6 +68,9 @@ export interface CarBody {
   setAngvel(velocity: Vector, wakeUp: boolean): void;
 }
 
+/** Rapier's QueryFilterFlags.EXCLUDE_DYNAMIC: a ray that passes dynamic bodies. */
+const EXCLUDE_DYNAMIC = 4;
+
 /** What the wheels need of the physics world: Rapier's ray-cast, which leaves the car's own body out. */
 export interface CarWorld {
   castRayAndGetNormal(
@@ -175,7 +178,8 @@ export function stepCar(sim: CarSim, world: CarWorld, body: CarBody, dt: number)
     const forward = add(scale(ahead, c), scale(left, s));
     const side = add(scale(left, c), scale(ahead, -s));
     const origin = add(at, rotate(q, mount));
-    const hit = world.castRayAndGetNormal({ origin: vector(origin), dir: vector(down) }, sim.reach, true, undefined, undefined, undefined, body);
+    // The road is fixed: the traffic's dynamic bodies are no ground (a wheel over a taxi's roof would stand on it).
+    const hit = world.castRayAndGetNormal({ origin: vector(origin), dir: vector(down) }, sim.reach, true, EXCLUDE_DYNAMIC, undefined, undefined, body);
     const reach = hit ? hit.timeOfImpact : sim.reach;
     const point = add(origin, scale(down, reach));
     const motion = tuple(body.velocityAtPoint(vector(point)));

@@ -10,19 +10,26 @@ export const STEP_MS = 1000 / STEP_HZ;
 const MAX_CATCH_UP = 3;
 
 export function createRunner(graph: LaneGraph, seed: number, target: number) {
-  const traffic = createTraffic(graph, { seed, target });
+  const traffic = createTraffic(graph, { seed, target, seedInView: true });
   let player: Player = { x: 0, z: 0, heading: 0, speed: 0 };
   let owed = 0;
   let steps = 0;
+  let held = false;
   return {
     setPlayer(next: Player): void {
       player = next;
     },
     setTarget: (count: number): void => traffic.setTarget(count),
+    /** While held the sim stands still after its first step (the world is still loading: nothing should drive up to the car before it can be seen). */
+    hold(on: boolean): void {
+      held = on;
+      owed = 0;
+    },
     get steps() {
       return steps;
     },
     advance(ms: number): Float32Array | null {
+      if (held && steps > 0) return null;
       owed = Math.min(owed + ms, STEP_MS * MAX_CATCH_UP + STEP_MS);
       let stepped = false;
       for (let n = 0; owed >= STEP_MS && n < MAX_CATCH_UP; n++) {
@@ -31,7 +38,7 @@ export function createRunner(graph: LaneGraph, seed: number, target: number) {
         steps++;
         stepped = true;
       }
-      return stepped ? encode(traffic.vehicles) : null;
+      return stepped ? encode(traffic.vehicles, steps) : null;
     },
   };
 }

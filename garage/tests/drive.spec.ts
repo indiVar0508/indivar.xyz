@@ -20,7 +20,8 @@ type WorldQa = {
   garageDrive: { mount(): void; unmount(): void };
 };
 
-async function open(page: Page, query = '?qa&drive&quality=low'): Promise<string[]> {
+// Traffic is off here: these tests are about the car and the ground, and the traffic now opens with cars in front of it (tests/traffic.spec.ts has those).
+async function open(page: Page, query = '?qa&drive&quality=low&traffic=off'): Promise<string[]> {
   const errors: string[] = [];
   page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
   page.on('pageerror', (error) => errors.push(error.message));
@@ -630,9 +631,10 @@ test.describe('out of the door and back', () => {
     const errors = await openGarage(page);
     await page.route('**/world/mumbai/area.json*', () => undefined);
     await driveOutButton(page).click();
-    await expect(page.locator('canvas')).toHaveCount(2, { timeout: 60_000 });
+    // three sets data-engine in the WebGLRenderer's constructor: losing the context sooner would be before R3F has its renderer.
+    await expect(page.locator('canvas[data-engine]')).toHaveCount(2, { timeout: 60_000 });
     // The world's canvas comes first on the page, under the garage's.
-    await page.evaluate(() => document.querySelector('canvas')!.getContext('webgl2')!.getExtension('WEBGL_lose_context')!.loseContext());
+    await page.evaluate(() => (document.querySelector('canvas[data-engine]') as HTMLCanvasElement).getContext('webgl2')!.getExtension('WEBGL_lose_context')!.loseContext());
     await expect(page.getByText('Couldn’t load Mumbai')).toBeVisible({ timeout: 30_000 });
     await expect(page.locator('canvas')).toHaveCount(1);
     await expect(driveOutButton(page)).toBeEnabled();

@@ -9,7 +9,10 @@ type TrafficQa = {
     workers(): { started: number; terminated: number };
     nearest(): { distance: number } | null;
     distances(): number[];
-    ram(): boolean;
+    ahead(range?: number): number;
+    carSpeed(): number;
+    shoved(): number;
+    ram(kind?: string, gap?: number, speed?: number): boolean;
     bodies(): { active: number; made: number };
   };
   garageTrafficWorkers(): { started: number; terminated: number };
@@ -50,8 +53,8 @@ test('shows about 15 vehicles around the car on Low, none within 20 m of the sta
   expect(await traffic(page, (t) => t.target())).toBe(15);
   expect(await traffic(page, (t) => t.state())).toBe('running');
   expect(await workers(page)).toEqual({ started: 1, terminated: 0 });
-  // Always more than 20 m clear of the car over the first seconds too.
-  for (let i = 0; i < 6; i++) {
+  // And over the first second.
+  for (let i = 0; i < 2; i++) {
     await page.waitForTimeout(500);
     expect(Math.min(...(await traffic(page, (t) => t.distances())))).toBeGreaterThan(20);
   }
@@ -100,26 +103,41 @@ test('changes live: High, then Off, then Low (a phone has no High, and takes Med
   expect(errors).toEqual([]);
 });
 
-test('steering into a vehicle bumps it without NaN or a launch', async ({ page }) => {
-  const errors = await open(page);
-  await expect.poll(() => count(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(12);
-  expect(await page.evaluate(() => (window as unknown as TrafficQa).garageTraffic.ram())).toBe(true);
-  let closest = Infinity;
-  let fastest = 0;
+test('the world opens with traffic in view: at High, 3 or more vehicles within 200 m ahead at once', async ({ page }) => {
+  const errors = await open(page, '?qa&drive&traffic=high');
+  // Ready waited for the first snapshot, so they are there from the first frame.
+  expect(await traffic(page, (t) => t.ahead(200))).toBeGreaterThanOrEqual(3);
+  expect(Math.min(...(await traffic(page, (t) => t.distances())))).toBeGreaterThan(20);
+  expect(errors).toEqual([]);
+});
+
+test('driving into a taxi at 50 km/h shoves it and slows the car, which keeps rolling: a bump, not a wall', async ({ page }) => {
+  const errors = await open(page, '?qa&drive&traffic=high');
+  await expect.poll(() => count(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(40);
+  expect(await page.evaluate(() => (window as unknown as TrafficQa).garageTraffic.ram('taxi', 12, 13.9))).toBe(true);
+  const speeds: number[] = [];
+  const gaps: number[] = [];
   let highest = 0;
-  for (let i = 0; i < 50; i++) {
-    await page.waitForTimeout(100);
+  for (let i = 0; i < 40; i++) {
+    await page.waitForTimeout(50);
     const [x, y, z] = await car(page);
     expect([x, y, z].every(Number.isFinite)).toBe(true);
     highest = Math.max(highest, y);
-    const distance = (await traffic(page, (t) => t.nearest()))?.distance;
-    if (distance !== undefined) closest = Math.min(closest, distance);
-    const speed = await page.evaluate(() => (window as unknown as { garageWorld: { carDrive(): { kmh: number } } }).garageWorld.carDrive()!.kmh / 3.6);
-    fastest = Math.max(fastest, speed);
+    speeds.push(await traffic(page, (t) => t.carSpeed()));
+    gaps.push((await traffic(page, (t) => t.nearest()))?.distance ?? Infinity);
   }
-  // It came right up to a vehicle, and neither the car nor the physics flew off.
-  expect(closest).toBeLessThan(6);
-  expect(fastest).toBeLessThan(80);
+  // It came right up to the taxi: contact is the first sample within 6.5 m of its centre (it is 4.5 m long and the car about as wide as long).
+  const hit = gaps.findIndex((gap) => gap < 6.5);
+  expect(hit).toBeGreaterThanOrEqual(0);
+  const before = Math.max(...speeds.slice(0, Math.max(hit + 1, 2)));
+  const after = Math.min(...speeds.slice(hit, hit + 8));
+  const shoved = await traffic(page, (t) => t.shoved());
+  console.log(`BUMP before ${(before * 3.6).toFixed(1)} km/h, after ${(after * 3.6).toFixed(1)} km/h, taxi shoved ${shoved.toFixed(2)} m`);
+  // Contact happened: the car lost at least 5% of its speed or the taxi was moved 0.3 m off its lane pose.
+  expect(after < before * 0.95 || shoved >= 0.3).toBe(true);
+  // And it was a bump: the car kept at least 40% of its speed.
+  expect(after).toBeGreaterThanOrEqual(before * 0.4);
+  expect(Math.max(...speeds)).toBeLessThan(80);
   expect(highest).toBeLessThan(5);
   expect(errors).toEqual([]);
 });

@@ -24,6 +24,22 @@ describe('the traffic runner (what the worker runs)', () => {
     expect(runner.steps - t0).toBeLessThanOrEqual(3);
   });
 
+  it('when held, takes its first step (so there is a population) and then stands still until released', () => {
+    const runner = createRunner(graph, 7, 15);
+    runner.setPlayer(player);
+    runner.hold(true);
+    const first = runner.advance(STEP_MS);
+    expect(first).not.toBeNull();
+    const before = decode(first!);
+    for (let i = 0; i < 90; i++) expect(runner.advance(STEP_MS)).toBeNull();
+    expect(runner.steps).toBe(1);
+    runner.hold(false);
+    // Released, it runs from where it stood (no catch-up for the time it was held).
+    const after = runner.advance(STEP_MS)!;
+    expect(runner.steps).toBe(2);
+    expect(decode(after).length).toBe(before.length);
+  });
+
   it('fills to the target, keeps clear of the start, and follows setTarget', () => {
     const runner = createRunner(graph, 7, 15);
     runner.setPlayer(player);
@@ -34,7 +50,8 @@ describe('the traffic runner (what the worker runs)', () => {
     for (const v of decode(snap)) expect(Math.hypot(v.x - sx, v.z - sz)).toBeGreaterThan(20);
     runner.setTarget(0);
     snap = runner.advance(STEP_MS)!;
-    expect(decode(snap)).toEqual([]);
+    // Thinned out of sight: only what is within 150 m in front of the car may stay, and drives on.
+    for (const v of decode(snap)) expect(Math.hypot(v.x - sx, v.z - sz)).toBeLessThanOrEqual(150);
     runner.setTarget(40);
     for (let i = 0; i < 200; i++) snap = runner.advance(STEP_MS) ?? snap;
     expect(decode(snap).length).toBeGreaterThan(15);

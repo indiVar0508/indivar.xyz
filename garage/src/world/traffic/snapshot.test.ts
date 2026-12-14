@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createBlender, decode, encode, F, HEADER, STRIDE, type SnapshotVehicle } from './snapshot';
+import { createBlender, decode, encode, F, HEADER, STRIDE, stepOf, type SnapshotVehicle } from './snapshot';
 
 const v = (over: Partial<SnapshotVehicle> = {}): SnapshotVehicle => ({
   id: 1,
@@ -34,6 +34,13 @@ describe('snapshot encode/decode', () => {
     expect(snap.length).toBe(HEADER + list.length * STRIDE);
     expect(snap[0]).toBe(3);
     expect(decode(snap)).toEqual(list);
+  });
+
+  it('stamps the sim step in the header', () => {
+    const snap = encode([v()], 1234);
+    expect(snap[1]).toBe(1234);
+    expect(stepOf(snap)).toBe(1234);
+    expect(stepOf(encode([]))).toBe(0);
   });
 
   it('encodes an empty population', () => {
@@ -88,6 +95,18 @@ describe('interpolation between two snapshots', () => {
     expect(rows(b, 0.1)[0]!.braking).toBe(true);
     const first = b.blend(0.5).out;
     expect(b.blend(0.6).out).toBe(first);
+  });
+
+  it('blends at a sim step: 0 at the earlier snapshot, 1 at the later, clamped outside', () => {
+    const b = createBlender();
+    b.push(encode([v({ x: 0 })], 10));
+    b.push(encode([v({ x: 10 })], 11));
+    const x = (step: number) => decode(b.blendAt(step).out.subarray(0, HEADER + STRIDE))[0]!.x;
+    expect(x(10)).toBe(0);
+    expect(x(10.5)).toBeCloseTo(5, 4);
+    expect(x(11)).toBe(10);
+    expect(x(12)).toBe(10);
+    expect(x(9)).toBe(0);
   });
 
   it('exposes field offsets', () => {

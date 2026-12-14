@@ -38,6 +38,9 @@ export type TrafficOptions = {
   spawnMax?: number; // 450
   despawn?: number; // 600
   clearOfView?: number; // 300
+  /** Seed the first population from `seedMin` (35 m) out, in view included, already moving, so the world opens with traffic around it. Top-ups still keep out of view. */
+  seedInView?: boolean;
+  seedMin?: number; // 35: oncoming traffic closes 10 m a second, and nothing is to be within 20 m when the world is ready
 };
 
 /** The running traffic. */
@@ -82,6 +85,7 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
   const spawnMax = opts.spawnMax ?? 450;
   const despawn = opts.despawn ?? 600;
   const clearOfView = opts.clearOfView ?? 300;
+  const seedMin = opts.seedMin ?? 35;
   const viewCos = Math.cos((70 * Math.PI) / 180);
 
   let target = Math.max(0, Math.floor(opts.target));
@@ -268,7 +272,7 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
     return true;
   }
 
-  function spawn(player: Player): Vehicle | null {
+  function spawn(player: Player, seeding = false, ahead = false): Vehicle | null {
     for (let attempt = 0; attempt < 200; attempt++) {
       const lane = pickLane();
       if (!lane) return null;
@@ -277,11 +281,12 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       const dx = point.x - player.x;
       const dz = point.z - player.z;
       const distance = Math.hypot(dx, dz);
-      if (distance < spawnMin || distance > spawnMax) continue;
+      if (distance < (seeding ? seedMin : spawnMin) || distance > spawnMax) continue;
       // Out of view: behind the player (over 70° off their forward) or far enough away.
       const [fx, fz] = forward(player.heading);
       const facing = distance > 1e-6 ? (dx * fx + dz * fz) / distance : 1;
-      if (!(distance > clearOfView || facing < viewCos)) continue;
+      if (ahead && (distance > 130 || facing < viewCos)) continue;
+      if (!seeding && !(distance > clearOfView || facing < viewCos)) continue;
       if (!spawnClear(lane.id, s)) continue;
 
       const name = ROAD_CLASSES[lane.cls];
@@ -298,7 +303,7 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
         variant,
         lane: lane.id,
         s,
-        speed: 0,
+        speed: seeding ? lane.speed * 0.7 : 0,
         length: size.length,
         width: size.width,
         x: point.x,
@@ -381,14 +386,24 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
     for (const vehicle of vehicles) if (distanceTo(vehicle, player) > despawn) gone.add(vehicle.id);
     dropIds(gone);
     if (vehicles.length > target) {
+      // Thin out of sight: only what is beyond 150 m or out of view (and never within 60 m); the rest drives on and goes the usual way.
+      const [fx, fz] = forward(player.heading);
       const ranked = vehicles
-        .map((vehicle) => ({ id: vehicle.id, d: distanceTo(vehicle, player) }))
+        .map((vehicle) => {
+          const d = distanceTo(vehicle, player);
+          const facing = d > 1e-6 ? ((vehicle.x - player.x) * fx + (vehicle.z - player.z) * fz) / d : 1;
+          return { id: vehicle.id, d, removable: d > 150 || (facing < viewCos && d > 60) };
+        })
+        .filter((entry) => entry.removable)
         .sort((a, b) => b.d - a.d || a.id - b.id);
       dropIds(new Set(ranked.slice(0, vehicles.length - target).map((entry) => entry.id)));
     }
     if (firstStep) {
+      const seeding = opts.seedInView === true;
+      // A quarter of a seeded population goes in view within 130 m, so the opening view has traffic in it.
+      const ahead = seeding ? Math.ceil(target / 4) : 0;
       while (vehicles.length < target) {
-        const vehicle = spawn(player);
+        const vehicle = (vehicles.length < ahead && spawn(player, true, true)) || spawn(player, seeding);
         if (!vehicle) break;
         vehicles.push(vehicle);
       }

@@ -2,13 +2,14 @@
 // snapshots it sent and blends them at the display's rate. With no `start` there is no worker at all.
 import { STEP_MS } from './runner';
 import type { PackedRoads } from './roads';
-import { createBlender } from './snapshot';
+import { createBlender, stepOf } from './snapshot';
 import type { Player } from './sim';
 
 export type ToWorker =
   | { type: 'start'; seed: number; target: number; roads: PackedRoads; roadInfo: number[] }
   | { type: 'target'; target: number }
-  | { type: 'player'; player: Player };
+  | { type: 'player'; player: Player }
+  | { type: 'hold'; hold: boolean };
 export type FromWorker = { type: 'ready' } | { type: 'snapshot'; data: Float32Array } | { type: 'error'; message: string };
 
 /** The parts of a Worker the client uses (so a test can stand in). */
@@ -26,13 +27,16 @@ export const workerStats = { started: 0, terminated: 0 };
 
 /** The player's pose goes to the worker at most this often (ms). */
 const PLAYER_EVERY_MS = 50;
+/** How far each arrival moves the clock estimate toward what it saw. */
+const OFFSET_SMOOTHING = 0.1;
 
-export function createTrafficClient({ spawn, seed }: { spawn: () => WorkerLike; seed: number }) {
+export function createTrafficClient({ spawn, seed, now: clock = () => performance.now() }: { spawn: () => WorkerLike; seed: number; now?: () => number }) {
   let worker: WorkerLike | null = null;
   let state: ClientState = 'idle';
   let error = '';
   let count = 0;
-  let arrivedAt = 0;
+  /** Where the worker's sim clock is on the page's, in ms (sim step x STEP_MS minus the page's time), smoothed over the arrivals. */
+  let offset: number | null = null;
   let pending = false;
   let lastPlayer = -Infinity;
   const blender = createBlender();
@@ -43,6 +47,8 @@ export function createTrafficClient({ spawn, seed }: { spawn: () => WorkerLike; 
     state = 'failed';
     error = message;
     count = 0;
+    blender.reset();
+    console.warn(`Traffic stopped: ${message}`);
   };
 
   return {
@@ -66,12 +72,18 @@ export function createTrafficClient({ spawn, seed }: { spawn: () => WorkerLike; 
         if (data.type === 'ready') state = 'running';
         else if (data.type === 'snapshot') {
           blender.push(data.data);
+          const sample = clock() - stepOf(data.data) * STEP_MS;
+          offset = offset === null ? sample : offset + (sample - offset) * OFFSET_SMOOTHING;
           count = data.data[0]!;
           pending = true;
         } else fail(data.message);
       };
       worker.onerror = (event) => fail(event.message || 'The traffic worker failed');
       post({ type: 'start', seed, target, roads, roadInfo });
+    },
+    /** While held the worker's sim stands still after its first step: the world isn't live yet. */
+    setHold(hold: boolean): void {
+      post({ type: 'hold', hold });
     },
     setTarget(target: number): void {
       post({ type: 'target', target });
@@ -81,16 +93,15 @@ export function createTrafficClient({ spawn, seed }: { spawn: () => WorkerLike; 
       lastPlayer = now;
       post({ type: 'player', player });
     },
-    /** Called each frame with the time: stamps a snapshot that has come in since the last call as arrived now, and says whether there was one. */
-    arrived(now: number): boolean {
-      if (!pending) return false;
+    /** Whether a snapshot has come in since the last call (the page then re-binds bodies). */
+    arrived(_now?: number): boolean {
+      const was = pending;
       pending = false;
-      arrivedAt = now;
-      return true;
+      return was;
     },
-    /** The poses at `now`: from the earlier snapshot to the later over the step that follows the later one's arrival, then held. */
+    /** The poses at `now`: the sim's own clock, a step behind its newest snapshot, so arrivals 30 or 45 ms apart move evenly. */
     blend(now: number) {
-      return blender.blend(Math.min(1, Math.max(0, (now - arrivedAt) / STEP_MS)));
+      return blender.blendAt(offset === null ? 0 : (now - offset) / STEP_MS - 1);
     },
     dispose(): void {
       if (!worker) return;

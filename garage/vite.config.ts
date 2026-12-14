@@ -21,6 +21,8 @@ export default defineConfig({
     ],
   },
   build: { target: 'es2022', manifest: true, chunkSizeWarningLimit: 1600 },
+  // The traffic worker's chunk has a name of its own: tools/check-bundle.ts counts it toward the drive world by it.
+  worker: { format: 'es', rolldownOptions: { output: { entryFileNames: 'assets/traffic-worker-[hash].js' } } },
   test: {
     environment: 'node',
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'build/**/*.test.ts', 'tools/**/*.test.ts'],

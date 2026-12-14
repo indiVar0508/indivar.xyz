@@ -12,7 +12,7 @@ const { drive } = splitChunks(manifest);
 // The drive world's Web Workers (the traffic sim) are built beside the chunks but are not in the manifest: they load only from the drive world.
 const driveFiles = new Set(drive);
 const assets = readdirSync(join(dist, 'assets')).filter((file) => file.endsWith('.js'));
-const isWorker = (file: string) => /^worker-.*\.js$/.test(file);
+const isWorker = (file: string) => /^traffic-worker-.*\.js$/.test(file);
 const groups = {
   garage: assets.filter((file) => !driveFiles.has(`assets/${file}`) && !isWorker(file)),
   drive: assets.filter((file) => driveFiles.has(`assets/${file}`) || isWorker(file)),

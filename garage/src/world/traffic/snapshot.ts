@@ -15,8 +15,8 @@ export const F = {
 } as const;
 /** Numbers per vehicle. */
 export const STRIDE = 8;
-/** Numbers before the first row: how many vehicles. */
-export const HEADER = 1;
+/** Numbers before the first row: how many vehicles, and the sim step (30 a second) the snapshot is of. */
+export const HEADER = 2;
 
 export const KINDS: VehicleKind[] = ['taxi', 'bus', 'car'];
 
@@ -33,9 +33,10 @@ export type SnapshotVehicle = {
 };
 
 /** The rows of `vehicles`, in a new array the worker can transfer. */
-export function encode(vehicles: readonly SnapshotVehicle[]): Float32Array {
+export function encode(vehicles: readonly SnapshotVehicle[], step = 0): Float32Array {
   const out = new Float32Array(HEADER + vehicles.length * STRIDE);
   out[0] = vehicles.length;
+  out[1] = step;
   vehicles.forEach((vehicle, i) => {
     const at = HEADER + i * STRIDE;
     out[at + F.id] = vehicle.id;
@@ -49,6 +50,9 @@ export function encode(vehicles: readonly SnapshotVehicle[]): Float32Array {
   });
   return out;
 }
+
+/** The sim step a snapshot is of. */
+export const stepOf = (snapshot: Float32Array): number => snapshot[1]!;
 
 export function decode(snapshot: Float32Array): SnapshotVehicle[] {
   return Array.from({ length: snapshot[0]! }, (_, i) => {
@@ -73,17 +77,30 @@ export function createBlender() {
   const prevAt = new Map<number, number>();
   let out = new Float32Array(HEADER + 128 * STRIDE);
   return {
+    /** Forgets both snapshots. */
+    reset(): void {
+      prev = curr = null;
+      prevAt.clear();
+    },
     push(snapshot: Float32Array): void {
       prev = curr;
       curr = snapshot;
       prevAt.clear();
       if (prev) for (let i = 0; i < prev[0]!; i++) prevAt.set(prev[HEADER + i * STRIDE + F.id]!, HEADER + i * STRIDE);
     },
+    /** The poses at sim step `step` (fractions between): the earlier snapshot's at its own step, the later's at its, held outside. */
+    blendAt(step: number): { out: Float32Array; count: number } {
+      if (!prev || !curr) return this.blend(1);
+      const span = stepOf(curr) - stepOf(prev);
+      return this.blend(span > 0 ? (step - stepOf(prev)) / span : 1);
+    },
     /** The poses `alpha` (0 to 1) of the way from the earlier snapshot to the later. A vehicle only in the later one is at its first pose; one only in the earlier is gone. */
     blend(alpha: number): { out: Float32Array; count: number } {
+      alpha = Math.min(1, Math.max(0, alpha));
       const count = curr ? curr[0]! : 0;
       if (out.length < HEADER + count * STRIDE) out = new Float32Array(HEADER + Math.ceil(count * 1.5) * STRIDE);
       out[0] = count;
+      out[1] = curr ? stepOf(curr) : 0;
       for (let i = 0; i < count; i++) {
         const at = HEADER + i * STRIDE;
         const from = prevAt.get(curr![at + F.id]!);

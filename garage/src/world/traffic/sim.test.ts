@@ -267,6 +267,84 @@ describe('population', () => {
     }
   });
 
+  const inView = (vehicle: Vehicle, from: Player) => {
+    const [fx, fz] = forward(from.heading);
+    const d = distance(vehicle, from);
+    return d > 1e-6 && (vehicle.x - from.x) * fx + (vehicle.z - from.z) * fz > d * Math.cos((70 * Math.PI) / 180);
+  };
+
+  it('seeds its first population along the road ahead too, 35 to 450 m out, with safe gaps (seedInView)', () => {
+    const graph = grid();
+    const traffic = createTraffic(graph, { seed: 3, target: 80, seedInView: true });
+    traffic.step(1 / 30, player);
+    expect(traffic.vehicles).toHaveLength(80);
+    const ahead = traffic.vehicles.filter((v) => inView(v, player) && distance(v, player) >= 25 && distance(v, player) <= 200);
+    expect(ahead.length).toBeGreaterThanOrEqual(3);
+    for (const v of traffic.vehicles) {
+      expect(distance(v, player)).toBeGreaterThanOrEqual(25);
+      expect(distance(v, player)).toBeLessThanOrEqual(450);
+    }
+    // Moving already, and not on top of one another.
+    expect(ahead.every((v) => v.speed > 0)).toBe(true);
+    for (const a of traffic.vehicles) for (const b of traffic.vehicles) if (a.id < b.id) expect(distance(a, b)).toBeGreaterThan(2);
+  });
+
+  it('tops up out of view only once it is running, even when it was seeded in view', () => {
+    const graph = grid();
+    const traffic = createTraffic(graph, { seed: 3, target: 80, seedInView: true });
+    traffic.step(1 / 30, player);
+    const known = new Set(traffic.vehicles.map((v) => v.id));
+    traffic.setTarget(60);
+    for (let i = 0; i < 30 * 120; i++) traffic.step(1 / 30, player);
+    traffic.setTarget(80);
+    for (let i = 0; i < 30 * 5; i++) {
+      const before = new Set(traffic.vehicles.map((v) => v.id));
+      traffic.step(1 / 30, player);
+      for (const v of traffic.vehicles) {
+        if (before.has(v.id) || known.has(v.id)) continue;
+        expect(distance(v, player) >= 150 && (distance(v, player) > 300 || !inView(v, player))).toBe(true);
+      }
+    }
+  }, 60_000);
+
+  it('thins out of sight when the target is lowered: nothing within 60 m in view goes at once, and the count gets there', () => {
+    const graph = grid();
+    const traffic = createTraffic(graph, { seed: 5, target: 80, seedInView: true });
+    traffic.step(1 / 30, player);
+    // Two vehicles 40 m ahead on the road that runs through the start, one a lane each way.
+    const [a, b] = lanesOf(graph, 5);
+    place(traffic.vehicles[0]!, a!, 960);
+    place(traffic.vehicles[1]!, b!, 1040);
+    const pair = [traffic.vehicles[0]!, traffic.vehicles[1]!];
+    for (const v of pair) expect(inView(v, player) && distance(v, player) <= 60).toBe(true);
+    traffic.setTarget(0);
+    let watched = 0;
+    // Through the first second, whatever is within 60 m in view at the start of a step is still there after it.
+    for (let i = 0; i < 30; i++) {
+      const zone = traffic.vehicles.filter((v) => inView(v, player) && distance(v, player) <= 60).map((v) => v.id);
+      watched += zone.length;
+      traffic.step(1 / 30, player);
+      for (const id of zone) expect(byId(traffic, id), `vehicle ${id} within 60 m in view vanished`).toBeDefined();
+    }
+    expect(watched).toBeGreaterThan(0);
+    expect(traffic.vehicles.length).toBeLessThan(80);
+    traffic.setTarget(15);
+    for (let i = 0; i < 30 * 180 && traffic.vehicles.length > 15; i++) traffic.step(1 / 30, player);
+    expect(traffic.vehicles.length).toBeLessThanOrEqual(15);
+  }, 60_000);
+
+  it('does not spawn while at or over the target', () => {
+    const graph = grid();
+    const traffic = createTraffic(graph, { seed: 5, target: 40, seedInView: true });
+    traffic.step(1 / 30, player);
+    const ids = new Set(traffic.vehicles.map((v) => v.id));
+    traffic.setTarget(10);
+    for (let i = 0; i < 30 * 20; i++) {
+      traffic.step(1 / 30, player);
+      if (traffic.vehicles.length >= 10) for (const v of traffic.vehicles) expect(ids.has(v.id)).toBe(true);
+    }
+  }, 60_000);
+
   it('removes a vehicle farther than 600 m', () => {
     const graph = grid();
     const traffic = createTraffic(graph, { seed: 7, target: 15 });

@@ -23,24 +23,28 @@ export const SIZE: Record<VehicleKind, { length: number; width: number; height: 
   car: { length: 4.2, width: 1.75, height: 1.55 },
 };
 
+/** Masses (kg) of the vehicles' physics bodies. */
+export const MASS: Record<VehicleKind, number> = { taxi: 900, car: 1300, bus: 9000 };
+
 /** The private cars' muted paint: white, silver, grey, black, maroon, dark blue. */
 export const PALETTE = ['#e6e7e9', '#b4b8bf', '#6a6e76', '#16171a', '#6b1f2c', '#1c2b4d'] as const;
 
-/** Which model a vehicle is drawn with, and (for a private car) its paint. */
+/** Which model a vehicle is drawn with, and (for a private car) its paint: the shape comes from its id and the paint from its variant, so any shape comes in any paint. */
 export type Look = {
   model: ModelName;
   colour: string;
   /** The colour as the instance's linear r, g, b. */ rgb: readonly [number, number, number];
 };
 const looks = new Map<number, Look>();
-export function lookOf(kind: VehicleKind, variant: number): Look {
-  const key = (kind === 'taxi' ? 0 : kind === 'bus' ? 1 : 2) * 64 + variant;
+export function lookOf(kind: VehicleKind, variant: number, id: number): Look {
+  const shape = id % 3;
+  const key = ((kind === 'taxi' ? 0 : kind === 'bus' ? 1 : 2) * 3 + shape) * 64 + variant;
   let look = looks.get(key);
   if (!look) {
     const colour = kind === 'car' ? PALETTE[variant % PALETTE.length]! : WHITE;
     const c = new Color(colour);
     look = {
-      model: kind === 'car' ? (['hatchback', 'sedan', 'suv'] as const)[variant % 3]! : kind,
+      model: kind === 'car' ? (['hatchback', 'sedan', 'suv'] as const)[shape]! : kind,
       colour,
       rgb: [c.r, c.g, c.b],
     };
@@ -228,9 +232,20 @@ function bus(): BufferGeometry {
     box(2.3, 0.28, 0.5, 0.2, TRIM, 0, 5.75),
     box(2.3, 0.28, 0.5, 0.2, TRIM, 0, -5.75),
     box(2.0, 0.3, 0.55, 10.5, TRIM, 0, 0),
-    ...[1.12, -1.12].flatMap((x) => [wheel(x, 3.7, 0.52, 0.3), wheel(x, -3.2, 0.52, 0.3)]),
+    // Pillars between the windows, in the body's red (one box across, so each shows on both sides).
+    ...[-4.5, -3, -1.5, 0, 1.5, 3, 4.5].map((z) => box(2.64, 1.55, 2.5, 0.16, RED, 0, z)),
+    // Wheels that stand out of the body's flank.
+    ...[1.24, -1.24].flatMap((x) => [wheel(x, 3.7, 0.52, 0.3), wheel(x, -3.2, 0.52, 0.3)]),
   ]);
 }
+
+/** The bus's glowing parts, drawn as quads (like the lights): a lit window strip on each side (at x = +-windowX, from z0 to z1 and y0 to y1) and an amber destination board (centre height y, width w, height h) at z = +-boardZ. */
+export const BUS_GLOW = {
+  windowX: 1.275,
+  window: { z0: -5.2, z1: 4.8, y0: 1.58, y1: 2.47 },
+  boardZ: 5.85,
+  board: { y: 2.73, w: 1.5, h: 0.24 },
+};
 
 export const MODELS: Record<ModelName, () => BufferGeometry> = {
   taxi,

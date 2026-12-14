@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildGeometry, LIGHTS, lookOf, MODELS, PALETTE, TRIANGLE_LIMIT, type ModelName } from './models';
+import { buildGeometry, BUS_GLOW, LIGHTS, lookOf, MODELS, PALETTE, TRIANGLE_LIMIT, type ModelName } from './models';
 
 const names = Object.keys(MODELS) as ModelName[];
 
@@ -60,16 +60,48 @@ describe('the procedural vehicle models', () => {
   });
 });
 
+describe('the BEST bus', () => {
+  it('has window pillars within about 100 more triangles than the plain box (264)', () => {
+    const triangles = buildGeometry('bus').getAttribute('position').count / 3;
+    expect(triangles).toBeGreaterThanOrEqual(264 + 48);
+    expect(triangles).toBeLessThanOrEqual(264 + 100);
+  });
+  it('has lit window strips on both sides and amber destination boards at the front and rear, on the body', () => {
+    const g = buildGeometry('bus');
+    g.computeBoundingBox();
+    const { max } = g.boundingBox!;
+    expect(BUS_GLOW.windowX).toBeGreaterThan(1.2);
+    expect(BUS_GLOW.windowX).toBeLessThan(max.x + 0.05);
+    expect(BUS_GLOW.window.z1 - BUS_GLOW.window.z0).toBeGreaterThan(8);
+    expect(BUS_GLOW.window.y1).toBeLessThan(max.y);
+    expect(BUS_GLOW.boardZ).toBeGreaterThan(5.5);
+    expect(BUS_GLOW.boardZ).toBeLessThan(max.z + 0.1);
+    expect(BUS_GLOW.board.y).toBeLessThan(max.y);
+    expect(BUS_GLOW.board.w).toBeGreaterThan(0.8);
+  });
+  it('shows its wheels: they stand out of the body, on the road', () => {
+    const g = buildGeometry('bus');
+    // Some vertex outside the body's side (x > 1.3) near the ground.
+    const p = g.getAttribute('position');
+    let outside = false;
+    for (let i = 0; i < p.count; i++) if (Math.abs(p.getX(i)) > 1.31 && p.getY(i) < 0.3) outside = true;
+    expect(outside).toBe(true);
+  });
+});
+
 describe('which model and colour a vehicle gets', () => {
   it('maps taxis and buses to theirs', () => {
-    expect(lookOf('taxi', 5).model).toBe('taxi');
-    expect(lookOf('bus', 2).model).toBe('bus');
+    expect(lookOf('taxi', 5, 9).model).toBe('taxi');
+    expect(lookOf('bus', 2, 4).model).toBe('bus');
   });
-  it('picks a car shape and a muted colour from the variant, using all three shapes and several colours', () => {
-    const looks = Array.from({ length: 8 }, (_, variant) => lookOf('car', variant));
-    expect(new Set(looks.map((l) => l.model))).toEqual(new Set(['hatchback', 'sedan', 'suv']));
-    expect(new Set(looks.map((l) => l.colour)).size).toBeGreaterThanOrEqual(5);
-    for (const l of looks) expect(PALETTE).toContain(l.colour);
-    expect(lookOf('car', 3)).toEqual(lookOf('car', 3));
+  it("takes a private car's shape from its id and its paint from its variant, so every pairing occurs", () => {
+    const pairs = new Set<string>();
+    for (let id = 0; id < 3; id++)
+      for (let variant = 0; variant < 8; variant++) pairs.add(`${lookOf('car', variant, id).model}/${lookOf('car', variant, id).colour}`);
+    expect(new Set([...pairs].map((p) => p.split('/')[0]))).toEqual(new Set(['hatchback', 'sedan', 'suv']));
+    expect(pairs.size).toBe(18);
+    for (const p of pairs) expect(PALETTE).toContain(p.split('/')[1]);
+    expect(lookOf('car', 3, 7)).toEqual(lookOf('car', 3, 7));
+    expect(lookOf('car', 3, 7).model).toBe(lookOf('car', 3, 1).model);
   });
 });

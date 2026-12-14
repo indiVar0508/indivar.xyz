@@ -13,15 +13,20 @@ const send = (message: FromWorker, transfer: Transferable[] = []) => scope.postM
 let target = 0;
 let player: Player = { x: 0, z: 0, heading: 0, speed: 0 };
 let runner: ReturnType<typeof createRunner> | null = null;
+/** The sim waits for the page's first word of where the player is, so its first population is seeded around the car. */
+let havePlayer = false;
+let held = false;
 
 function start({ seed, roads, roadInfo }: Extract<ToWorker, { type: 'start' }>): void {
   try {
     runner = createRunner(buildLanes(unpackRoads(roads), roadInfo), seed, target);
     runner.setPlayer(player);
+    runner.hold(held);
     send({ type: 'ready' });
     let last = performance.now();
     setInterval(() => {
       const now = performance.now();
+      if (!havePlayer) return void (last = now);
       const data = runner!.advance(now - last);
       last = now;
       if (data) send({ type: 'snapshot', data }, [data.buffer]);
@@ -38,11 +43,15 @@ scope.onmessage = ({ data }: MessageEvent<ToWorker>) => {
   if (data.type === 'start') {
     target = data.target;
     start(data);
+  } else if (data.type === 'hold') {
+    runner?.hold(data.hold);
+    held = data.hold;
   } else if (data.type === 'target') {
     target = data.target;
     runner?.setTarget(target);
   } else {
     player = data.player;
+    havePlayer = true;
     runner?.setPlayer(player);
   }
 };

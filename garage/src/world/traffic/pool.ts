@@ -43,6 +43,8 @@ export function createPool<T>(make: () => T) {
       for (const id of keep) this.acquire(id);
     },
     has: (id: number) => used.has(id),
+    /** The item bound to `id`, if any (without binding one). */
+    get: (id: number): T | undefined => used.get(id),
     get size() {
       return size;
     },

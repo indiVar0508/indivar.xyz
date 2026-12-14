@@ -26,6 +26,7 @@ import { Credit } from './ui/Credit';
 import { Hud, type Dash } from './ui/Hud';
 import { DEFAULT_SETTINGS, Settings, type DriveSettings, type TimeOfDay } from './ui/Settings';
 import { TouchControls } from './ui/TouchControls';
+import { trafficGate } from './traffic/gate';
 import { Traffic } from './traffic/Traffic';
 import { trafficFromQuery, trafficTarget } from './traffic/setting';
 
@@ -463,7 +464,7 @@ function Driving({ live, focus, settings, traffic, touch, dash, onCamera, onSett
       <Car ref={car} wasm={wasm} spawn={area.spawn} inputs={inputs}>
         <Headlights />
       </Car>
-      <Traffic car={car} target={traffic} />
+      <Traffic car={car} target={traffic} live={live} />
       <ChaseCamera target={car} mode={settings.camera} />
     </>
   );
@@ -504,7 +505,8 @@ function WorldReady({ onCompiled, onDrawn, onFailed }: { onCompiled: () => void;
     };
   }, [gl, scene, camera]);
   useFrame(() => {
-    if (!first.current) return;
+    // Not before traffic has its first snapshot (a few seconds at most), so the cars aren't seen to pop in.
+    if (!first.current || !trafficGate.ready(performance.now())) return;
     first.current = false;
     // This frame's picture is drawn right after the callbacks: say so on the next.
     requestAnimationFrame(() => {
