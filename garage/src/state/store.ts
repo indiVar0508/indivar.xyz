@@ -3,6 +3,8 @@ import type { EngineStatus } from '../audio/engineSound';
 import type { Change, ReplayStep } from '../drive/shiftReplay';
 import type { RadioState } from '../music/radio';
 import { FORCED_QUALITY } from '../qa';
+import { newTrip } from '../world/driveMarks';
+import type { LoadProgress } from '../world/loadProgress';
 import { initialQuality, readDeviceHints, type Quality } from './quality';
 import { isHoodOpen, reduceView, SHOWROOM, type View, type ViewAction, type XrayView } from './view';
 
@@ -43,8 +45,8 @@ export type GarageStore = {
   leftAt: number;
   /** When the garage last came back from driving out (Garage, Cancel or a failure): the car rolls home from then. */
   backAt: number;
-  /** How much of the drive world has loaded, 0 to 1, shown on the Drive out button. */
-  worldProgress: number;
+  /** How far the drive's load has come (world/loadProgress.ts): shown at the click and on the loading screen. */
+  loadProgress: LoadProgress;
   /** Why the drive world didn't open, until the next Drive out. */
   driveError: string | null;
   dispatch: (action: ViewAction) => void;
@@ -70,8 +72,23 @@ export type GarageStore = {
   driveOut: () => void;
   /** Back to the garage (Garage, or Cancel while the world loads), with why if the world failed to open. */
   backToGarage: (error?: string) => void;
-  setWorldProgress: (progress: number) => void;
+  setLoadProgress: (progress: LoadProgress) => void;
 };
+
+/**
+ * The bar before the world has said anything: the drive's own code is what it waits for. It is `initialProgress(0)` from
+ * world/loadProgress.ts, kept as a literal here so that the garage's chunk carries no part of the reducer (whose only
+ * other reader is the world chunk); store.test.ts holds the two together.
+ */
+const freshLoad = (): LoadProgress => ({
+  trip: 0,
+  stage: 'physics',
+  done: 0,
+  total: 1,
+  fraction: 0,
+  label: 'Physics · loading the drive',
+  counts: { physics: { done: 0, total: 1 }, waterfront: { done: 0, total: 0 }, graphics: { done: 0, total: 0 }, ready: { done: 0, total: 0 } },
+});
 
 const inBrowser = typeof window !== 'undefined';
 const forced: Quality | null = FORCED_QUALITY === 'high' || FORCED_QUALITY === 'low' ? FORCED_QUALITY : null;
@@ -100,7 +117,7 @@ export const useGarage = create<GarageStore>()((set) => ({
   mode: 'garage',
   leftAt: 0,
   backAt: 0,
-  worldProgress: 0,
+  loadProgress: freshLoad(),
   driveError: null,
   dispatch: (action) =>
     set((state) => {
@@ -126,7 +143,12 @@ export const useGarage = create<GarageStore>()((set) => ({
   setDriveNote: (driveNote) => set({ driveNote }),
   setReplay: (replay) => set({ replay }),
   driveOut: () =>
-    set((state) => (state.mode === 'drive' ? state : { mode: 'drive', leftAt: performance.now(), view: SHOWROOM, inside: false, worldProgress: 0, driveError: null })),
+    set((state) => {
+      if (state.mode === 'drive') return state;
+      // The click's mark, and the bar fresh for this trip: the world reports over it as it loads (world/loadMarks.ts).
+      newTrip();
+      return { mode: 'drive', leftAt: performance.now(), view: SHOWROOM, inside: false, loadProgress: freshLoad(), driveError: null };
+    }),
   backToGarage: (error) => set((state) => (state.mode === 'garage' ? {} : { mode: 'garage', backAt: performance.now(), driveError: error ?? null })),
-  setWorldProgress: (worldProgress) => set({ worldProgress }),
+  setLoadProgress: (loadProgress) => set({ loadProgress }),
 }));

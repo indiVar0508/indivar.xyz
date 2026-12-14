@@ -2,6 +2,7 @@
 // of an open door — the bay's roads and the Queen's Necklace lighting up lamp by lamp as the city comes in. The wiring
 // (App.tsx) fades it in once the door is up and out when the world is ready; this is the picture and the Cancel path.
 import { Fragment, useMemo, type CSSProperties } from 'react';
+import type { LoadProgress } from '../loadProgress';
 import { fitView, litCount, milestone, project, roadsPath } from './loadingMap';
 import './loading.css';
 
@@ -23,8 +24,8 @@ export type LoadingProps = {
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   /** Where the car starts, area.spawn's [x, z]: the ring shows where the drive begins. */
   start: [number, number];
-  /** How far the city has come, 0 to 1. */
-  progress: number;
+  /** How far the city has come, stage by stage (loadProgress.ts): the bar, the lamps and the words all read from it. */
+  progress: LoadProgress;
   /** The drive's time of day, as the HUD writes it ("21:00 · Night"). */
   time: string;
   /** What the player is driving with, so the tip names the controls they actually have. */
@@ -60,7 +61,7 @@ export function Loading({ roads, necklace, bounds, start, progress, time, input,
   }, [bounds.minX, bounds.maxX, bounds.minZ, bounds.maxZ]);
   // The real area has 2 563 roads: the path is rebuilt when the area changes, not as the progress steps.
   const path = useMemo(() => roadsPath(roads, view), [roads, view]);
-  const lit = litCount(necklace.length, progress);
+  const lit = litCount(necklace.length, progress.fraction);
   const [startX, startY] = project(view, start[0], start[1]);
   return (
     <section
@@ -107,13 +108,14 @@ export function Loading({ roads, necklace, bounds, start, progress, time, input,
             </Fragment>
           ))}
         </p>
-        {/* Visually the share steps every point (floored like the lit dots, so it never runs ahead of the lights); a
-            screen reader hears only the milestones, four changes instead of a hundred. */}
+        {/* What is being waited for, stage by stage, and the share of it: "Waterfront 3 of 7 tiles · 38%". The share
+            steps every point (floored like the lit dots, so it never runs ahead of the lights); a screen reader hears the
+            same words at the milestones only, four changes instead of a hundred. */}
         <p className="loading-progress" aria-hidden="true">
-          {`Loading the city · ${litCount(100, progress)}%`}
+          {`${progress.label} · ${litCount(100, progress.fraction)}%`}
         </p>
         <p className="loading-said" role="status" aria-live="polite">
-          {`Loading the city · ${milestone(progress)}%`}
+          {`${progress.label} · ${milestone(progress.fraction)}%`}
         </p>
         <button type="button" className="hud-button loading-cancel" onClick={onCancel}>
           Cancel

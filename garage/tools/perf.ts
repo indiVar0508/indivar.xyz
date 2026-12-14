@@ -81,6 +81,11 @@ type Hook = { __perf: PerfLog; __perfArm: () => void };
  * the HUD, and records every rAF gap and every long task throughout, plus a performance mark for each boundary (the
  * trace's clock is the page's, and the marks are what lines the two up).
  *
+ * `overlay` is the loading *answer*: from L1 the first of it is the small ticker at the foot of the screen, painted a
+ * frame after the click (`.load-ticker`, L1's indicator outside the world chunk's boundary), which the full loading
+ * screen (`.loading`) then covers once the garage's door is up. Both count, so the number is when the player first sees
+ * that the drive is coming.
+ *
  * The drive's keyboard listeners mount only once the world is live (`useKeys(live)`, `DriveWorld.tsx`), and `.drive-dash`
  * appears at that same moment: W is dispatched every frame from then, so a key pressed before the listeners exist is
  * sent again rather than lost. `interactive` is the first frame the HUD's speed reads above zero afterwards.
@@ -155,7 +160,7 @@ function instrument(options: { armed: boolean; throttleMs: number; coastMs: numb
   // report each boundary at the end of a stall it did not cause. `interactive` stays a rAF's, as the plan defines it.
   const poll = () => {
     const at = performance.now();
-    const loading = document.querySelector('.loading') !== null;
+    const loading = document.querySelector('.loading, .load-ticker') !== null;
     const dash = document.querySelector('.drive-dash') !== null;
     if (loading && log.overlayAt === null) {
       log.overlayAt = at;

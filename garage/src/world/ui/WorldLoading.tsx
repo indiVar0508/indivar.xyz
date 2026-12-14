@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useAreaFile } from '../Area';
 import { driveTime } from '../DriveWorld';
+import type { LoadProgress } from '../loadProgress';
 import { Loading, type LoadingProps } from './Loading';
 import { necklaceOf } from './loadingMap';
 import { timeLabel } from './loadingTime';
@@ -28,8 +29,8 @@ function useMinute(on: boolean): number {
 }
 
 export type WorldLoadingProps = {
-  /** How far the world has come, 0 to 1 (store.ts's `worldProgress`). */
-  progress: number;
+  /** How far the world has come, stage by stage (loadProgress.ts, through store.ts's `loadProgress`). */
+  progress: LoadProgress;
   /** Pixels the phone's radio dock covers at the top (store.ts's `coveredTop`). */
   coveredTop?: number;
   /** Cancel: the same path as the dock's button and Esc (store.ts's `backToGarage`). */

@@ -16,6 +16,7 @@ import { night, type NightTier } from './night';
 import { lightWindows } from './windows';
 import { AREA_VERSION, LAMPS, checkAreaVersion, decodeCollision, TILE, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
 import { decodeLand, standIn } from './land';
+import { loadEvent } from './loadMarks';
 import { areaQa, noFailed, noQueue, watchTile } from './qa';
 import { ahead, createAttacher, createCounter, createStreamer, nearSet, timeoutSignal } from './streaming';
 
@@ -140,8 +141,18 @@ async function load(): Promise<LoadedArea> {
   const token = counter.begin();
   const area = await counter.count(token, loadAreaJson());
   const near = nearTiles(area);
+  // The loading bar's waterfront stage: the map is in, and these are the tiles it now waits for (L1).
+  loadEvent({ kind: 'map', tiles: near.length });
   areaFiles.total += near.length;
-  const tiles = await Promise.all(near.map(({ i, j }) => counter.count(token, loadTile(tileName(i, j)))));
+  let arrived = 0;
+  const tiles = await Promise.all(
+    near.map(async ({ i, j }) => {
+      const name = tileName(i, j);
+      const tile = await counter.count(token, loadTile(name));
+      loadEvent({ kind: 'tile', done: ++arrived, total: near.length, tile: name });
+      return tile;
+    }),
+  );
   areaQa.near = near.map(({ i, j }) => tileName(i, j));
   areaQa.total = area.tiles.length;
   areaQa.loaded = () => decoded.size;

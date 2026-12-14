@@ -111,6 +111,18 @@ body:has(.radio) .engine-dock { max-width: calc(100% - 436px); }
 .label-short { display: none; }
 /* Drive out: the end of the dock on a computer. While Mumbai loads it cancels, and fills up with how far it has come. */
 .engine-drive.is-loading { background: linear-gradient(90deg, rgba(61, 123, 255, 0.4) var(--progress, 0%), var(--panel) 0); }
+/* The drive's load at a glance (L1): what it waits for, in a line and a bar at the foot of the screen, from the click
+   until the drive is revealed. It is under the loading screen (18) and the radio dock (30), over the garage's own HUD
+   (12-14), and in the middle where neither the dock (bottom left) nor the engine's buttons (bottom right, top right on a
+   phone) reach. It takes no clicks: it is a sign, not a control. */
+.load-ticker { position: fixed; z-index: 16; left: 50%; bottom: max(8px, env(safe-area-inset-bottom)); display: grid; gap: 4px; width: min(300px, calc(100% - 32px)); margin: 0; padding: 6px 10px; translate: -50% 0; background: var(--panel); border-left: 2px solid var(--blue); font: 11px/1.3 var(--mono); letter-spacing: 0.05em; text-transform: uppercase; color: var(--silver); pointer-events: none; }
+.load-ticker-said { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.load-ticker-share { color: var(--muted); font-variant-numeric: tabular-nums; }
+.load-ticker-bar { display: block; height: 2px; background: rgba(201, 206, 214, 0.18); }
+.load-ticker-bar span { display: block; height: 100%; background: var(--blue); transition: width 0.2s; }
+@media (prefers-reduced-motion: reduce) {
+  .load-ticker-bar span { transition: none; }
+}
 /* The fade between the garage and the drive world, over everything on the page but the footer. */
 .curtain { position: fixed; inset: 0; z-index: 45; background: #000; opacity: 0; pointer-events: none; transition: opacity 0.4s; }
 .curtain.is-dark { opacity: 1; pointer-events: auto; }

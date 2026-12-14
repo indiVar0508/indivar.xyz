@@ -10,6 +10,7 @@ import { useCarRig } from '../car/useCarRig';
 import type { P60Exports } from '../engine/p60';
 import { CHASSIS, chassisMass, createCarSim, driveIo, fixedSteps, resetCar, restartEngine, spawnCar, STEP, stepCar, type CarBody, type CarSim, type WheelPose } from './carPhysics';
 import type { Area } from './format';
+import { loadEvent } from './loadMarks';
 
 /** The time the fixed step has not yet run (s). */
 type StepClock = { lag: number };
@@ -36,6 +37,8 @@ export function DrivePhysics({ children }: { children: ReactNode }) {
 
 function FixedStep({ clock }: { clock: StepClock }) {
   const { step } = useRapier();
+  // L1: Rapier is up, which is the whole of the load's physics stage.
+  useEffect(() => loadEvent({ kind: 'physics', done: 1, total: 1 }), []);
   // Before anything that follows the bodies this frame (the car's model, then the camera).
   useFrame((_, dt) => {
     for (let n = fixedSteps(clock, dt); n > 0; n--) step(STEP);

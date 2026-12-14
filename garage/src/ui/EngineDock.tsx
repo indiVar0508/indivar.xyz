@@ -154,13 +154,16 @@ function GearControls() {
  */
 function DriveOut({ stopped }: { stopped: boolean }) {
   const leaving = useGarage((state) => state.mode === 'drive');
-  const progress = Math.round(useGarage((state) => state.worldProgress) * 100);
+  const progress = Math.round(useGarage((state) => state.loadProgress.fraction) * 100);
   const coveredTop = useGarage((state) => state.coveredTop);
   const press = () => {
     const { driveOut, backToGarage } = useGarage.getState();
     if (leaving) return backToGarage();
-    if (stopped) void startEngine();
+    // The door starts in this task, before the engine's start: the click's own mark is in `driveOut` (store.ts), and
+    // the loading bar and the small indicator it feeds are on screen a frame later. Starting the engine stays in the
+    // click's task, where the browser wants the gesture for the sound.
     driveOut();
+    if (stopped) void startEngine();
   };
   return (
     <button

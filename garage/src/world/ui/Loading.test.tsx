@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { initialProgress, type LoadProgress } from '../loadProgress';
 import { Loading, type LoadingProps } from './Loading';
 import { MILESTONES } from './loadingMap';
 
@@ -21,32 +22,45 @@ const props = (over: Partial<LoadingProps> = {}): LoadingProps => ({
   necklace: NECKLACE,
   bounds: BOUNDS,
   start: START,
-  progress: 0.62,
+  progress: load(0.62),
   time: '21:00 · Night',
   input: 'keyboard',
   onCancel: () => {},
   ...over,
 });
 
+/** A load at `fraction`, as L1's reducer reports it: the label names what is waited for, stage by stage. */
+const load = (fraction: number, label = 'Waterfront 3 of 7 tiles'): LoadProgress => ({ ...initialProgress(1), stage: 'waterfront', done: 3, total: 7, fraction, label });
+
 const html = (over: Partial<LoadingProps> = {}) => renderToStaticMarkup(<Loading {...props(over)} />);
 
-const lit = (progress: number) => (html({ progress }).match(/class="loading-dot is-lit"/g) ?? []).length;
+const lit = (fraction: number) => (html({ progress: load(fraction) }).match(/class="loading-dot is-lit"/g) ?? []).length;
 
 describe('Loading', () => {
-  it('steps the percent it shows every point, out of the accessibility tree', () => {
-    expect(html({ progress: 0.62 })).toMatch(/<p class="loading-progress" aria-hidden="true">Loading the city · 62%<\/p>/);
+  it('names the stage and steps the percent it shows every point, out of the accessibility tree', () => {
+    expect(html({ progress: load(0.62) })).toMatch(/<p class="loading-progress" aria-hidden="true">Waterfront 3 of 7 tiles · 62%<\/p>/);
+    expect(html({ progress: load(0.62, 'Graphics 2 of 3') })).toMatch(/<p class="loading-progress" aria-hidden="true">Graphics 2 of 3 · 62%<\/p>/);
   });
 
-  it('tells a screen reader the share only at the milestones, so it is not read out a hundred times', () => {
-    for (const progress of [0, 0.1, 0.24, 0.25, 0.62, 0.99, 1]) {
-      const said = html({ progress }).match(/<p class="loading-said"[^>]*>Loading the city · (\d+)%<\/p>/);
-      expect(said, `progress ${progress}`).not.toBeNull();
+  it('tells a screen reader the stage and the share at the milestones only, so it is not read out a hundred times', () => {
+    for (const fraction of [0, 0.1, 0.24, 0.25, 0.62, 0.99, 1]) {
+      const said = html({ progress: load(fraction) }).match(/<p class="loading-said"[^>]*>Waterfront 3 of 7 tiles · (\d+)%<\/p>/);
+      expect(said, `fraction ${fraction}`).not.toBeNull();
       expect(MILESTONES).toContain(Number(said![1]));
     }
     // Four steps at most as it loads, and the ends are exact.
-    expect(html({ progress: 0.62 })).toContain('Loading the city · 50%');
-    expect(html({ progress: 0 })).toContain('Loading the city · 0%');
-    expect(html({ progress: 1 })).toContain('Loading the city · 100%');
+    expect(html({ progress: load(0.62) })).toContain('Waterfront 3 of 7 tiles · 50%');
+    expect(html({ progress: load(0) })).toContain('Waterfront 3 of 7 tiles · 0%');
+    expect(html({ progress: load(1) })).toContain('Waterfront 3 of 7 tiles · 100%');
+  });
+
+  it('reads the bar off the fraction, and the words off the stage', () => {
+    // The dots light by the same fraction the percent shows: the bar never runs ahead of the stage's own count.
+    expect(lit(0)).toBe(0);
+    expect(lit(0.4)).toBe(2);
+    expect(lit(1)).toBe(NECKLACE.length);
+    // The label is the reducer's, untranslated: one source of truth for what is waited for.
+    expect(html({ progress: load(1, 'Ready') })).toContain('Ready · 100%');
   });
 
   it('keeps the live status a status, polite, and hidden', () => {

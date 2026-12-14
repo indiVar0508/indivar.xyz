@@ -9,8 +9,10 @@ import { useGarage } from './state/store';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import { FastShaders, ReleaseDfgLut } from './dfgLut';
 import { Hud } from './ui/Hud';
+import { LoadTicker } from './ui/LoadTicker';
 import { Loader } from './ui/Loader';
 import { RadioDock } from './ui/RadioDock';
+import { mark } from './world/driveMarks';
 
 // The drive world and its physics load only from here, in their own chunk. React keeps a failed load's error, so after
 // one the next Drive out starts a new one.
@@ -44,11 +46,11 @@ function QaDriveWorld({ quality }: { quality: Quality }) {
  * world are not re-rendered on every tick of it (EngineDock does the same for the Drive out button).
  */
 function LoadingScreen({ onCancel }: { onCancel: () => void }) {
-  const worldProgress = useGarage((state) => state.worldProgress);
+  const progress = useGarage((state) => state.loadProgress);
   const coveredTop = useGarage((state) => state.coveredTop);
   return (
     <Suspense fallback={null}>
-      <WorldLoading progress={worldProgress} coveredTop={coveredTop} onCancel={onCancel} />
+      <WorldLoading progress={progress} coveredTop={coveredTop} onCancel={onCancel} />
     </Suspense>
   );
 }
@@ -97,6 +99,27 @@ export function App() {
     return () => clearTimeout(timer);
   }, [mode, leftAt, reducedMotion]);
 
+  // L1: the world's mount is heavy work — Rapier's world, the car's rig, the near set's stand-ins, the traffic worker —
+  // and on the click's own commit it would hold the first frame, so the button and the door would not be seen pressed
+  // until it was done. It waits for the paint after the click instead: the click's frame is the garage's, with the door
+  // starting and the loading ticker in it. The door's timer and the overlay are App's, so nothing else waits for this.
+  const [mountWorld, setMountWorld] = useState(false);
+  useEffect(() => {
+    if (mode !== 'drive') {
+      setMountWorld(false);
+      return;
+    }
+    let inner = 0;
+    const frame = requestAnimationFrame(() => {
+      // A task of its own, after that frame's paint: React's own work then cannot be in the same task as the click.
+      inner = window.setTimeout(() => setMountWorld(true), 0);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(inner);
+    };
+  }, [mode]);
+
   const out = mode === 'drive' && !arrived && doorUp === leftAt && drawn === leftAt;
   // The door is up and the world has not drawn yet: the city is still coming in behind it. Latched while rendering, so
   // the screen appears in the same frame as the open door.
@@ -108,6 +131,8 @@ export function App() {
   const loading = mode === 'drive' && !arrived && loadingAt === leftAt;
   useEffect(() => {
     if (!out) return;
+    // L1's marks: the garage's canvas starts to go as the curtain comes down, and the drive is revealed once it has.
+    mark('teardown:start');
     setDark(true);
     const timer = setTimeout(() => setArrived(true), FADE_MS);
     // Arrived (or failed on the way): the curtain lifts.
@@ -116,6 +141,14 @@ export function App() {
       setDark(false);
     };
   }, [out]);
+
+  // L1: the drive revealed (the loading screen gone, the HUD up), and the garage's canvas released a frame later.
+  useEffect(() => {
+    if (mode !== 'drive' || !arrived) return;
+    mark('reveal');
+    const frame = requestAnimationFrame(() => mark('teardown:end'));
+    return () => cancelAnimationFrame(frame);
+  }, [mode, arrived]);
 
   const back = mode === 'garage' && arrived;
   useEffect(() => {
@@ -138,13 +171,13 @@ export function App() {
       </>
     );
   }
-  const { backToGarage, setWorldProgress } = useGarage.getState();
+  const { backToGarage, setLoadProgress } = useGarage.getState();
   return (
     <>
-      {(mode === 'drive' || arrived) && (
+      {((mode === 'drive' && mountWorld) || arrived) && (
         <ErrorBoundary onError={worldFailed}>
           <Suspense fallback={null}>
-            <DriveWorld quality={quality} waiting={!arrived} onReady={() => setDrawn(leftAt)} onProgress={setWorldProgress} onExit={backToGarage} />
+            <DriveWorld quality={quality} waiting={!arrived} onReady={() => setDrawn(leftAt)} onProgress={setLoadProgress} onExit={backToGarage} />
           </Suspense>
         </ErrorBoundary>
       )}
@@ -170,6 +203,8 @@ export function App() {
         </>
       )}
       <Loader />
+      {/* The answer at the click, a frame after it: what the drive waits for, outside the world chunk's boundary (L1). */}
+      {mode === 'drive' && !arrived && <LoadTicker />}
       {/* In its own boundary: the loading screen is the world chunk too, and a failure there must go back to the garage, not the page. */}
       {loading && (
         <ErrorBoundary onError={worldFailed}>

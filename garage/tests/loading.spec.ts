@@ -22,11 +22,16 @@ window.YT = { Player: function (element, options) {
 window.onYouTubeIframeAPIReady && window.onYouTubeIframeAPIReady();
 `;
 
-async function openGarage(page: Page): Promise<string[]> {
+/**
+ * Anything a test needs in place before the page's own code runs: a route that holds a download, a recorder. The tile
+ * routes have to be installed before the navigation, not after it, or the prefetch on the pointer starts them through.
+ */
+async function openGarage(page: Page, setup?: () => Promise<unknown>): Promise<string[]> {
   const errors: string[] = [];
   page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
   page.on('pageerror', (error) => errors.push(error.message));
   await page.route('https://www.youtube.com/iframe_api', (route) => route.fulfill({ contentType: 'text/javascript', body: FAKE_IFRAME_API }));
+  if (setup) await setup();
   await page.goto('./?qa&quality=low');
   await expect(page.locator('body')).toHaveAttribute('data-ready', 'true', { timeout: 150_000 });
   await expect(page.locator('.loader')).toHaveCount(0);
@@ -39,6 +44,40 @@ async function slowTiles(page: Page, ms: number): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, ms));
     await route.continue().catch(() => undefined);
   });
+}
+
+/**
+ * Records the drive's loading, in the page and before its own code: the store's stage label at each change (L1's
+ * reducer says what is waited for, the loading screen and the small indicator both read it), and when the click and the
+ * small indicator happened. `?qa` exposes the store as `window.garage` (main.tsx).
+ */
+function recordLoading(): void {
+  const w = window as unknown as Record<string, any>;
+  const said: string[] = [];
+  const at: { click: number | null; ticker: number | null } = { click: null, ticker: null };
+  Object.assign(w, { __loadSaid: said, __loadAt: at });
+  document.addEventListener(
+    'click',
+    (event) => {
+      if (at.click === null && (event.target as Element | null)?.closest?.('button.engine-drive')) at.click = performance.now();
+    },
+    true,
+  );
+  const watch = () => {
+    if (at.ticker === null && document.querySelector('.load-ticker')) at.ticker = performance.now();
+    const garage = w.garage;
+    if (garage && !w.__watching) {
+      w.__watching = true;
+      const push = (state: { loadProgress: { label: string } }) => {
+        const label = state.loadProgress.label;
+        if (said[said.length - 1] !== label) said.push(label);
+      };
+      push(garage.getState());
+      garage.subscribe(push);
+    }
+    requestAnimationFrame(watch);
+  };
+  requestAnimationFrame(watch);
 }
 
 const driveOutButton = (page: Page) => page.getByRole('button', { name: 'Drive out', exact: true });
@@ -160,5 +199,56 @@ test('keeps the overlay up, under the curtain, until the drive is black: no flas
   await expect(overlay(page)).toHaveCount(0);
   const atRemoval = await page.evaluate(() => (window as unknown as { curtainAtOverlayRemoval: { atRemoval: boolean | null } }).curtainAtOverlayRemoval.atRemoval);
   expect(atRemoval).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('answers at the click, then says what it waits for, stage by stage, moving on when the held tiles are let through', async ({ page }) => {
+  test.setTimeout(300_000);
+  // The near tiles are held from before the page loads until this test lets them through, so the waterfront is what the
+  // drive waits for and the label can be seen to move when it is released.
+  let held = true;
+  const errors = await openGarage(page, async () => {
+    await page.addInitScript(recordLoading);
+    await page.route('**/world/mumbai/tiles/**', async (route) => {
+      while (held) await page.waitForTimeout(50);
+      await route.continue().catch(() => undefined);
+    });
+  });
+  await driveOutButton(page).click();
+  // The answer inside the click's own beat: the small indicator, outside the world chunk's boundary, is on screen while
+  // the door is still going up — this is the 100 ms the plan asks for, with the door starting and the button pressed.
+  await expect(page.locator('.load-ticker')).toBeVisible({ timeout: 5_000 });
+  await expect(page.locator('.load-ticker')).toContainText('Physics');
+  const at = await page.evaluate(() => (window as unknown as { __loadAt: { click: number | null; ticker: number | null } }).__loadAt);
+  expect(at.click).not.toBeNull();
+  expect(at.ticker).not.toBeNull();
+  expect(at.ticker! - at.click!).toBeLessThan(1_000);
+
+  const said = () => page.evaluate(() => (window as unknown as { __loadSaid: string[] }).__loadSaid);
+  // The door is up (2 s) and the tiles are held: the loading screen is up, and names the tiles it is waiting for.
+  await expect(overlay(page).locator('.loading-progress')).toContainText(/Waterfront 0 of \d+ tiles/, { timeout: 60_000 });
+  const before = await said();
+  expect(before).toContain('Waterfront 0 of 7 tiles');
+  // Nothing past the waterfront while the network is what it waits for: the compile has started (it does, early), but
+  // the bar stays where the wait is.
+  expect(before.some((label) => label.startsWith('Graphics'))).toBe(false);
+
+  held = false;
+  // Let through, the label moves with the tiles, one at a time, and then hands over to the compile that has been waiting
+  // on them (it started early, so it is the stage the moment the last tile is in: "7 of 7" is not said on its own).
+  await expect.poll(async () => (await said()).some((label) => /^Waterfront [1-7] of 7 tiles$/.test(label)), { timeout: 120_000 }).toBe(true);
+  await expect.poll(async () => (await said()).some((label) => label.startsWith('Graphics')), { timeout: 120_000 }).toBe(true);
+  await expect(page.locator('body')).toHaveAttribute('data-world-ready', 'true', { timeout: 120_000 });
+  const after = await said();
+  expect(after).toContain('Ready');
+  // The stages in order, and none skipped: physics, the waterfront, graphics, ready. (The shader compile freezes the
+  // page until L2 lands, so nothing here is timed: only what the reducer said, which is recorded as it happens.)
+  const stage = (label: string): number => (label.startsWith('Physics') ? 0 : label.startsWith('Waterfront') ? 1 : label.startsWith('Graphics') ? 2 : label === 'Ready' ? 3 : -1);
+  const stages = after.map(stage).filter((rank) => rank >= 0);
+  expect(stages).toEqual([...stages].sort((a, b) => a - b));
+  expect(new Set(stages)).toEqual(new Set([0, 1, 2, 3]));
+  // The reveal: the indicator goes with the loading screen, and the world's HUD is up.
+  await expect(page.locator('.load-ticker')).toHaveCount(0);
+  await expect(page.locator('.drive-dash')).toBeVisible();
   expect(errors).toEqual([]);
 });

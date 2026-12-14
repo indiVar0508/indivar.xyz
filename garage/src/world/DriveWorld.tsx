@@ -8,11 +8,14 @@ import { DRIVE_IO, instantiateP60, P60_CONSTANT, p60Bytes } from '../engine/p60'
 import { FastShaders, ReleaseDfgLut } from '../dfgLut';
 import { QA } from '../qa';
 import type { Quality } from '../state/quality';
-import { abortLoads, Area, area, areaFiles, resetStreamFailures, spawnTile, useArea, useStreamFailures, type Focus } from './Area';
+import { abortLoads, Area, area, resetStreamFailures, spawnTile, useArea, useStreamFailures, type Focus } from './Area';
 import { cached } from './cached';
 import { Car, DrivePhysics, type CarHandle } from './Car';
 import { LampLights, createLampState, type LampState } from './components/StreetLights';
 import { Moon } from './components/Moon';
+import { mark } from './driveMarks';
+import { compileBatch, compileStarted, loadEvent, startTrip, watchProgress } from './loadMarks';
+import type { LoadProgress } from './loadProgress';
 import { liveHours, night, nightFactor, nightTier } from './night';
 import { moonSky, type MoonSky } from './sky/moonSky';
 import { driveIo, STEP } from './carPhysics';
@@ -111,8 +114,8 @@ type DriveWorldProps = {
   waiting?: boolean;
   /** Told once the world has drawn its first frame. */
   onReady?: () => void;
-  /** Told how far it has loaded (0 to 1) as it loads. */
-  onProgress?: (progress: number) => void;
+  /** Told how far it has loaded, stage by stage, as it loads (loadProgress.ts). */
+  onProgress?: (progress: LoadProgress) => void;
 };
 
 /**
@@ -157,6 +160,8 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
     return { color: `#${color.getHexString()}`, near: FOG_DAY.near + (FOG_NIGHT.near - FOG_DAY.near) * dark, far: FOG_DAY.far + (FOG_NIGHT.far - FOG_DAY.far) * dark };
   }, [dark]);
   const drawn = useCallback(() => {
+    // L1: the first frame is drawn, and the load is at its end.
+    loadEvent({ kind: 'frame' });
     setStage('drawn');
     onReady?.();
   }, [onReady]);
@@ -164,15 +169,6 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
     setExiting(true);
     onExit();
   };
-
-  useEffect(() => {
-    if (stage === 'drawn' || !onProgress) return;
-    // The files make most of the wait; the shaders the rest.
-    const report = () => onProgress(stage === 'compiled' ? 0.95 : 0.9 * Math.min(areaFiles.done / areaFiles.total, 1));
-    report();
-    const timer = setInterval(report, 100);
-    return () => clearInterval(timer);
-  }, [stage, onProgress]);
 
   // A lost WebGL context (a phone short of GPU memory, a GPU reset) means nothing more is drawn, and a world still
   // compiling would never be ready. Heard from the stage, capturing, so from the moment the canvas exists. R3F loses the
@@ -188,6 +184,7 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
   if (failure) throw failure;
   return (
     <div ref={stageRef} className="stage" style={waiting ? { visibility: 'hidden' } : undefined}>
+      <LoadProgressReport onProgress={onProgress} />
       {/* The canvas suspends on its own (Rapier, the area, the car), without hiding the HUD and the credit. */}
       <Suspense fallback={null}>
         <World
@@ -245,12 +242,16 @@ function EarlyCompile() {
   const { gl, scene, camera } = useThree();
   useEffect(() => {
     let mounted = true;
+    // L1: the compile has begun; each batch that finishes moves the loading bar's graphics stage.
+    compileStarted();
     const compile = (object: Object3D, target?: Object3D) => {
       // A world whose context is already lost (it is on its way out) has nothing to compile on.
       if (gl.getContext().isContextLost()) return Promise.resolve();
       const stand = new SpotLight();
       scene.add(stand);
-      const done = gl.compileAsync(object, camera, target as typeof scene | undefined).catch(() => undefined);
+      const done = gl.compileAsync(object, camera, target as typeof scene | undefined)
+        .catch(() => undefined)
+        .then(() => void compileBatch());
       scene.remove(stand);
       return done;
     };
@@ -418,6 +419,10 @@ type DrivingProps = { live: boolean; focus: Focus; settings: DriveSettings; traf
 function Driving({ live, focus, settings, traffic, touch, dash, onCamera, onSettings }: DrivingProps) {
   const { area } = useArea();
   const wasm = use(pageEngine.get());
+  // L1: p60 is up, and with it the car's rig. It gets a mark of its own rather than a stage count: it can only mount
+  // once the area's Suspense has resolved, so counting it in the physics stage would hold the waterfront's label (and its
+  // tiles) behind the very wait they are about.
+  useEffect(() => mark('engine'), []);
   const car = useRef<CarHandle>(null);
   const keys = useKeys(live);
   const readPad = useMemo(createPad, []);
@@ -497,6 +502,19 @@ function Headlights() {
 }
 
 /**
+ * Reports the drive's loading progress up to App (L1): the stage, how far it has come, and what it waits for. It opens
+ * the trip the marks and the bar count from, then hands on every stage event; mounted outside the canvas's Suspense, so
+ * it is listening before anything the world waits for has begun. With no `onProgress` (`?qa&drive`) it only marks.
+ */
+function LoadProgressReport({ onProgress }: { onProgress?: (progress: LoadProgress) => void }) {
+  useEffect(() => {
+    onProgress?.(startTrip());
+    return watchProgress((progress) => onProgress?.(progress));
+  }, [onProgress]);
+  return null;
+}
+
+/**
  * Mounted with the area and the car, so once both have loaded, while the world is still paused: compiles every shader
  * the scene needs off the main thread (KHR_parallel_shader_compile), which would otherwise stall the first frame for
  * seconds (R38), then waits for that first frame and tells the garage, and tests (`data-world-ready`), it has drawn.
@@ -506,10 +524,12 @@ function WorldReady({ onCompiled, onDrawn, onFailed }: { onCompiled: () => void;
   const first = useRef(true);
   useEffect(() => {
     let mounted = true;
-    gl.compileAsync(scene, camera).then(
-      () => mounted && onCompiled(),
-      (error: unknown) => mounted && onFailed(error),
-    );
+    gl.compileAsync(scene, camera)
+      .then(() => void (mounted && compileBatch()))
+      .then(
+        () => mounted && onCompiled(),
+        (error: unknown) => mounted && onFailed(error),
+      );
     return () => {
       mounted = false;
       delete document.body.dataset.worldReady;
