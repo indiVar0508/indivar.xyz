@@ -12,7 +12,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { cached } from './cached';
 import { decodeCollision, TILE, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
 import { areaQa, watchTile } from './qa';
-import { createAttacher, createStreamer, nearSet } from './streaming';
+import { ahead, createAttacher, createCounter, createStreamer, nearSet, timeoutSignal } from './streaming';
 
 const ROOT = `${import.meta.env.BASE_URL}world/mumbai/`;
 
@@ -25,13 +25,8 @@ export type LoadedArea = { area: AreaFile; near: Tile[] };
 export const NEAR_RADIUS = 300;
 
 /** How many of the files the world is ready for have come in, of how many: area.json, then each near tile. */
-export const areaFiles = { done: 0, total: 1 };
-
-const counted = <T,>(file: Promise<T>): Promise<T> =>
-  file.then((value) => {
-    areaFiles.done++;
-    return value;
-  });
+const counter = createCounter();
+export const areaFiles = counter.state;
 
 // Every file load has its own AbortController, and the world aborts what is unfinished as it closes (`abortLoads`).
 // What has loaded is kept for the next drive: a tile's decoded meshes and collision, area.json. A load that fails or is
@@ -50,8 +45,11 @@ export function abortLoads(): void {
   pending.clear();
 }
 
+/** A file download gives up after this long (its body included), and goes the way of any failed one: retried, then reported. */
+const FETCH_TIMEOUT_MS = 15_000;
+
 async function fetched(url: string, signal: AbortSignal): Promise<Response> {
-  const response = await fetch(url, { signal });
+  const response = await fetch(url, { signal: timeoutSignal(signal, FETCH_TIMEOUT_MS) });
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
   return response;
 }
@@ -126,11 +124,11 @@ export async function spawnTile(): Promise<Tile> {
 
 /** area.json and the tiles near the spawn. */
 async function load(): Promise<LoadedArea> {
-  Object.assign(areaFiles, { done: 0, total: 1 });
-  const area = await counted(loadAreaJson());
+  const token = counter.begin();
+  const area = await counter.count(token, loadAreaJson());
   const near = nearTiles(area);
   areaFiles.total += near.length;
-  const tiles = await Promise.all(near.map(({ i, j }) => counted(loadTile(tileName(i, j)))));
+  const tiles = await Promise.all(near.map(({ i, j }) => counter.count(token, loadTile(tileName(i, j)))));
   areaQa.near = near.map(({ i, j }) => tileName(i, j));
   areaQa.total = area.tiles.length;
   areaQa.loaded = () => decoded.size;
@@ -186,8 +184,8 @@ function releaseTiles(tiles: Iterable<Tile>): void {
   for (const material of materials) material.dispose();
 }
 
-/** Where the car is, [x, z]: the world writes it each frame; streaming goes nearest it first. */
-export type Focus = RefObject<[number, number] | null>;
+/** Where the car is and how fast it moves, [x, z, vx, vz]: the world writes it each frame; streaming goes nearest where it is heading first. */
+export type Focus = RefObject<[number, number, number, number] | null>;
 
 function TileView({ tile: { name, scene, surface, walls } }: { tile: Tile }) {
   return (
@@ -225,7 +223,10 @@ export function Area({ streaming, focus }: { streaming: boolean; focus: Focus })
     const streamer = createStreamer<Tile>({
       tiles: rest,
       load: loadTile,
-      at: () => focus.current ?? [file.spawn.position[0], file.spawn.position[2]],
+      at: () => {
+        const car = focus.current;
+        return car ? ahead([car[0], car[1]], [car[2], car[3]]) : [file.spawn.position[0], file.spawn.position[2]];
+      },
       active: () => !document.hidden,
       onFailed: (key, error) => {
         console.error(`Streaming tile ${key} failed:`, error);
@@ -260,12 +261,19 @@ export function Area({ streaming, focus }: { streaming: boolean; focus: Focus })
 
   useFrame(() => attacher?.frame());
 
-  const { minX, maxX, minZ, maxZ } = file.bounds;
+  // Ground under each far tile until its own colliders come, from the same state as the streamed tiles, so one commit swaps
+  // the one for the other. A tile that failed keeps it. Open sea (no tile) has none.
+  const attached = new Set([...near, ...streamed].map(({ name }) => name));
+  const pending = file.tiles.filter(({ i, j }) => !attached.has(tileName(i, j)));
   return (
     <>
-      <RigidBody type="fixed" colliders={false}>
-        <CuboidCollider args={[(maxX - minX) / 2, 0.5, (maxZ - minZ) / 2]} position={[(minX + maxX) / 2, -0.5, (minZ + maxZ) / 2]} />
-      </RigidBody>
+      {pending.length > 0 && (
+        <RigidBody type="fixed" colliders={false}>
+          {pending.map(({ i, j }) => (
+            <CuboidCollider key={tileName(i, j)} args={[TILE / 2 + 0.25, 0.5, TILE / 2 + 0.25]} position={[(i + 0.5) * TILE, -0.5, (j + 0.5) * TILE]} />
+          ))}
+        </RigidBody>
+      )}
       {near.map((tile) => (
         <TileView key={tile.name} tile={tile} />
       ))}

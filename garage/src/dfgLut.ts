@@ -36,8 +36,10 @@ export function ReleaseDfgLut() {
   const { gl, scene } = useThree();
   // The scene's meshes are gone from it by the time this unmounts, so the texture is picked up while it draws.
   const lut = useRef<Lut | null>(null);
+  const tries = useRef(0);
   useFrame(() => {
-    if (lut.current) return;
+    // Looked for on a few frames at most: it is there once a lit material has drawn, and a scene walk is not free.
+    if (lut.current || tries.current++ > 120) return;
     lut.current = findDfgLut(gl, scene);
     if (lut.current) seen = lut.current;
   });

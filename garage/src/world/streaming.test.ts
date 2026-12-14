@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { createAttacher, createStreamer, nearSet, type Spot } from './streaming';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ahead, createAttacher, createCounter, createStreamer, nearSet, timeoutSignal, type Spot } from './streaming';
 
 const tiles = (n: number): Spot[] => Array.from({ length: n }, (_, k) => ({ key: `t${k}`, x: k * 100, z: 0 }));
 const flush = async () => {
@@ -174,5 +174,111 @@ describe('createAttacher', () => {
     release();
     await flush();
     expect(attached).toEqual(['t0', 't1']);
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe('timeoutSignal', () => {
+  /** A fetch that never answers, and rejects when its signal aborts. */
+  const stalled = (signal: AbortSignal) =>
+    new Promise<string>((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted'))));
+
+  it('frees the slot of a stalled fetch after the timeout, and the tile is tried again', async () => {
+    vi.useFakeTimers();
+    // The fake clock doesn't drive the native AbortSignal.timeout, so this runs the timer path.
+    vi.stubGlobal('AbortSignal', Object.assign(Object.create(AbortSignal), { any: undefined }));
+    const attempts: number[] = [];
+    const streamer = createStreamer({
+      tiles: tiles(1),
+      load: (key) => {
+        attempts.push(attempts.length);
+        const signal = timeoutSignal(new AbortController().signal, 15_000);
+        return attempts.length === 1 ? stalled(signal) : Promise.resolve(key);
+      },
+      at: () => [0, 0],
+      sleep: async () => undefined,
+    });
+    streamer.start();
+    expect(streamer.state().inFlight).toEqual(['t0']);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(attempts).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(attempts).toHaveLength(2);
+    expect(streamer.state().ready).toEqual(['t0']);
+  });
+
+  it('works without AbortSignal.any (iOS before 17.4): a timer aborts it, and the parent still does', async () => {
+    vi.useFakeTimers();
+    const any = AbortSignal.any;
+    // @ts-expect-error an older browser has no AbortSignal.any
+    AbortSignal.any = undefined;
+    try {
+      const parent = new AbortController();
+      const timed = timeoutSignal(parent.signal, 1_000);
+      const other = timeoutSignal(parent.signal, 1_000);
+      await vi.advanceTimersByTimeAsync(1_001);
+      expect(timed.aborted).toBe(true);
+      const fresh = timeoutSignal(parent.signal, 60_000);
+      parent.abort();
+      expect(fresh.aborted).toBe(true);
+      expect(other.aborted).toBe(true);
+    } finally {
+      AbortSignal.any = any;
+    }
+  });
+
+  it('is not aborted before its time when nothing aborts it', () => {
+    expect(timeoutSignal(new AbortController().signal, 60_000).aborted).toBe(false);
+  });
+});
+
+describe('createAttacher, a compile that hangs', () => {
+  it('attaches anyway after 2 s, so the queue goes on', async () => {
+    vi.useFakeTimers();
+    const m = manual();
+    const streamer = createStreamer({ tiles: tiles(2), load: m.load, at: () => [0, 0] });
+    streamer.start();
+    for (const key of [...m.started]) m.settle(key);
+    await vi.advanceTimersByTimeAsync(0);
+    const attached: string[] = [];
+    const attacher = createAttacher(streamer, () => new Promise<void>(() => undefined), (key) => attached.push(key));
+    attacher.frame();
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(attached).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(attached).toEqual(['t0']);
+    attacher.frame();
+    await vi.advanceTimersByTimeAsync(2_001);
+    expect(attached).toEqual(['t0', 't1']);
+  });
+});
+
+describe('ahead', () => {
+  it('is where the car will be in 1.5 s at its speed', () => {
+    expect(ahead([10, 20], [4, -2])).toEqual([16, 17]);
+  });
+
+  it('puts a tile in front of a fast car before one behind it at the same distance', async () => {
+    const m = manual();
+    const streamer = createStreamer({ tiles: [{ key: 'behind', x: -100, z: 0 }, { key: 'front', x: 100, z: 0 }], load: m.load, at: () => ahead([0, 0], [40, 0]), limit: 1 });
+    streamer.start();
+    expect(m.started).toEqual(['front']);
+  });
+});
+
+describe('createCounter', () => {
+  it('counts only the current load: a dropped load’s completions are ignored', async () => {
+    const counter = createCounter();
+    const first = counter.begin();
+    const slow = counter.count(first, Promise.resolve(1));
+    const second = counter.begin();
+    expect(counter.state).toEqual({ done: 0, total: 1 });
+    await slow;
+    await counter.count(second, Promise.resolve(2));
+    expect(counter.state.done).toBe(1);
   });
 });

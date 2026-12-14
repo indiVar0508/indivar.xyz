@@ -4,7 +4,7 @@ import { nearSet } from '../src/world/streaming';
 
 type Drive = { kmh: number; gear: number; rpm: number };
 type WorldQa = {
-  garageWorld: { bodies(): number; carPosition(): [number, number, number] | null; carDrive(): Drive | null; worldTime(): number };
+  garageWorld: { groundAt(x: number, z: number): number | null; bodies(): number; carPosition(): [number, number, number] | null; carDrive(): Drive | null; worldTime(): number };
   garageArea: {
     parts(): number;
     disposed(): number;
@@ -313,6 +313,58 @@ test.describe('streaming the city', () => {
     expect(await page.locator('.drive-dash').count()).toBe(1);
     // The 404 and our own report of it are all that was logged.
     expect(errors.filter((error) => !error.includes(`${far[3]}.col`) && !/404/.test(error))).toEqual([]);
+  });
+
+  test('lays ground only under the tiles still on their way: flat at y = 0 inside one, none over open sea', async ({ page }) => {
+    const file = await area(page);
+    const { near, far } = await tilesOf(page);
+    const release = await slowTiles(page, near, 3_000);
+    const errors = await open(page);
+    const ground = (x: number, z: number) => page.evaluate(([x, z]) => (window as unknown as WorldQa).garageWorld.groundAt(x!, z!), [x, z]);
+    // A far tile that hasn't come: ground at its middle, and at its very edge (the placeholder overlaps its neighbours' seams).
+    const pending = file.tiles.find(({ i, j }) => far.includes(tileName(i, j)))!;
+    expect((await tiles(page)).attached).toBeLessThan((await tiles(page)).total);
+    expect(await ground((pending.i + 0.5) * TILE, (pending.j + 0.5) * TILE)).toBeCloseTo(0, 5);
+    expect(await ground(pending.i * TILE + 0.1, pending.j * TILE + 0.1)).toBeCloseTo(0, 5);
+    // Open sea: a square inside the bounds that holds no tile.
+    const have = new Set(file.tiles.map(({ i, j }) => tileName(i, j)));
+    let gap: [number, number] | null = null;
+    for (let i = Math.floor(file.bounds.minX / TILE); i < Math.ceil(file.bounds.maxX / TILE); i++) {
+      for (let j = Math.floor(file.bounds.minZ / TILE); j < Math.ceil(file.bounds.maxZ / TILE); j++) if (!have.has(tileName(i, j))) gap ??= [i, j];
+    }
+    test.skip(!gap, 'the area has no open-sea square');
+    expect(await ground((gap![0] + 0.5) * TILE, (gap![1] + 0.5) * TILE)).toBeNull();
+    // Once the tile has come, its real ground is there, and no more than one body's worth of it.
+    release();
+    await allAttached(page);
+    expect(await ground((pending.i + 0.5) * TILE, (pending.j + 0.5) * TILE)).toBeCloseTo(0, 5);
+    expect(await ground((gap![0] + 0.5) * TILE, (gap![1] + 0.5) * TILE)).toBeNull();
+    expect(errors).toEqual([]);
+  });
+
+  test('a tile that failed for good keeps its ground', async ({ page }) => {
+    const { far } = await tilesOf(page);
+    await page.route(`**/world/mumbai/tiles/${far[3]}.col`, (route) => route.fulfill({ status: 404, body: 'missing' }));
+    await open(page);
+    await expect(page.getByRole('status').filter({ hasText: 'Part of the city didn’t load' })).toBeVisible({ timeout: 60_000 });
+    const [i, j] = far[3]!.split('_').map(Number) as [number, number];
+    expect(await page.evaluate(([x, z]) => (window as unknown as WorldQa).garageWorld.groundAt(x!, z!), [(i + 0.5) * TILE, (j + 0.5) * TILE])).toBeCloseTo(0, 5);
+  });
+
+  test('drives at the sea from the start with the city still on its way, and stops at the wall, on the ground', async ({ page }) => {
+    const { near } = await tilesOf(page);
+    const release = await slowTiles(page, near, 3_000);
+    const errors = await open(page);
+    await page.keyboard.down('w');
+    let lowest = 0;
+    for (let n = 0; n < 16; n++) {
+      await page.waitForTimeout(500);
+      lowest = Math.min(lowest, (await position(page))[1]);
+    }
+    await page.keyboard.up('w');
+    expect(lowest).toBeGreaterThan(-0.5);
+    release();
+    expect(errors).toEqual([]);
   });
 
   test('lets go of three’s shared DFG texture when each canvas closes', async ({ page }) => {

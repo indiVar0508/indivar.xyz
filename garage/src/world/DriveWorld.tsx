@@ -99,7 +99,7 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
   useState(retryLoads);
   useAbortLoadsOnClose();
   // Where the car is: streaming goes nearest it first.
-  const [focus] = useState<{ current: [number, number] | null }>(() => ({ current: null }));
+  const [focus] = useState<{ current: [number, number, number, number] | null }>(() => ({ current: null }));
   // A failure the world finds outside a render (its WebGL context lost, its shaders not compiling) goes to the error
   // boundary around it, as a failed load does: thrown from here.
   const [failure, setFailure] = useState<unknown>(null);
@@ -318,10 +318,11 @@ function Driving({ live, focus, settings, touch, dash, onCamera, onSettings }: D
     dash.kmh = Math.abs(io[DRIVE_IO.speed]!) * 3.6;
     dash.rpm = io[DRIVE_IO.rpm]!;
     dash.gear = io[DRIVE_IO.gear]!;
-    const at = car.current?.body?.translation();
-    if (at) {
-      const here = (focus.current ??= [0, 0]);
-      [here[0], here[1]] = [at.x, at.z];
+    const body = car.current?.body;
+    if (body) {
+      const [at, speed] = [body.translation(), body.linvel()];
+      const here = (focus.current ??= [0, 0, 0, 0]);
+      [here[0], here[1], here[2], here[3]] = [at.x, at.z, speed.x, speed.z];
     }
   }, -1);
 

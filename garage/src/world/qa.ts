@@ -17,11 +17,13 @@ export interface GarageWorldQa {
   carDrive: () => { kmh: number; gear: number; rpm: number } | null;
   /** Runek's world time (hours, 0-24), as its day and night components read it. */
   worldTime: () => number;
+  /** The height of the collision ground at (x, z), found by a ray down from 5 m (the car's body ignored), or null where there is none. */
+  groundAt: (x: number, z: number) => number | null;
 }
 
 /** Exposes the physics world and the car (its handle in `car`) to tests while mounted inside the world's physics. */
 export function useWorldQa(car: RefObject<CarHandle | null>): void {
-  const { world } = useRapier();
+  const { world, rapier } = useRapier();
   const hours = useWorld().time.hours;
   const time = useRef(hours);
   useEffect(() => {
@@ -42,12 +44,16 @@ export function useWorldQa(car: RefObject<CarHandle | null>): void {
         return { kmh: Math.abs(io[DRIVE_IO.speed]!) * 3.6, gear: io[DRIVE_IO.gear]!, rpm: io[DRIVE_IO.rpm]! };
       },
       worldTime: () => time.current,
+      groundAt: (x, z) => {
+        const hit = world.castRay(new rapier.Ray({ x, y: 5, z }, { x: 0, y: -1, z: 0 }), 50, true, undefined, undefined, undefined, car.current?.body);
+        return hit ? 5 - hit.timeOfImpact : null;
+      },
     };
     Object.assign(window, { garageWorld: hooks });
     return () => {
       delete (window as { garageWorld?: GarageWorldQa }).garageWorld;
     };
-  }, [world, car]);
+  }, [world, rapier, car]);
 }
 
 /**

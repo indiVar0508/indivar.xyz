@@ -17,6 +17,47 @@ export function nearSet<T extends { i: number; j: number }>(tiles: T[], at: [num
   });
 }
 
+/** Where the car will be in `seconds` at its velocity ([x, z] each): tiles are fetched nearest to this, so the ones ahead come first. */
+export function ahead(at: [number, number], velocity: [number, number], seconds = 1.5): [number, number] {
+  return [at[0] + velocity[0] * seconds, at[1] + velocity[1] * seconds];
+}
+
+/** A signal that aborts with `parent`, or after `ms`, whichever is first: a download that stalls rejects and is retried. */
+export function timeoutSignal(parent: AbortSignal, ms: number): AbortSignal {
+  if (typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function') return AbortSignal.any([parent, AbortSignal.timeout(ms)]);
+  // Before iOS 17.4 and Safari 17.4.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error(`timed out after ${ms} ms`)), ms);
+  const stop = () => {
+    clearTimeout(timer);
+    controller.abort(parent.reason);
+  };
+  if (parent.aborted) stop();
+  else parent.addEventListener('abort', stop, { once: true });
+  return controller.signal;
+}
+
+/** How many files of the current load are in, of how many. A load that began later makes an earlier one's completions count for nothing. */
+export function createCounter() {
+  let generation = 0;
+  const state = { done: 0, total: 1 };
+  return {
+    state,
+    /** Starts a load: counts from zero; returns its token. */
+    begin(): number {
+      state.done = 0;
+      state.total = 1;
+      return ++generation;
+    },
+    count<T>(token: number, file: Promise<T>): Promise<T> {
+      return file.then((value) => {
+        if (token === generation) state.done++;
+        return value;
+      });
+    },
+  };
+}
+
 export type StreamState = { queued: string[]; inFlight: string[]; ready: string[]; failed: string[] };
 
 export type Streamer<T> = {
@@ -121,7 +162,7 @@ export function createStreamer<T>({ tiles, load, at, active = () => true, limit 
  * Takes a tile from the streamer in a frame, `prepare`s it (compiles its shaders), then `attach`es it: one at a time,
  * so at most one tile joins the scene (and its colliders are built) a frame. `frame` is called each frame.
  */
-export function createAttacher<T>(streamer: Streamer<T>, prepare: (value: T, key: string) => Promise<void>, attach: (key: string, value: T) => void) {
+export function createAttacher<T>(streamer: Streamer<T>, prepare: (value: T, key: string) => Promise<void>, attach: (key: string, value: T) => void, prepareMs = 2_000) {
   let busy = false;
   let stopped = false;
   return {
@@ -130,8 +171,11 @@ export function createAttacher<T>(streamer: Streamer<T>, prepare: (value: T, key
       const next = streamer.take();
       if (!next) return;
       busy = true;
-      prepare(next.value, next.key)
+      // A compile that never finishes (a lost context) must not hold the queue: the tile attaches after `prepareMs` anyway.
+      let timer: ReturnType<typeof setTimeout>;
+      Promise.race([prepare(next.value, next.key), new Promise<void>((resolve) => (timer = setTimeout(resolve, prepareMs)))])
         .catch(() => undefined)
+        .finally(() => clearTimeout(timer))
         .then(() => {
           busy = false;
           if (!stopped) attach(next.key, next.value);
