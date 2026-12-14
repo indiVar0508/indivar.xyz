@@ -100,3 +100,13 @@ describe("Live's clock for runek", () => {
     expect(Math.abs(at('12:37') - 12)).toBeLessThan(0.5);
   });
 });
+
+describe('the night factor and runek\'s day', () => {
+  it('is 0 wherever runek still has day, so nothing pops when it flips at sunset', () => {
+    for (let minutes = 16 * 60; minutes < 18 * 60 + 40; minutes += 3) {
+      const now = istDate('2026-12-14', `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`);
+      const hours = liveHours(now);
+      if (hours < 18) expect(nightFactor('live', now)).toBeLessThan(0.02);
+    }
+  });
+});

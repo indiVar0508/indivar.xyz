@@ -3,17 +3,17 @@
 // The collision goes into the drive world's physics as Rapier fixed trimeshes, one per tile for the ground and kerbs
 // and one for the walls, so <Area> must sit inside <DrivePhysics>.
 
-import { CuboidCollider, RigidBody, TrimeshCollider } from '@react-three/rapier';
+import { CuboidCollider, RigidBody, TrimeshCollider, useRapier } from '@react-three/rapier';
 import { useFrame, useThree } from '@react-three/fiber';
 import { use, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
-import type { Material, Mesh, Object3D } from 'three';
+import type { Material, Mesh, MeshStandardMaterial, Object3D } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { cached } from './cached';
-import { StreetLights, type LampState } from './components/StreetLights';
+import { bucketLamps, StreetLights, type LampState } from './components/StreetLights';
 import { night, type NightTier } from './night';
 import { lightWindows } from './windows';
-import { AREA_VERSION, checkAreaVersion, decodeCollision, TILE, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
+import { AREA_VERSION, LAMPS, checkAreaVersion, decodeCollision, TILE, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
 import { areaQa, watchTile } from './qa';
 import { ahead, createAttacher, createCounter, createStreamer, nearSet, timeoutSignal } from './streaming';
 
@@ -69,6 +69,8 @@ function shareMaterials(scene: Object3D): void {
     if (!first) {
       shared.set(material.name, material);
       if (material.name === 'building') lightWindows(material);
+      // The baked asphalt (0x303035) reads almost black in daylight (display luminance 9): a mid-dark grey.
+      if (material.name === 'road') (material as MeshStandardMaterial).color.setHex(0x5c5c62);
     } else if (first !== material) {
       material.dispose();
       mesh.material = first;
@@ -200,10 +202,28 @@ export type Focus = RefObject<[number, number, number, number] | null>;
  *  the dark, are the ground's colour. What stays is the ground (it hides the sea under the city), the buildings and the sea wall. */
 const FAR_DETAIL = new Set(['road', 'marking', 'pavement', 'barrier', 'roof']);
 /** How far (m, from the nearest edge of the tile) a tile still draws that detail: by night the city is seen across the bay;
- *  by day the fog (180 m) has swallowed anything farther than this. Hundreds of draw calls a frame depend on it. */
-const DETAIL_RANGE = { day: 350, night: 900 };
+ *  by day the fog (180 m) has swallowed anything farther than this. Hundreds of draw calls a frame depend on it. By night it is 450 m,
+ *  not the 900 it first was, also for depth precision: with the camera's near 0.25 and far 5000 the depth steps are 0.05 m at 450 m
+ *  and 0.19 m at 900 m, and the road, its markings and the pavement are almost coplanar. */
+const DETAIL_RANGE = { day: 350, night: 450 };
 
-function TileView({ tile: { name, scene, surface, walls } }: { tile: Tile }) {
+/** A lamp post's collider: a thin box (half-extents, m), as tall as the car is high and then some. */
+const POST_HALF = [0.15, 0.75, 0.15] as const;
+
+function TileView({ tile: { name, scene, surface, walls }, lamps }: { tile: Tile; lamps: number[] | undefined }) {
+  // One fixed cuboid for each lamp post in the tile, made with the tile's own colliders and removed with it: made here and not
+  // as JSX, since a tile has tens of them.
+  const { world, rapier } = useRapier();
+  useEffect(() => {
+    if (!lamps) return;
+    const made: ReturnType<typeof world.createCollider>[] = [];
+    for (let k = 0; k < lamps.length; k += LAMPS) {
+      made.push(world.createCollider(rapier.ColliderDesc.cuboid(...POST_HALF).setTranslation(lamps[k]!, POST_HALF[1], lamps[k + 1]!)));
+    }
+    return () => {
+      for (const collider of made) if (world.getCollider(collider.handle)) world.removeCollider(collider, false);
+    };
+  }, [world, rapier, lamps]);
   const detail = useMemo(() => {
     const meshes: Mesh[] = [];
     scene.traverse((object) => {
@@ -301,6 +321,12 @@ export function Area({ streaming, focus, lights }: { streaming: boolean; focus: 
   // the one for the other. A tile that failed keeps it. Open sea (no tile) has none.
   const attached = new Set([...near, ...streamed].map(({ name }) => name));
   const pending = file.tiles.filter(({ i, j }) => !attached.has(tileName(i, j)));
+  // Each tile's lamps, x, z, yaw, kind, for its colliders.
+  const posts = useMemo(() => {
+    const byTile = new Map<string, number[]>();
+    for (const [name, indices] of bucketLamps(file.lamps)) byTile.set(name, indices.flatMap((index) => file.lamps.slice(index * LAMPS, index * LAMPS + LAMPS)));
+    return byTile;
+  }, [file]);
   const names = useMemo(() => [...near, ...streamed].map(({ name }) => name), [near, streamed]);
   return (
     <>
@@ -313,10 +339,10 @@ export function Area({ streaming, focus, lights }: { streaming: boolean; focus: 
         </RigidBody>
       )}
       {near.map((tile) => (
-        <TileView key={tile.name} tile={tile} />
+        <TileView key={tile.name} tile={tile} lamps={posts.get(tile.name)} />
       ))}
       {streamed.map((tile) => (
-        <TileView key={tile.name} tile={tile} />
+        <TileView key={tile.name} tile={tile} lamps={posts.get(tile.name)} />
       ))}
     </>
   );

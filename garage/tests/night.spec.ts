@@ -4,7 +4,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 type NightQa = {
   garageNight: { lampInstances(): number; lights(): { count: number; assigned: number; at: [number, number][] } };
-  garageWorld: { programs(): number; carPosition(): [number, number, number] | null };
+  garageWorld: { programs(): number; carPosition(): [number, number, number] | null; render(): { calls: number; triangles: number }; placeCar(x: number, z: number, yaw: number): void; groundAt(x: number, z: number): number | null; carDrive(): { kmh: number } | null };
   garageArea: { attachedTiles(): number; totalTiles(): number };
 };
 
@@ -36,7 +36,8 @@ test('starts at night with streetlights up and the real lights on lamps beside t
   const car = (await page.evaluate(() => (window as unknown as NightQa).garageWorld.carPosition()))!;
   for (const [x, z] of lights.at) expect(Math.hypot(x - car[0], z - car[2])).toBeLessThan(150);
   await allAttached(page);
-  expect((await night(page)).lamps).toBe(4573);
+  const file = (await (await page.request.get('world/mumbai/area.json?v=2')).json()) as { lamps: number[] };
+  expect((await night(page)).lamps).toBe(file.lamps.length / 4);
   expect(errors).toEqual([]);
 });
 
@@ -57,4 +58,62 @@ test('makes no new shader programs while driving for 20 s after the world is rea
   // The lights did move to other lamps as the car went on.
   expect(moved.size).toBeGreaterThan(8);
   expect(errors).toEqual([]);
+});
+
+const render = (page: Page) => page.evaluate(() => (window as unknown as NightQa).garageWorld.render());
+
+// Deterministic ceilings on what a frame draws at the start: the night's lamps cost 300 draw calls once, unnoticed.
+test('draws at most 350 calls and 600k triangles at the night start and at the day start', async ({ page }) => {
+  await open(page);
+  await allAttached(page);
+  await page.waitForTimeout(500);
+  const night = await render(page);
+  expect(night.calls).toBeLessThanOrEqual(350);
+  expect(night.triangles).toBeLessThanOrEqual(600_000);
+  await page.keyboard.press('Escape');
+  await page.getByText('Day', { exact: true }).click();
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(1500);
+  const day = await render(page);
+  expect(day.calls).toBeLessThanOrEqual(350);
+  expect(day.triangles).toBeLessThanOrEqual(600_000);
+  test.info().annotations.push({ type: 'draw', description: `night ${night.calls} calls ${night.triangles} tris; day ${day.calls} calls ${day.triangles} tris` });
+});
+
+test('stops at a lamp post: a car driven at one at full throttle does not pass through it, and passes beside it', async ({ page }) => {
+  await open(page);
+  await allAttached(page);
+  const file = (await (await page.request.get('world/mumbai/area.json?v=2')).json()) as { lamps: number[]; spawn: { position: number[] } };
+  /** Puts the car 8 m from (x, z) along the lamp's arm, `side` metres to one side, facing along it, and holds the throttle for 4 s: how far it gets along the line, and how near the post. */
+  const run = async (lamp: { x: number; z: number; yaw: number }, side: number) => {
+    const [sx, sz] = [Math.sin(lamp.yaw), Math.cos(lamp.yaw)];
+    const start = [lamp.x - 8 * sx + side * sz, lamp.z - 8 * sz - side * sx] as const;
+    await page.evaluate(([px, pz, y]) => (window as unknown as NightQa).garageWorld.placeCar(px!, pz!, y!), [start[0], start[1], lamp.yaw]);
+    let [reached, nearest] = [0, Infinity];
+    for (let k = 0; k < 40; k++) {
+      await page.waitForTimeout(100);
+      const car = (await page.evaluate(() => (window as unknown as NightQa).garageWorld.carPosition()))!;
+      nearest = Math.min(nearest, Math.hypot(car[0] - lamp.x, car[2] - lamp.z));
+      reached = Math.max(reached, (car[0] - start[0]) * sx + (car[2] - start[1]) * sz);
+    }
+    return { reached, nearest };
+  };
+  await page.keyboard.down('w');
+  // A post of a road (kind 2) near the start whose line is clear: the car, driven past it to one side, gets by.
+  let checked = 0;
+  for (let k = 0; k < file.lamps.length && checked < 12; k += 4) {
+    const [x, z, yaw, kind] = file.lamps.slice(k, k + 4) as [number, number, number, number];
+    if (kind !== 2 || Math.hypot(x - file.spawn.position[0], z - file.spawn.position[2]) > 500) continue;
+    checked++;
+    const beside = await run({ x, z, yaw }, 1.6);
+    if (beside.reached < 9) continue;
+    const at = await run({ x, z, yaw }, 0);
+    // The car's front meets the post (its centre is about 2.3 m back) and goes no farther.
+    expect(at.reached).toBeLessThan(7);
+    expect(at.nearest).toBeGreaterThan(1.5);
+    await page.keyboard.up('w');
+    return;
+  }
+  await page.keyboard.up('w');
+  throw new Error('no clear line to a lamp post near the start');
 });

@@ -219,7 +219,7 @@ export function fixedSteps(clock: { lag: number }, dt: number): number {
 }
 
 /** Stands the car on its wheels at (x, z), at rest height, turned `yaw` about +y (0 faces +z), standing still. */
-function place(body: CarBody, x: number, z: number, yaw: number): void {
+export function place(body: CarBody, x: number, z: number, yaw: number): void {
   body.setTranslation({ x, y: REST_HEIGHT, z }, true);
   body.setRotation({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) }, true);
   body.setLinvel({ x: 0, y: 0, z: 0 }, true);

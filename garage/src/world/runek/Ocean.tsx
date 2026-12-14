@@ -162,7 +162,7 @@ const FRAGMENT = /* glsl */ `
         sin(dot(q, vec2(1.3, 0.8)) + ft2) + 0.7 * sin(dot(q, vec2(-0.7, 1.9)) - ft2 * 0.8) + 0.5 * sin(dot(q, vec2(2.3, -1.1)) + ft2 * 1.4),
         sin(dot(q, vec2(0.9, -1.5)) - ft2) + 0.7 * sin(dot(q, vec2(1.7, 1.2)) + ft2 * 1.2) + 0.5 * sin(dot(q, vec2(-2.1, 0.6)) - ft2 * 0.7)
       );
-      gn = normalize(n + vec3(rp.x, 0.0, rp.y) * uGlintRipple);
+      gn = normalize(n + vec3(rp.x, 0.0, rp.y) * uGlintRipple * (1.0 - smoothstep(40.0, 250.0, distance(cameraPosition, vWorldPos))));
     }
     vec3 r = reflect(-uSunDir, gn);
     float glint = pow(max(dot(r, viewDir), 0.0), uGlintPower);

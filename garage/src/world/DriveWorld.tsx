@@ -58,7 +58,7 @@ const SKY_NIGHT: Vec3 = [0.04, 0.07, 0.13];
 const MOON_GLINT: Vec3 = [0.5, 0.68, 1.0];
 /** The headlights' brightness and reach (m). Their light doesn't fall off with distance inside the reach, so the road
  *  under the bumper camera isn't a glare and the road ahead isn't dark. */
-const HEADLIGHT = { intensity: 10, reach: 70 };
+const HEADLIGHT = { intensity: 3, reach: 70 };
 
 /** The page's own p60.wasm, which runs the car while driving (spec §6.3): one instance a page, started afresh by each car. */
 const pageEngine = cached(() => p60Bytes().then(instantiateP60));
@@ -330,8 +330,8 @@ function Sea({ dark, moon }: { dark: number; moon: MoonSky }) {
       skyColor={skyTint}
       sunPosition={byMoon ? moon.direction : sun.position}
       glintColor={byMoon ? MOON_GLINT : undefined}
-      glintPower={byMoon ? 40 : 80}
-      glintStrength={byMoon ? (moon.visible ? 0.45 + 1.4 * moon.light : 0) : 0.8}
+      glintPower={byMoon ? 200 : 80}
+      glintStrength={byMoon ? (moon.visible ? 1.5 + 1.4 * moon.light : 0) : 0.8}
       glintRipple={byMoon ? 0.09 : 0}
     />
   );

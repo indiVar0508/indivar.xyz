@@ -9,13 +9,13 @@ const clamp01 = (value: number): number => Math.min(1, Math.max(0, value));
 
 /**
  * How night it looks, 0 (day) to 1 (night): the presets are one or the other; Live follows the real sun over Mumbai,
- * through about 9 degrees of twilight around the horizon, so the lamps come on as the sun sets and not in a flash.
+ * from the sun's setting (where runek's own day turns to night) to about 6 degrees below, so the lamps come on as it sets and nothing pops.
  */
 export function nightFactor(time: TimeOfDay, now: Date = new Date()): number {
   if (time === 'night') return 1;
   if (time === 'day') return 0;
   const { altitude } = sunPosition(now, MUMBAI.lat, MUMBAI.lon);
-  const t = clamp01((0.03 - altitude) / 0.15);
+  const t = clamp01((HORIZON - altitude) / 0.105);
   return t * t * (3 - 2 * t);
 }
 

@@ -6,7 +6,7 @@ import type { BufferGeometry, Material, Mesh, Object3D } from 'three';
 import { DRIVE_IO } from '../engine/p60';
 import { QA } from '../qa';
 import type { CarHandle } from './Car';
-import { driveIo } from './carPhysics';
+import { driveIo, place } from './carPhysics';
 
 /** What tests read from the drive world, as `window.garageWorld` (with `?qa`). */
 export interface GarageWorldQa {
@@ -22,6 +22,12 @@ export interface GarageWorldQa {
   groundAt: (x: number, z: number) => number | null;
   /** How many shader programs the renderer holds: it must not grow once the world is ready (nothing recompiles as the car drives). */
   programs: () => number;
+  /** The distance along a ray from (ox, oy, oz) toward (dx, dy, dz) (unit) to the first collider, within `max` m, the car's body ignored; null for none. */
+  ray: (o: [number, number, number], d: [number, number, number], max: number) => number | null;
+  /** What the renderer drew last frame: draw calls and triangles. */
+  render: () => { calls: number; triangles: number };
+  /** Stands the car at (x, z), turned `yaw` about +y (0 faces +z), at rest. */
+  placeCar: (x: number, z: number, yaw: number) => void;
 }
 
 /** Exposes the physics world and the car (its handle in `car`) to tests while mounted inside the world's physics. */
@@ -53,6 +59,9 @@ export function useWorldQa(car: RefObject<CarHandle | null>): void {
         return hit ? 5 - hit.timeOfImpact : null;
       },
       programs: () => gl.info.programs?.length ?? 0,
+      ray: (o, d, max) => world.castRay(new rapier.Ray({ x: o[0], y: o[1], z: o[2] }, { x: d[0], y: d[1], z: d[2] }), max, true, undefined, undefined, undefined, car.current?.body)?.timeOfImpact ?? null,
+      render: () => ({ calls: gl.info.render.calls, triangles: gl.info.render.triangles }),
+      placeCar: (x, z, yaw) => car.current?.body && place(car.current.body, x, z, yaw),
     };
     Object.assign(window, { garageWorld: hooks });
     return () => {

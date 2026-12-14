@@ -49,7 +49,7 @@ const FRAGMENT_BODY = /* glsl */ `
     vec3 pale = vec3(0.78, 0.88, 1.0);
     // Glass is a little darker than the wall, more so at night when the lit ones are bright against it.
     diffuseColor.rgb *= 1.0 - pane * mix(0.12, 0.35, uNight);
-    totalEmissiveRadiance += mix(warm, pale, cool) * level * 1.7 * lit * pane * uNight;
+    totalEmissiveRadiance += mix(warm, pale, cool) * level * 1.2 * lit * pane * uNight;
   }
 `;
 

@@ -1,5 +1,5 @@
 // Marine Drive's streetlights (M2 N2): the 4,573 lamps baked into area.json, drawn with their tile.
-//   - Posts: low-poly, instanced per tile, so a tile's posts come and go with it and are culled with it. Sodium heads.
+//   - Posts: low-poly, instanced in blocks of 2 x 2 tiles (culled by block), each lamp joining with its tile. Sodium heads.
 //   - Glows: additive camera-facing quads at the heads, never fogged, with a minimum size on the screen, so the Queen's
 //     Necklace reads as a string of lights across the bay from 3 km.
 //   - Pools: additive decals of light on the road under the lamps near the camera.
@@ -17,6 +17,7 @@ import {
   Color,
   CylinderGeometry,
   Euler,
+  Group,
   InstancedBufferAttribute,
   InstancedBufferGeometry,
   InstancedMesh,
@@ -65,9 +66,9 @@ function paint(geometry: BufferGeometry, colour: Color): BufferGeometry {
 export function postGeometry(): BufferGeometry {
   const steel = new Color(0.16, 0.16, 0.17);
   const top = LAMP.height - 0.55;
-  const pole = limb(new Vector3(0, 0, 0), new Vector3(0, top, 0), 0.15, 0.08, 6, steel); // 12 triangles
-  const rise = limb(new Vector3(0, top, 0), new Vector3(0, top + 0.6, -0.9), 0.08, 0.06, 4, steel); // 8
-  const reach = limb(new Vector3(0, top + 0.6, -0.9), new Vector3(0, top + 0.55, -LAMP.arm + 0.3), 0.06, 0.055, 4, steel); // 8
+  const pole = limb(new Vector3(0, 0, 0), new Vector3(0, top, 0), 0.085, 0.05, 8, steel); // 16 triangles
+  const rise = limb(new Vector3(0, top, 0), new Vector3(0, top + 0.6, -0.9), 0.05, 0.04, 4, steel); // 8
+  const reach = limb(new Vector3(0, top + 0.6, -0.9), new Vector3(0, top + 0.55, -LAMP.arm + 0.3), 0.04, 0.035, 4, steel); // 8
   const head = new BoxGeometry(0.4, 0.14, 0.95); // 12
   head.translate(0, LAMP.height - 0.1, -LAMP.arm);
   const merged = mergeGeometries([pole, rise, reach, paint(head, new Color(1.0, 0.72, 0.32))])!;
@@ -148,7 +149,7 @@ const poolMaterial = new ShaderMaterial({
     void main() {
       float r2 = dot(vUv, vUv);
       float pool = pow(max(1.0 - r2, 0.0), 2.0);
-      gl_FragColor = vec4(vec3(1.0, 0.58, 0.2) * pool * 0.22 * uNight * vFade, 1.0);
+      gl_FragColor = vec4(vec3(1.0, 0.58, 0.2) * pool * 0.6 * uNight * vFade, 1.0);
     }
   `,
   blending: AdditiveBlending,
@@ -176,12 +177,18 @@ export function bucketLamps(lamps: number[]): Map<string, number[]> {
 }
 
 /**
- * Every lamp that has come with its tile, in three draw calls: the posts, the glows and the pools, each one instanced
+ * Every lamp that has come with its tile, in a few draw calls: the posts (a mesh a block), the glows and the pools, each one instanced
  * mesh with room for all the area's lamps (a draw call each is what a tile at a time cost: 300 of the night's 700).
  * A tile's lamps are appended when the tile joins the scene (`add`), and stay until the world closes: tiles only come.
  */
+/** Posts are in blocks of 2 x 2 tiles (512 m), one instanced mesh each, so the ones out of view are culled. */
+const BLOCK = TILE * 2;
+const blockOf = (x: number, z: number): string => `${Math.floor(x / BLOCK)}_${Math.floor(z / BLOCK)}`;
+
 class LampField {
-  posts: InstancedMesh;
+  /** The posts' blocks, as one group. */
+  posts = new Group();
+  private blocks = new Map<string, { mesh: InstancedMesh; centre: Vector3; radius: number }>();
   pools: InstancedMesh;
   glows: Mesh;
   count = 0;
@@ -200,9 +207,23 @@ class LampField {
     this.tier = tier;
     this.buckets = buckets;
     const capacity = lamps.length / LAMPS;
-    this.posts = new InstancedMesh(POST(), postMaterial, capacity);
     this.pools = new InstancedMesh(FLAT, poolMaterial, capacity);
-    this.posts.count = this.pools.count = 0;
+    this.pools.count = 0;
+    const sizes = new Map<string, number>();
+    for (let index = 0; index < capacity; index++) {
+      const key = blockOf(lamps[index * LAMPS]!, lamps[index * LAMPS + 1]!);
+      sizes.set(key, (sizes.get(key) ?? 0) + 1);
+    }
+    for (const [key, size] of sizes) {
+      const [bi, bj] = key.split('_').map(Number);
+      const mesh = new InstancedMesh(POST(), postMaterial, size);
+      mesh.count = 0;
+      const centre = new Vector3((bi! + 0.5) * BLOCK, 4, (bj! + 0.5) * BLOCK);
+      const radius = BLOCK * Math.SQRT1_2 + 12;
+      mesh.boundingSphere = new Sphere(centre, radius);
+      this.blocks.set(key, { mesh, centre, radius });
+      this.posts.add(mesh);
+    }
     this.glowGeometry.index = QUAD.index;
     this.glowGeometry.setAttribute('position', QUAD.getAttribute('position'));
     this.heads = new InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
@@ -213,8 +234,8 @@ class LampField {
     this.glows = new Mesh(this.glowGeometry, glowMaterial);
     this.glows.renderOrder = 2;
     this.pools.renderOrder = 1;
-    // Lamps are everywhere in the area, and a few thousand instances cost nothing to draw: nothing is culled.
-    this.posts.frustumCulled = this.pools.frustumCulled = this.glows.frustumCulled = false;
+    // Glows and pools are one cheap mesh each, and are not culled; the posts (40 triangles each) are, by block.
+    this.pools.frustumCulled = this.glows.frustumCulled = false;
   }
 
   /** The lamps of tile `name`, once. */
@@ -230,23 +251,30 @@ class LampField {
       const s = scaleOf(kind);
       const head = headOf(lamps, index);
       const at = this.count++;
-      this.posts.setMatrixAt(at, matrix.compose(new Vector3(x, 0, z), turn.setFromEuler(new Euler(0, yaw, 0)), new Vector3(s, s, s)));
-      this.pools.setMatrixAt(at, matrix.compose(new Vector3(head.x, 0.07, head.z), turn.identity(), new Vector3(kind === 0 ? 9 : 7.5, 1, kind === 0 ? 9 : 7.5)));
+      const block = this.blocks.get(blockOf(x, z))!;
+      block.mesh.setMatrixAt(block.mesh.count++, matrix.compose(new Vector3(x, 0, z), turn.setFromEuler(new Euler(0, yaw, 0)), new Vector3(s, s, s)));
+      this.pools.setMatrixAt(at, matrix.compose(new Vector3(head.x, 0.07, head.z), turn.identity(), new Vector3(11, 1, 11)));
       if (tier.glowKinds.includes(kind)) {
         const glow = this.glowCount++;
         this.heads.setXYZ(glow, head.x, head.y - 0.12, head.z);
         this.sizes.setXY(glow, kind === 0 ? 1.9 : 1.4, kind === 0 ? 7 : 5);
       }
     }
-    this.posts.count = this.pools.count = this.count;
+    this.pools.count = this.count;
     this.glowGeometry.instanceCount = this.glowCount;
-    this.posts.instanceMatrix.needsUpdate = this.pools.instanceMatrix.needsUpdate = true;
+    for (const { mesh } of this.blocks.values()) mesh.instanceMatrix.needsUpdate = true;
+    this.pools.instanceMatrix.needsUpdate = true;
     this.heads.needsUpdate = this.sizes.needsUpdate = true;
     nightQa.instances = this.count;
   }
 
+  /** Blocks farther than `limit` metres from the camera are not drawn (by day the fog has swallowed them). */
+  cull(camera: Vector3, limit: number): void {
+    for (const { mesh, centre, radius } of this.blocks.values()) mesh.visible = camera.distanceTo(centre) - radius < limit;
+  }
+
   dispose(): void {
-    this.posts.dispose();
+    for (const { mesh } of this.blocks.values()) mesh.dispose();
     this.pools.dispose();
     this.glowGeometry.dispose();
     nightQa.instances = 0;
@@ -277,7 +305,8 @@ export function StreetLights({ lamps, tiles, tier, state }: { lamps: number[]; t
   }, [tier]);
   // Metres per pixel at a distance of one metre: the glows' least size is in pixels of the screen. And glows and pools
   // are for the night.
-  useFrame(() => {
+  useFrame(({ camera: view }) => {
+    field.cull(view.position, night.value > 0.5 ? Infinity : 600);
     glowUniforms.uPixel.value = 2 / ((camera as { projectionMatrix: Matrix4 }).projectionMatrix.elements[5]! * size.height);
     field.glows.visible = field.pools.visible = night.value > 0.01;
   });
@@ -292,7 +321,7 @@ export function StreetLights({ lamps, tiles, tier, state }: { lamps: number[]; t
 
 // ---- the real lights ----
 
-const LIGHT = { color: '#ffb866', intensity: 240, reach: 38 };
+const LIGHT = { color: '#ffb866', intensity: 40, reach: 24 };
 /** How often the lights are given to the lamps nearest the camera (s). */
 const REASSIGN_EVERY = 0.25;
 /** How fast a light goes out and comes on as it moves to another lamp (1 per second: a full change in this many). */

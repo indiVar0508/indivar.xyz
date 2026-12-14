@@ -53,8 +53,8 @@ export function LightRig({
   const position = sunPosition ?? (byMoon ? (moon.direction.map((c) => c * 100) as Vec3) : sun.position)
   const color = sunColor ?? sunTint(sun.day, e)
   const intensity = sunIntensity ?? (sun.day ? 0.3 + 1.4 * e : byMoon ? 0.06 + 0.4 * moon.light : 0.08)
-  const amb = ambient ?? (sun.day ? 0.18 + 0.22 * e : 0.1)
-  const hemiIntensity = sun.day ? 0.25 + 0.45 * e : 0.15
+  const amb = ambient ?? (sun.day ? 0.18 + 0.22 * e : 0.07)
+  const hemiIntensity = sun.day ? 0.25 + 0.45 * e : 0.105
 
   return (
     <>

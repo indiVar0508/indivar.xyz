@@ -3,7 +3,7 @@
 // from `moonSky` (src/world/sky/moonSky.ts).
 import { useFrame } from '@react-three/fiber';
 import { useEffect, useMemo, useRef } from 'react';
-import { AdditiveBlending, Group, Mesh, PlaneGeometry, ShaderMaterial, Vector2 } from 'three';
+import { AdditiveBlending, NormalBlending, Group, Mesh, PlaneGeometry, ShaderMaterial, Vector2 } from 'three';
 import type { MoonSky } from '../sky/moonSky';
 
 /** How far away it is drawn (m): inside the camera's far plane, and past everything in the world. */
@@ -65,7 +65,7 @@ export function Moon({ moon }: { moon: MoonSky }) {
   const uniforms = useMemo(() => ({ uLimb: { value: new Vector2(1, 0) }, uFraction: { value: 0.8 }, uFade: { value: 1 } }), []);
   const [disc, glow] = useMemo(() => {
     const make = (fragmentShader: string, additive: boolean) =>
-      new ShaderMaterial({ uniforms, vertexShader: VERTEX, fragmentShader, transparent: true, depthWrite: false, fog: false, blending: additive ? AdditiveBlending : undefined });
+      new ShaderMaterial({ uniforms, vertexShader: VERTEX, fragmentShader, transparent: true, depthWrite: false, fog: false, blending: additive ? AdditiveBlending : NormalBlending });
     return [make(DISC, false), make(GLOW, true)] as const;
   }, [uniforms]);
   useEffect(() => () => void [disc, glow].forEach((material) => material.dispose()), [disc, glow]);
