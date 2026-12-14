@@ -26,6 +26,8 @@ import { Credit } from './ui/Credit';
 import { Hud, type Dash } from './ui/Hud';
 import { DEFAULT_SETTINGS, Settings, type DriveSettings, type TimeOfDay } from './ui/Settings';
 import { TouchControls } from './ui/TouchControls';
+import { Traffic } from './traffic/Traffic';
+import { trafficFromQuery, trafficTarget } from './traffic/setting';
 
 /** The settings' times of day, as runek's `<World>` takes them: a pinned clock. Live's is worked out from the real sun (`liveHours`). */
 const CLOCKS: Record<TimeOfDay, { time?: string }> = {
@@ -92,7 +94,7 @@ function StreamNotice() {
 }
 
 /** The settings as the driver last left them, so the world opens that way again within a visit. */
-let remembered: DriveSettings = DEFAULT_SETTINGS;
+let remembered: DriveSettings = { ...DEFAULT_SETTINGS, traffic: (QA && trafficFromQuery(location.search)) || DEFAULT_SETTINGS.traffic };
 
 /** How far the world has come: loading, its shaders compiled (R38), or its first frame drawn. */
 type Stage = 'loading' | 'compiled' | 'drawn';
@@ -207,7 +209,7 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
           <DrivePhysics>
             <Suspense fallback={null}>
               <Area streaming={stage === 'drawn' && !exiting} focus={focus} lights={{ state: lampState, tier }} />
-              <Driving live={live} focus={focus} settings={settings} touch={touch} dash={dash} onCamera={toggleCamera} onSettings={toggleSettings} />
+              <Driving live={live} focus={focus} settings={settings} traffic={trafficTarget(settings.traffic, quality)} touch={touch} dash={dash} onCamera={toggleCamera} onSettings={toggleSettings} />
               <WorldReady onCompiled={() => setStage((now) => (now === 'loading' ? 'compiled' : now))} onDrawn={drawn} onFailed={setFailure} />
             </Suspense>
           </DrivePhysics>
@@ -216,7 +218,7 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
       {!waiting && (
         <>
           <Hud dash={dash} settingsOpen={settingsOpen} onSettings={toggleSettings} onExit={exit} />
-          {settingsOpen && <Settings settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} />}
+          {settingsOpen && <Settings settings={settings} quality={quality} onChange={setSettings} onClose={() => setSettingsOpen(false)} />}
           <TouchControls touch={touch} onCamera={toggleCamera} />
           <Credit />
           <StreamNotice />
@@ -399,14 +401,14 @@ function useEngineSound(car: RefObject<CarHandle | null>, live: boolean) {
 
 const firstPad = () => (typeof navigator.getGamepads === 'function' ? (navigator.getGamepads().find((pad) => pad !== null) ?? null) : null);
 
-type DrivingProps = { live: boolean; focus: Focus; settings: DriveSettings; touch: TouchState; dash: Dash; onCamera: () => void; onSettings: () => void };
+type DrivingProps = { live: boolean; focus: Focus; settings: DriveSettings; traffic: number; touch: TouchState; dash: Dash; onCamera: () => void; onSettings: () => void };
 
 /**
  * The car at the area's spawn, driven by the keyboard, a gamepad and the touch controls (merged once a physics step),
  * the camera after it, and the keys that aren't driving: C the camera, R back on the road, Esc the settings. Each
  * frame it writes what the HUD shows into `dash`, and while `live` the engine's sound follows it.
  */
-function Driving({ live, focus, settings, touch, dash, onCamera, onSettings }: DrivingProps) {
+function Driving({ live, focus, settings, traffic, touch, dash, onCamera, onSettings }: DrivingProps) {
   const { area } = useArea();
   const wasm = use(pageEngine.get());
   const car = useRef<CarHandle>(null);
@@ -458,6 +460,7 @@ function Driving({ live, focus, settings, touch, dash, onCamera, onSettings }: D
       <Car ref={car} wasm={wasm} spawn={area.spawn} inputs={inputs}>
         <Headlights />
       </Car>
+      <Traffic car={car} target={traffic} />
       <ChaseCamera target={car} mode={settings.camera} />
     </>
   );

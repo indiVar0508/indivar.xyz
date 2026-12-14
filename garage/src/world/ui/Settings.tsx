@@ -1,13 +1,15 @@
 // The drive world's settings (spec 2026-11-28 §4.5, §8): the time of day, the gearbox and the camera, opened by the
 // HUD's button or Esc. Quality isn't here: it is the garage's tier, which the world is given.
+import type { Quality } from '../../state/quality';
 import type { CameraMode } from '../ChaseCamera';
+import { DEFAULT_TRAFFIC, trafficOptions, type TrafficSetting } from '../traffic/setting';
 
 export type TimeOfDay = 'night' | 'day' | 'live';
 export type Gearbox = 'automatic' | 'manual';
-export type DriveSettings = { time: TimeOfDay; gearbox: Gearbox; camera: CameraMode };
+export type DriveSettings = { time: TimeOfDay; gearbox: Gearbox; camera: CameraMode; traffic: TrafficSetting };
 
 /** The spec's defaults (§14): Night, the automatic box, the chase camera. */
-export const DEFAULT_SETTINGS: DriveSettings = { time: 'night', gearbox: 'automatic', camera: 'chase' };
+export const DEFAULT_SETTINGS: DriveSettings = { time: 'night', gearbox: 'automatic', camera: 'chase', traffic: DEFAULT_TRAFFIC };
 
 type Choice = { [K in keyof DriveSettings]: { key: K; label: string; options: [DriveSettings[K], string][] } }[keyof DriveSettings];
 
@@ -37,9 +39,10 @@ const CHOICES: Choice[] = [
       ['bumper', 'Bumper'],
     ],
   },
+  { key: 'traffic', label: 'Traffic', options: trafficOptions('high') },
 ];
 
-export function Settings({ settings, onChange, onClose }: { settings: DriveSettings; onChange: (settings: DriveSettings) => void; onClose: () => void }) {
+export function Settings({ settings, onChange, onClose, quality = 'high' }: { settings: DriveSettings; onChange: (settings: DriveSettings) => void; onClose: () => void; quality?: Quality }) {
   return (
     <section className="panel drive-settings" aria-label="Settings">
       <div className="panel-head">
@@ -52,7 +55,7 @@ export function Settings({ settings, onChange, onClose }: { settings: DriveSetti
         <fieldset key={key}>
           <legend>{label}</legend>
           <div className="panel-tabs">
-            {options.map(([value, name]) => (
+            {(key === 'traffic' ? trafficOptions(quality) : options).map(([value, name]) => (
               <button key={value} type="button" aria-pressed={settings[key] === value} onClick={() => onChange({ ...settings, [key]: value })}>
                 {name}
               </button>

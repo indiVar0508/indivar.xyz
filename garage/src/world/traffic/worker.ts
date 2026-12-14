@@ -1,0 +1,48 @@
+/// <reference lib="webworker" />
+// The traffic sim, off the render thread (M2 T2, R12): builds the lanes from the roads the page hands it (about a
+// second; the page has the area already, so the worker never asks the network for it) and runs the sim at 30 Hz, sending each step's vehicles to the page as a transferable Float32Array.
+import type { FromWorker, ToWorker } from './client';
+import { buildLanes } from './lanes';
+import { unpackRoads } from './roads';
+import { createRunner } from './runner';
+import type { Player } from './sim';
+
+const scope = self as unknown as DedicatedWorkerGlobalScope;
+const send = (message: FromWorker, transfer: Transferable[] = []) => scope.postMessage(message, transfer);
+
+let target = 0;
+let player: Player = { x: 0, z: 0, heading: 0, speed: 0 };
+let runner: ReturnType<typeof createRunner> | null = null;
+
+function start({ seed, roads, roadInfo }: Extract<ToWorker, { type: 'start' }>): void {
+  try {
+    runner = createRunner(buildLanes(unpackRoads(roads), roadInfo), seed, target);
+    runner.setPlayer(player);
+    send({ type: 'ready' });
+    let last = performance.now();
+    setInterval(() => {
+      const now = performance.now();
+      const data = runner!.advance(now - last);
+      last = now;
+      if (data) send({ type: 'snapshot', data }, [data.buffer]);
+    }, 15);
+  } catch (error) {
+    send({
+      type: 'error',
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+scope.onmessage = ({ data }: MessageEvent<ToWorker>) => {
+  if (data.type === 'start') {
+    target = data.target;
+    start(data);
+  } else if (data.type === 'target') {
+    target = data.target;
+    runner?.setTarget(target);
+  } else {
+    player = data.player;
+    runner?.setPlayer(player);
+  }
+};
