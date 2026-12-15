@@ -4,13 +4,17 @@ import { useFrame } from '@react-three/fiber';
 import { CuboidCollider, Physics, RigidBody, useBeforePhysicsStep, useRapier, type RapierRigidBody } from '@react-three/rapier';
 import { Dynamic } from '@runek/core';
 import { createContext, use, useEffect, useImperativeHandle, useMemo, useRef, type ReactNode, type Ref } from 'react';
-import { BufferGeometry, Group, Mesh, Quaternion, Vector3, type Material, type Object3D, type Texture } from 'three';
+import { Box3, BufferGeometry, Group, Mesh, Quaternion, Vector3, type InstancedMesh, type Material, type Object3D, type Texture } from 'three';
 import { DRIVE_WHEEL_NODES, STEER_NODES } from '../car/manifest';
 import { useCarRig } from '../car/useCarRig';
 import type { P60Exports } from '../engine/p60';
 import { CHASSIS, chassisMass, createCarSim, driveIo, fixedSteps, resetCar, restartEngine, spawnCar, STEP, stepCar, type CarBody, type CarSim, type WheelPose } from './carPhysics';
 import type { Area } from './format';
 import { loadEvent } from './loadMarks';
+import { CarLights, type LampPose } from './components/CarLights';
+import { lightLamps } from './components/carLamps';
+import { contactShadowMesh, releaseShadowMesh, trackShadow } from './components/ContactShadows';
+import { EXCLUDE_DYNAMIC, sizeOf, writeShadowPose } from './components/contactShadow';
 
 /** The time the fixed step has not yet run (s). */
 type StepClock = { lag: number };
@@ -47,10 +51,11 @@ function FixedStep({ clock }: { clock: StepClock }) {
 }
 
 /**
- * What the world holds of the car: its body, its page engine (`driveIo(sim)` has its state), its model, and `reset`,
- * which puts it back on its wheels on the area's nearest road (the R key), at rest, its page engine started afresh.
+ * What the world holds of the car: its body, its page engine (`driveIo(sim)` has its state), its model, its contact
+ * shadow, and `reset`, which puts it back on its wheels on the area's nearest road (the R key), at rest, its page engine
+ * started afresh.
  */
-export type CarHandle = { body: RapierRigidBody; sim: CarSim; object: Object3D; reset(area: Area): void };
+export type CarHandle = { body: RapierRigidBody; sim: CarSim; object: Object3D; bounds: Box3; shadow: InstancedMesh; reset(area: Area): void };
 
 type WheelNode = { spin: Object3D; steer: Object3D | null; rest: number };
 
@@ -161,6 +166,7 @@ function hold(poses: Poses, car: RapierRigidBody): void {
 export function Car({ wasm, spawn, inputs, ref, children }: { wasm: P60Exports; spawn: Area['spawn']; inputs?: (io: Float32Array) => void; ref?: Ref<CarHandle>; children?: ReactNode }) {
   const clock = use(Clock);
   if (!clock) throw new Error('<Car> runs on the fixed step: put it inside <DrivePhysics>');
+  const { world, rapier } = useRapier();
   const rig = useCarRig();
   const sim = useMemo(() => {
     const { wheelFL, wheelFR, wheelRL, wheelRR } = rig.anchors;
@@ -168,10 +174,23 @@ export function Car({ wasm, spawn, inputs, ref, children }: { wasm: P60Exports; 
   }, [wasm, rig]);
   const mass = useMemo(() => chassisMass(sim), [sim]);
   const model = useMemo(() => twin(rig.root), [rig]);
+  // The lamps are made emissive on the drive twin only (its own cloned materials), before the first compile.
+  const lamps = useMemo(() => lightLamps(model), [model]);
   const wheels = useMemo(() => wheelNodes(model), [model]);
   const body = useRef<RapierRigidBody>(null);
   const view = useRef<Group>(null);
   const pose = useMemo<Poses>(() => ({ from: new Vector3(), fromTurn: new Quaternion(), to: new Vector3(), toTurn: new Quaternion() }), []);
+  // The car's contact shadow: one instance, written from the pose the car is drawn at (see `writeShadowPose`).
+  const shadow = useMemo(() => contactShadowMesh(1), []);
+  const size = useMemo(() => sizeOf(rig.bounds), [rig]);
+  // The car's drawn pose for its lamps' spill (CarLights reads it after this frame callback).
+  const shown = useMemo<LampPose>(() => ({ x: 0, y: 0, z: 0, ground: 0, forwardX: 0, forwardZ: 1 }), []);
+  const groundRay = useMemo(() => new rapier.Ray({ x: 0, y: 5, z: 0 }, { x: 0, y: -1, z: 0 }), [rapier]);
+
+  useEffect(() => {
+    trackShadow(shadow);
+    return () => releaseShadowMesh(shadow);
+  }, [shadow]);
 
   useEffect(() => () => releaseCar(model), [model]);
 
@@ -205,6 +224,30 @@ export function Car({ wasm, spawn, inputs, ref, children }: { wasm: P60Exports; 
     drawn.position.lerpVectors(pose.from, pose.to.copy(car.translation()), alpha);
     drawn.quaternion.slerpQuaternions(pose.fromTurn, pose.toTurn.copy(car.rotation()), alpha);
     poseWheels(wheels, sim.wheels);
+    // The shadow is drawn from this pose too, on the ground under it: the world's own query, with the vehicles passed.
+    const q = drawn.quaternion;
+    const at = drawn.position;
+    const forwardX = 2 * (q.x * q.z + q.w * q.y);
+    const forwardZ = 1 - 2 * (q.x * q.x + q.y * q.y);
+    groundRay.origin.x = at.x;
+    groundRay.origin.z = at.z;
+    const ground = world.castRayAndGetNormal(groundRay, 50, true, EXCLUDE_DYNAMIC);
+    const groundY = ground ? 5 - ground.timeOfImpact : 0;
+    const nx = ground ? ground.normal.x : 0;
+    const ny = ground ? ground.normal.y : 1;
+    const nz = ground ? ground.normal.z : 0;
+    // One instance always, even in the air: a faded one keeps the per-vehicle count exact.
+    const shadowAlpha = writeShadowPose(shadow.instanceMatrix.array as Float32Array, 0, at.x, at.y, at.z, forwardX, forwardZ, size, groundY, nx, ny, nz);
+    shadow.count = 1;
+    (shadow.instanceColor!.array as Float32Array)[0] = shadowAlpha;
+    shadow.instanceMatrix.needsUpdate = true;
+    shadow.instanceColor!.needsUpdate = true;
+    shown.x = at.x;
+    shown.y = at.y;
+    shown.z = at.z;
+    shown.ground = groundY;
+    shown.forwardX = forwardX;
+    shown.forwardZ = forwardZ;
   }, -1);
 
   // @react-three/rapier hands out the body only once it has made it, after this runs: read it when asked.
@@ -218,9 +261,11 @@ export function Car({ wasm, spawn, inputs, ref, children }: { wasm: P60Exports; 
       get object() {
         return view.current!;
       },
+      bounds: rig.bounds,
+      shadow,
       reset: (area) => restart((car) => resetCar(car, area)),
     }),
-    [sim],
+    [sim, rig, shadow],
   );
 
   return (
@@ -230,6 +275,10 @@ export function Car({ wasm, spawn, inputs, ref, children }: { wasm: P60Exports; 
       </RigidBody>
       {/* Runek batches meshes that hold still; the car's must stay its own. */}
       <Dynamic>
+        {/* The car's own contact shadow, in the world's frame (it stays on the road while the car leaves it). */}
+        <primitive object={shadow} />
+        {/* The lamps' spill is in the world's frame, from the car's drawn pose (not its pitched body). */}
+        <CarLights sim={sim} lamps={lamps} pose={shown} bounds={rig.bounds} />
         <group ref={view}>
           <primitive object={model} />
           {children}

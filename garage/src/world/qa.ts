@@ -1,11 +1,12 @@
-import { useThree } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import { useRapier } from '@react-three/rapier';
 import { useWorld } from '@runek/core';
 import { useEffect, useRef, type RefObject } from 'react';
-import type { BufferGeometry, Material, Mesh, Object3D } from 'three';
+import { Box3, Vector3, type BufferGeometry, type Material, type Mesh, type Object3D } from 'three';
 import { DRIVE_IO } from '../engine/p60';
 import { QA } from '../qa';
 import type { CarHandle } from './Car';
+import { beginShadowFrame, shadowStats, shadowSubmissions, type ShadowStats } from './components/ContactShadows';
 import { driveIo, place } from './carPhysics';
 
 /** What tests read from the drive world, as `window.garageWorld` (with `?qa`). */
@@ -26,6 +27,12 @@ export interface GarageWorldQa {
   ray: (o: [number, number, number], d: [number, number, number], max: number) => number | null;
   /** What the renderer drew last frame: draw calls and triangles. */
   render: () => { calls: number; triangles: number };
+  /** The vehicles' contact shadows (M3 V1): meshes, live instances, and what the last rendered frame actually submitted. */
+  shadows: () => ShadowStats & { draws: number; drawn: number };
+  /** The player's car's shadow instance (x, y, z, alpha), or null before it is written. */
+  carShadow: () => { x: number; y: number; z: number; alpha: number } | null;
+  /** The tail lamps' and the road just behind the car's screen positions (drawing-buffer pixels), for the pixel probe. */
+  lampScreens: () => { tail: [number, number]; tailBox: [number, number, number, number]; road: [number, number] } | null;
   /** Stands the car at (x, z), turned `yaw` about +y (0 faces +z), at rest. */
   placeCar: (x: number, z: number, yaw: number) => void;
 }
@@ -34,11 +41,18 @@ export interface GarageWorldQa {
 export function useWorldQa(car: RefObject<CarHandle | null>): void {
   const { world, rapier } = useRapier();
   const gl = useThree((state) => state.gl);
+  const camera = useThree((state) => state.camera);
   const hours = useWorld().time.hours;
   const time = useRef(hours);
+  const drawnShadows = useRef({ draws: 0, instances: 0 });
   useEffect(() => {
     time.current = hours;
   }, [hours]);
+  // Close the shadow meshes' renderer frame after the car and traffic have written their instances, before the draw.
+  useFrame(() => {
+    beginShadowFrame();
+    drawnShadows.current = shadowSubmissions();
+  });
   useEffect(() => {
     if (!QA) return;
     const hooks: GarageWorldQa = {
@@ -61,13 +75,61 @@ export function useWorldQa(car: RefObject<CarHandle | null>): void {
       programs: () => gl.info.programs?.length ?? 0,
       ray: (o, d, max) => world.castRay(new rapier.Ray({ x: o[0], y: o[1], z: o[2] }, { x: d[0], y: d[1], z: d[2] }), max, true, undefined, undefined, undefined, car.current?.body)?.timeOfImpact ?? null,
       render: () => ({ calls: gl.info.render.calls, triangles: gl.info.render.triangles }),
+      shadows: () => ({ ...shadowStats(), draws: drawnShadows.current.draws, drawn: drawnShadows.current.instances }),
+      carShadow: () => {
+        const mesh = car.current?.shadow;
+        if (!mesh || mesh.count < 1) return null;
+        const m = mesh.instanceMatrix.array as Float32Array;
+        return { x: m[12]!, y: m[13]!, z: m[14]!, alpha: mesh.instanceColor ? (mesh.instanceColor.array as Float32Array)[0]! : 1 };
+      },
+      lampScreens: () => {
+        const root = car.current?.object;
+        const at = car.current?.body?.translation();
+        if (!root || !at) return null;
+        const project = (x: number, y: number, z: number): [number, number] => {
+          const point = new Vector3(x, y, z).project(camera);
+          return [(point.x * 0.5 + 0.5) * gl.domElement.width, (0.5 - point.y * 0.5) * gl.domElement.height];
+        };
+        // The tail-lamp assembly's own box (the meshes tagged by carLamps.ts), projected at its centre.
+        const box = new Box3();
+        let found = false;
+        root.traverse((object) => {
+          const mesh = object as Mesh;
+          if (!mesh.isMesh || mesh.userData.lamp !== 'tail') return;
+          box.expandByObject(mesh);
+          found = true;
+        });
+        if (!found) return null;
+        const centre = box.getCenter(new Vector3());
+        const q = car.current!.body.rotation();
+        // The whole box on screen, so the probe can read the lamps themselves rather than the gap between them.
+        let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
+        for (const x of [box.min.x, box.max.x])
+          for (const y of [box.min.y, box.max.y])
+            for (const z of [box.min.z, box.max.z]) {
+              const [sx, sy] = project(x, y, z);
+              minX = Math.min(minX, sx);
+              minY = Math.min(minY, sy);
+              maxX = Math.max(maxX, sx);
+              maxY = Math.max(maxY, sy);
+            }
+        const forwardX = 2 * (q.x * q.z + q.w * q.y);
+        const forwardZ = 1 - 2 * (q.x * q.x + q.y * q.y);
+        const roadAt = (d: number): [number, number] => {
+          // Just behind the rear bumper (the bumper is about 2.2 m back), on the ground the shadow query finds.
+          const [x, z] = [at.x - forwardX * d, at.z - forwardZ * d];
+          const hit = world.castRay(new rapier.Ray({ x, y: 5, z }, { x: 0, y: -1, z: 0 }), 50, true, rapier.QueryFilterFlags.EXCLUDE_DYNAMIC);
+          return project(x, (hit ? 5 - hit.timeOfImpact : 0) + 0.02, z);
+        };
+        return { tail: project(centre.x, centre.y, centre.z), tailBox: [minX, minY, maxX, maxY] as [number, number, number, number], road: roadAt(2.5) };
+      },
       placeCar: (x, z, yaw) => car.current?.body && place(car.current.body, x, z, yaw),
     };
     Object.assign(window, { garageWorld: hooks });
     return () => {
       delete (window as { garageWorld?: GarageWorldQa }).garageWorld;
     };
-  }, [world, rapier, car, gl]);
+  }, [world, rapier, car, gl, camera]);
 }
 
 /**

@@ -18,6 +18,8 @@ import { packRoads } from './roads';
 import { servoStep } from './servo';
 import { F, HEADER, KINDS, STRIDE } from './snapshot';
 import type { Player, VehicleKind } from './sim';
+import { contactShadowMesh, releaseShadowMesh, trackShadow } from '../components/ContactShadows';
+import { EXCLUDE_DYNAMIC, writeShadowPose } from '../components/contactShadow';
 
 /** Vehicles the meshes have room for: above the largest target (80). */
 const CAPACITY = 96;
@@ -213,18 +215,21 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       models,
       heads: instanced(quad, glow, CAPACITY * 3),
       tails: instanced(quad, glow),
+      // One instanced mesh's worth of contact shadows under the traffic, from the poses drawn each frame.
+      shadows: contactShadowMesh(CAPACITY),
     };
   }, []);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    trackShadow(parts.shadows);
+    return () => {
       for (const mesh of [...Object.values(parts.models), parts.heads, parts.tails]) mesh.dispose();
       for (const mesh of Object.values(parts.models)) mesh.geometry.dispose();
       parts.heads.geometry.dispose();
+      releaseShadowMesh(parts.shadows);
       parts.body.dispose();
       parts.glow.dispose();
-    },
-    [parts],
-  );
+    };
+  }, [parts]);
 
   const state = useRef({
     client: null as ReturnType<typeof createTrafficClient> | null,
@@ -286,6 +291,7 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       state.current.client = null;
       state.current.count = 0;
       for (const mesh of [...Object.values(parts.models), parts.heads, parts.tails]) mesh.count = 0;
+      parts.shadows.count = 0;
     };
   }, [enabled, parts, area]);
   // Off puts every body to sleep (not on the world's closing, when the physics world is already gone).
@@ -459,6 +465,7 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
     const { client } = state.current;
     if (!client || client.state === 'failed') {
       for (const mesh of [...Object.values(parts.models), parts.heads, parts.tails]) mesh.count = 0;
+      parts.shadows.count = 0;
       state.current.count = 0;
       return;
     }
@@ -467,25 +474,60 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
     const used = { taxi: 0, bus: 0, hatchback: 0, sedan: 0, suv: 0 } as Record<ModelName, number>;
     let lights = 0;
     let glows = 0;
+    let shadows = 0;
     const dark = night.value;
     const head = 0.35 + 0.65 * dark;
     const tail = 0.3 + 0.4 * dark;
     const [hm, tm] = [parts.heads.instanceMatrix.array as Float32Array, parts.tails.instanceMatrix.array as Float32Array];
     const [hc, tc] = [parts.heads.instanceColor!.array as Float32Array, parts.tails.instanceColor!.array as Float32Array];
+    const sm = parts.shadows.instanceMatrix.array as Float32Array;
+    const sc = parts.shadows.instanceColor!.array as Float32Array;
+    // One ray, reused for every vehicle: the ground under it (the vehicles themselves are dynamic, and passed).
+    const groundRay = new rapier.Ray({ x: 0, y: 5, z: 0 }, { x: 0, y: -1, z: 0 });
     for (let i = 0; i < Math.min(count, CAPACITY); i++) {
       const at = HEADER + i * STRIDE;
       const kind = KINDS[out[at + F.kind]!]!;
       const { model, rgb } = lookOf(kind, out[at + F.variant]!, out[at + F.id]!);
       const mesh = parts.models[model];
       const n = used[model]++;
-      let [x, z, c, s] = [out[at + F.x]!, out[at + F.z]!, -Math.cos(out[at + F.yaw]!), -Math.sin(out[at + F.yaw]!)];
+      let x = out[at + F.x]!;
+      let z = out[at + F.z]!;
+      let c = -Math.cos(out[at + F.yaw]!);
+      let s = -Math.sin(out[at + F.yaw]!);
+      let up = 0;
       const slot = pools[kind].get(out[at + F.id]!);
       if (slot?.placed) {
-        const [p, q] = [slot.body.translation(), slot.body.rotation()];
-        const theta = 2 * Math.atan2(q.y, q.w);
-        [x, z, c, s] = [p.x, p.z, Math.cos(theta), Math.sin(theta)];
+        const p = slot.body.translation();
+        const q = slot.body.rotation();
+        // The body's yaw is the only rotation it has: its cos and sin straight from the quaternion, no atan2 round trip.
+        x = p.x;
+        z = p.z;
+        c = q.w * q.w - q.y * q.y;
+        s = 2 * q.w * q.y;
+        up = p.y;
       }
       write(mesh.instanceMatrix.array as Float32Array, n, x, 0, z, c, s);
+      // Its contact shadow, from this same pose (a bumped body's included), on the ground under it; one instance always.
+      groundRay.origin.x = x;
+      groundRay.origin.z = z;
+      const ground = world.castRayAndGetNormal(groundRay, 50, true, EXCLUDE_DYNAMIC);
+      const groundY = ground ? 5 - ground.timeOfImpact : 0;
+      const alpha = writeShadowPose(
+        sm,
+        shadows,
+        x,
+        up,
+        z,
+        s,
+        c,
+        SIZE[kind],
+        groundY,
+        ground ? ground.normal.x : 0,
+        ground ? ground.normal.y : 1,
+        ground ? ground.normal.z : 0,
+      );
+      sc[shadows * 3] = alpha;
+      shadows++;
       (mesh.instanceColor!.array as Float32Array).set(rgb, n * 3);
       const { head: h, tail: t, size } = LIGHTS[model];
       const braking = out[at + F.braking] === 1;
@@ -513,6 +555,9 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
     }
     parts.heads.count = glows;
     parts.tails.count = lights;
+    parts.shadows.count = shadows;
+    parts.shadows.instanceMatrix.needsUpdate = true;
+    parts.shadows.instanceColor!.needsUpdate = true;
     for (const mesh of [parts.heads, parts.tails]) {
       mesh.instanceMatrix.needsUpdate = true;
       mesh.instanceColor!.needsUpdate = true;
@@ -659,6 +704,7 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       ))}
       <primitive object={parts.heads} />
       <primitive object={parts.tails} />
+      <primitive object={parts.shadows} />
     </>
   );
 }
