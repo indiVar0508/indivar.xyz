@@ -153,7 +153,8 @@ test('the loading bar counts the view the world opened on, not an earlier prefet
   const portrait = await readySet(page, 412, 839);
   const landscape = await readySet(page, 839, 412);
   expect(landscape.length, 'landscape asks for more tiles than portrait').toBeGreaterThan(portrait.length);
-  // Every waterfront label the bar says, with how many of the landscape tiles had finished downloading when it said it.
+  // Every label the bar says from the waterfront on, with how many of the landscape tiles had finished downloading when
+  // it said it.
   await page.addInitScript((names: string[]) => {
     const w = window as W;
     const wanted = new Set(names);
@@ -165,7 +166,8 @@ test('the loading bar counts the view the world opened on, not an earlier prefet
         (performance.getEntriesByType('resource') as PerformanceResourceTiming[]).filter((entry) => /\/world\/mumbai\/tiles\/[^/]+\.glb$/.test(entry.name) && wanted.has(entry.name.split('/').at(-1)!.replace(/\.glb$/, '')) && entry.responseEnd > 0).length;
       garage.subscribe((state: { loadProgress: { label: string } }) => {
         const label = state.loadProgress.label;
-        if (label.startsWith('Waterfront')) w.__said.push({ label, fetched: fetched() });
+        const last = w.__said.at(-1);
+        if ((last || label.startsWith('Waterfront')) && last?.label !== label) w.__said.push({ label, fetched: fetched() });
       });
     };
     requestAnimationFrame(start);
@@ -183,8 +185,9 @@ test('the loading bar counts the view the world opened on, not an earlier prefet
   // The world is paused behind the garage's curtain until the covered frames (C1 fix 5, round 2), so the last of the
   // opening set can attach after readiness: wait until the bar has stopped saying new waterfront counts.
   await page.waitForTimeout(3_000);
-  const said = await page.evaluate(() => (window as W).__said as { label: string; fetched: number }[]);
-  console.log('[c1fixA] labels across the turn', JSON.stringify({ portrait: portrait.length, landscape: landscape.length, said }));
+  const all = await page.evaluate(() => (window as W).__said as { label: string; fetched: number }[]);
+  console.log('[c1fixA] labels across the turn', JSON.stringify({ portrait: portrait.length, landscape: landscape.length, said: all }));
+  const said = all.filter(({ label }) => label.startsWith('Waterfront'));
   expect(said.length, 'the bar named the waterfront').toBeGreaterThan(0);
   const parsed = said.map(({ label, fetched }) => {
     const match = /^Waterfront (\d+) of (\d+) tiles$/.exec(label);
@@ -196,10 +199,15 @@ test('the loading bar counts the view the world opened on, not an earlier prefet
   for (const step of parsed) expect(step.total, `"${step.label}" counted the landscape set`).toBe(landscape.length);
   // And it never says "N of N" before those N tiles are in (the pointer's own prefetch may have them all by then).
   expect(parsed.filter((step) => step.done >= step.total && step.done > step.fetched), 'none of "N of N" came before its tiles did').toEqual([]);
-  // The count only rises, and ends at every one of them.
+  // The count only rises, and ends at every one of them: "N of N", or the bar moves on to the next stage (it skips
+  // "N of N" when compiling has already reported) only once all N are in.
   const counts = parsed.map((step) => step.done);
   expect(counts, 'the count never went backwards').toEqual([...counts].sort((a, b) => a - b));
-  expect(parsed.at(-1)!.done).toBe(landscape.length);
+  const after = all[all.lastIndexOf(said.at(-1)!) + 1];
+  if (parsed.at(-1)!.done < landscape.length) {
+    expect(after, `the bar moved on from "${said.at(-1)!.label}"`).toBeDefined();
+    expect(after!.fetched, `"${after!.label}" came once every landscape tile was in`).toBe(landscape.length);
+  }
 });
 
 test('the world paints under the curtain while the keys wait for the reveal (C1 fix 5)', async ({ page }) => {
