@@ -217,21 +217,31 @@ describe('the traffic client’s clock at the reveal (C1 fix 4, round 2)', () =>
     expect(client.answer(4)).toBeUndefined();
   });
 
-  it('takes a flush of the newest step (an adoption’s answer) in that snapshot’s place: the blend and the clock go on', () => {
-    const { worker } = fake();
-    const client = createTrafficClient({ spawn: () => worker, seed: 1, now: () => 0 });
-    client.start(15, roads, roadInfo, spawnPose);
-    worker.emit({ type: 'ready' });
-    worker.emit({ type: 'snapshot', data: encode([car(1, 0)], 7) });
-    worker.emit({ type: 'snapshot', data: encode([car(1, 10)], 8) });
+  it('shows a flush of the newest step (an adoption) at once, and takes no clock sample from it', () => {
     const t = 1.4 * STEP_MS;
-    const between = client.blend(t).out[HEADER + F.x]!;
-    expect(between).toBeGreaterThan(0);
-    expect(between).toBeLessThan(10);
-    // The worker's flush after an adoption is of step 8 again: pushed as a new snapshot it would collapse the blend onto
-    // one step (every vehicle jumps to its newest pose for a frame) and pull the clock toward a late sample.
-    worker.emit({ type: 'snapshot', data: encode([car(1, 10)], 8, [[1, 1]]) });
-    expect(client.blend(t).out[HEADER + F.x]!).toBeCloseTo(between, 6);
-    expect(client.answer(1)).toEqual({ step: 8, ok: true });
+    const run = (flush: boolean) => {
+      const { worker } = fake();
+      const client = createTrafficClient({ spawn: () => worker, seed: 1, now: () => 0 });
+      client.start(15, roads, roadInfo, spawnPose);
+      worker.emit({ type: 'ready' });
+      worker.emit({ type: 'snapshot', data: encode([car(1, 0)], 7) });
+      worker.emit({ type: 'snapshot', data: encode([car(1, 10)], 8) });
+      let flushed = NaN;
+      if (flush) {
+        // The worker's flush after an adoption is of step 8 again, with the adopted vehicle where the body is: it shows
+        // at once, so the page's servo stops pulling the body back toward the lane it was shoved off.
+        worker.emit({ type: 'snapshot', data: encode([car(1, 12)], 8, [[1, 1]]) });
+        flushed = client.blend(t).out[HEADER + F.x]!;
+      }
+      worker.emit({ type: 'snapshot', data: encode([car(1, 20)], 9) });
+      return { flushed, next: client.blend(t + STEP_MS).out[HEADER + F.x]!, answer: client.answer(1) };
+    };
+    const withFlush = run(true);
+    expect(withFlush.flushed).toBe(12);
+    expect(withFlush.answer).toEqual({ step: 8, ok: true });
+    // The clock is where it would be without the flush: a late duplicate of step 8 is no sample of the sim's clock.
+    const without = run(false);
+    const offsetOf = (x: number, from: number) => x - from;
+    expect(offsetOf(withFlush.next, 12) / 8).toBeCloseTo(offsetOf(without.next, 10) / 10, 6);
   });
 });

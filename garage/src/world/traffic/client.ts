@@ -112,9 +112,10 @@ export function createTrafficClient({ spawn, seed, now: clock = () => performanc
               rebase = false;
             } else offset = offset === null ? sample : offset + (sample - offset) * OFFSET_SMOOTHING;
           } else if (at === newest) {
-            // The worker's flush after an adoption, of the step it already sent: it takes that snapshot's place, and it is
-            // no new sample of the clock (as a new snapshot it would collapse the blend onto one step for a frame).
-            blender.replace(data.data);
+            // The worker's flush after an adoption, of the step it already sent: it is shown at once (the blend holds the
+            // newest poses until the next step, so the adopted vehicle is where its body is and the servo stops pulling it
+            // back), but it is no new sample of the sim's clock.
+            blender.push(data.data);
           }
           step = at;
           for (const reply of answersOf(data.data)) answers.set(reply.id, { step: at, ok: reply.ok });

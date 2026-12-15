@@ -102,14 +102,6 @@ export function createBlender() {
       prev = curr = null;
       prevAt.clear();
     },
-    /**
-     * A newer copy of the newest snapshot's step (the worker's flush after an adoption) takes that snapshot's place, so
-     * the blend keeps its span instead of collapsing onto one step; a snapshot of another step is a push.
-     */
-    replace(snapshot: Float32Array): void {
-      if (curr && stepOf(snapshot) === stepOf(curr)) curr = snapshot;
-      else this.push(snapshot);
-    },
     push(snapshot: Float32Array): void {
       prev = curr;
       curr = snapshot;
