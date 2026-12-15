@@ -14,6 +14,7 @@ import { useCutoff } from './Cutoffs';
 import { LAMP_GROUPS } from './groups';
 import { awayAt, boundsAt, boundsOf, fogTierFor, frameView, haze, readyReach, type Bounds } from './haze';
 import { CAMERA_NEAR, openingTiles, startCamera } from './startView';
+import { started } from './startQa';
 import { bucketLamps, StreetLights, type LampState } from './components/StreetLights';
 import type { NightTier } from './night';
 import { lightWindows } from './windows';
@@ -140,7 +141,10 @@ function loadAreaJson(): Promise<AreaFile> {
   areaJson ??= tracked(async (signal) => {
     const file = (await (await fetched(`${ROOT}area.json?v=${AREA_VERSION}`, signal)).json()) as AreaFile;
     checkAreaVersion(file);
-    return file;
+    // S2's QA-only start override, applied here so everything below follows the candidate: the near and ready sets and the
+    // start camera (above), the car's spawn (DriveWorld) and the traffic, which seeds around the car. Without `?start=`
+    // this is the file itself, so production and the tests are unchanged.
+    return started(file);
   }).catch((error: unknown) => {
     areaJson = null;
     throw error;

@@ -103,8 +103,9 @@ export type SkyPreset = {
 export const GOLDEN_SUN = { azimuth: 285 * DEG, altitude: 7 * DEG };
 /** Day's sun: 40° up in the south-west. */
 export const DAY_SUN = { azimuth: 225 * DEG, altitude: 40 * DEG };
-/** The Night preset's moon: a waxing gibbous 11° up, ahead-left over the bay (M2 placed it at 357°, and it stays). */
-const NIGHT_MOON = { azimuth: 357 * DEG, altitude: 11 * DEG };
+/** The Night preset's moon: a waxing gibbous 11° up, ahead-left over the bay. S2 moved the opening view from 29° to
+ *  about 6° east of north, and the moon with it: 333° is the same 33° off the start's left, over open water. */
+const NIGHT_MOON = { azimuth: 333 * DEG, altitude: 11 * DEG };
 /** The sun the Night preset's moon is lit by: below the horizon, down in the west-south-west. */
 const NIGHT_SUN = { azimuth: 240 * DEG, altitude: -40 * DEG };
 

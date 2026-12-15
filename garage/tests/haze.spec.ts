@@ -62,8 +62,8 @@ const stopWatch = (page: Page) => page.evaluate(() => (window as unknown as Haze
 const carAt = (page: Page) => page.evaluate(() => (window as unknown as HazeQa).garageWorld.carPosition());
 
 /** Opens the drive with its hooks, and waits for the first frame and (unless asked not to) for every tile to have streamed in. */
-async function open(page: Page, quality: 'high' | 'low', settle = true): Promise<void> {
-  await page.goto(`./?qa&drive&quality=${quality}`);
+async function open(page: Page, quality: 'high' | 'low', settle = true, start?: string): Promise<void> {
+  await page.goto(`./?qa&drive&quality=${quality}${start ? `&start=${start}` : ''}`);
   await expect(page.locator('body')).toHaveAttribute('data-world-ready', 'true', { timeout: 150_000 });
   if (!settle) return;
   await expect
@@ -101,7 +101,9 @@ async function pick(page: Page, name: string): Promise<void> {
 test('nothing appears or disappears where the haze is under 80% opaque, and the budget holds on every frame of a 10 s drive', async ({ page }, testInfo) => {
   test.setTimeout(300_000);
   const phone = testInfo.project.name === 'phone';
-  await open(page, phone ? 'low' : 'high');
+  // The reference drive is the route the review measured, from M2's southern start (a QA start since S2 moved the
+  // default mid-bay, where the same 10 s crosses only 7 boundaries in view): this test is about the cutoffs, not the view.
+  await open(page, phone ? 'low' : 'high', true, 'a-today');
   const start = (await carAt(page))!;
   await startWatch(page);
   await page.keyboard.down('w');

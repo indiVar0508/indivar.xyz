@@ -34,6 +34,27 @@ async function open(page: Page, query = '?qa&drive&quality=low&traffic=off'): Pr
   return errors;
 }
 
+/** The promenade's width from the seaward kerb (tools/world/seaface.ts: PROMENADE_WIDTH), where the sitting wall's
+ *  collision face stands, and the car's plan (src/car/shots.ts) for what its footprint leaves before that face. */
+const PROMENADE_WIDTH = 8;
+const CAR_HALF_WIDTH = 0.93;
+const CAR_HALF_LENGTH = 2.25;
+
+/** How far along a ray a polyline is first crossed, or Infinity. */
+function rayDistanceToLine([ox, oz]: [number, number], [dx, dz]: [number, number], line: readonly [number, number][]): number {
+  let best = Infinity;
+  for (let i = 1; i < line.length; i++) {
+    const [a, b] = [line[i - 1]!, line[i]!];
+    const [ex, ez] = [b[0] - a[0], b[1] - a[1]];
+    const denom = dx * ez - dz * ex;
+    if (Math.abs(denom) < 1e-9) continue;
+    const t = ((a[0] - ox) * ez - (a[1] - oz) * ex) / denom;
+    const u = ((a[0] - ox) * dz - (a[1] - oz) * dx) / denom;
+    if (t >= 0 && u >= 0 && u <= 1) best = Math.min(best, t);
+  }
+  return best;
+}
+
 const bodies = (page: Page) => page.evaluate(() => (window as unknown as WorldQa).garageWorld.bodies());
 const position = async (page: Page) => (await page.evaluate(() => (window as unknown as WorldQa).garageWorld.carPosition()))!;
 const drive = async (page: Page) => (await page.evaluate(() => (window as unknown as WorldQa).garageWorld.carDrive()))!;
@@ -206,10 +227,16 @@ test('keeps the car on the road and the ground when driven flat out along Marine
 
 test('stops at the sea wall when steered hard left across the road, and does not pass through it', async ({ page }) => {
   const errors = await open(page);
-  const { spawn } = await area(page);
+  const world = await area(page);
+  const { spawn } = world;
   const [sx, , sz] = await position(page);
   const [fx, fz] = forward(spawn.heading);
-  // The sea is to the left: the wall is about 26 m from the start, past the road.
+  // The sea is to the left. The wall's collision face is the promenade's width out from the baked seaward kerb, so the
+  // expectation comes from the geometry at this start, and the car's footprint is how near its centre may get.
+  const leftDir: [number, number] = [fz, -fx];
+  const wallFace = rayDistanceToLine([sx, sz], leftDir, world.seaface.kerb) + PROMENADE_WIDTH;
+  const reach = Math.hypot(CAR_HALF_WIDTH, CAR_HALF_LENGTH);
+  expect(wallFace).toBeGreaterThan(PROMENADE_WIDTH);
   const left = (x: number, z: number) => (x - sx) * fz - (z - sz) * fx;
   let furthest = 0;
   await page.keyboard.down('w');
@@ -223,8 +250,9 @@ test('stops at the sea wall when steered hard left across the road, and does not
   }
   await page.keyboard.up('a');
   await page.keyboard.up('w');
-  expect(furthest).toBeGreaterThan(10);
-  expect(furthest).toBeLessThan(40);
+  // It reaches the wall (within the car's own footprint of its face) and never passes through it.
+  expect(furthest).toBeGreaterThan(wallFace - reach - 1);
+  expect(furthest).toBeLessThan(wallFace + 0.05);
   expect(errors).toEqual([]);
 });
 

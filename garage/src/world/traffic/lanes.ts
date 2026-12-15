@@ -3,7 +3,7 @@
 // distance become one junction. Every lane is trimmed back from its junctions and joined to the lanes leaving them by
 // a short connector lane (a quadratic Bezier, tangent to both), so vehicles never jump at a junction. Lanes never
 // connect against a one-way road and never U-turn unless the junction is a dead end.
-import { ROAD_CLASSES } from '../format';
+import { ROAD_CLASSES } from '../format.ts';
 
 /** The width of one lane, in metres. */
 export const LANE_WIDTH = 3.2;
@@ -41,6 +41,13 @@ export function laneLayout(
   width = Math.max(MIN_LANE_WIDTH, width);
   width = Math.min(fallback, width);
   return { width, forward: Math.min(forward, lanes), backward: Math.min(backward, lanes) };
+}
+
+/** How far (m) lane `index` lies to the LEFT of a road's centreline in a layout of `lanes` lanes `width` m apart:
+ *  one-way lanes are spread either side of the centreline, two-way forward lanes sit on its left. The spawn's lane
+ *  (src/world/lane.ts) and the traffic's own lanes both come from this one rule. */
+export function laneCentreOffset(lanes: number, width: number, dir: 0 | 1, index: number): number {
+  return dir === 1 ? ((lanes - 1) / 2 - index) * width : (lanes - index - 0.5) * width;
 }
 
 /** The left of a travel direction (dx, dz) on the ground: x east, z south. */
@@ -518,7 +525,7 @@ export function buildLanes(
     const halfWidth = stride > 4 ? (roadInfo[at + 4] || 0) / 10 : 0;
     const layout = laneLayout(halfWidth, roadInfo[at] === 1, wantForward, wantBackward, opts.laneWidth ?? LANE_WIDTH);
     const { width: laneWidth, forward: lanesForward, backward: lanesBackward } = layout;
-    const dir = layout.oneWay ? 1 : roadInfo[at];
+    const dir: 0 | 1 = layout.oneWay ? 1 : (roadInfo[at] as 0 | 1);
     const source = roads[road];
     const flat = new Float32Array(source.length * 2);
     for (let i = 0; i < source.length; i++) {
@@ -529,8 +536,7 @@ export function buildLanes(
     const to = endpointJunction[2 * k + 1];
 
     for (let index = 0; index < lanesForward; index++) {
-      const offset =
-        dir === 1 ? ((lanesForward - 1) / 2 - index) * laneWidth : (lanesForward - index - 0.5) * laneWidth;
+      const offset = laneCentreOffset(lanesForward, laneWidth, dir, index);
       add(road, index, cls, flat, false, offset, from, to);
     }
     if (dir === 0 && lanesBackward > 0) {
@@ -540,7 +546,7 @@ export function buildLanes(
         reversed[2 * i + 1] = flat[2 * (flat.length / 2 - 1 - i) + 1];
       }
       for (let index = 0; index < lanesBackward; index++) {
-        const offset = (lanesBackward - index - 0.5) * laneWidth;
+        const offset = laneCentreOffset(lanesBackward, laneWidth, 0, index);
         add(road, index, cls, reversed, true, offset, to, from);
       }
     }

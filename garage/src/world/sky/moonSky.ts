@@ -19,11 +19,12 @@ export type MoonSky = {
 };
 
 /**
- * The Night preset's moon: a waxing gibbous (0.8 lit), 11 degrees up in the north, over the bay (left of the road at the start). The start faces
- * north-north-east with the sea on the left, so a moon in the west-south-west would be behind the car; this one is in
- * the chase camera's view at the start. The sun it is lit by is down in the west-south-west.
+ * The Night preset's moon: a waxing gibbous (0.8 lit), 11 degrees up in the north-north-west, over the bay (left of the
+ * road at S2's start). The start faces about 6 degrees east of north with the sea on the left, so a moon in the
+ * west-south-west would be behind the car; this one is in the chase camera's view at the start. The sun it is lit by is
+ * down in the west-south-west.
  */
-const PRESET = { moon: { azimuth: 357 * RAD, altitude: 11 * RAD }, sun: { azimuth: 240 * RAD, altitude: -40 * RAD }, fraction: 0.8 };
+const PRESET = { moon: { azimuth: 333 * RAD, altitude: 11 * RAD }, sun: { azimuth: 240 * RAD, altitude: -40 * RAD }, fraction: 0.8 };
 
 /** The unit direction in the moon's own screen, x right and y up, of where `sun` (a direction) lies from `moon`. */
 function limbOf(moon: [number, number, number], sun: [number, number, number]): [number, number] {

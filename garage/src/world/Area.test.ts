@@ -8,6 +8,25 @@ import { decodeCollision, forward, tileName, trimesh, type Area } from './format
 
 const ROOT = resolve(import.meta.dirname, '../../public/world/mumbai');
 const area: Area = JSON.parse(readFileSync(resolve(ROOT, 'area.json'), 'utf8'));
+/** The promenade's width from the seaward kerb (tools/world/seaface.ts: PROMENADE_WIDTH). The sitting wall's collision
+ *  face is its inner edge, this far out from the kerb. */
+const PROMENADE_WIDTH = 8;
+/** The car's half-width and half-length (src/car/shots.ts: the lower body's plan), for what its footprint leaves. */
+const CAR_HALF_WIDTH = 0.93;
+const CAR_HALF_LENGTH = 2.25;
+
+/** How far from a point the nearest segment of a polyline runs. */
+function distanceToLine([x, z]: [number, number], line: readonly [number, number][]): number {
+  let best = Infinity;
+  for (let i = 1; i < line.length; i++) {
+    const [a, b] = [line[i - 1]!, line[i]!];
+    const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (length < 1e-9) continue;
+    const t = Math.max(0, Math.min(1, ((x - a[0]) * (b[0] - a[0]) + (z - a[1]) * (b[1] - a[1])) / (length * length)));
+    best = Math.min(best, Math.hypot(x - (a[0] + (b[0] - a[0]) * t), z - (a[1] + (b[1] - a[1]) * t)));
+  }
+  return best;
+}
 const collision = (i: number, j: number) => {
   const bytes = readFileSync(resolve(ROOT, `tiles/${tileName(i, j)}.col`));
   return decodeCollision(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
@@ -41,9 +60,15 @@ describe('the area in Rapier', () => {
     const [fx, fz] = forward(area.spawn.heading);
     const ahead = world.castRay(new RAPIER.Ray({ x, y: 0.5, z }, { x: fx, y: 0, z: fz }), 500, true);
     expect(ahead?.timeOfImpact).toBeGreaterThan(150);
-    // To the car's left is Back Bay: the sea wall, across the promenade, within 60 m.
+    // To the car's left is Back Bay: the sitting wall, across the promenade. Its collision face is the promenade's width
+    // out from the seaward kerb, so the expected distance comes from the baked kerb line, not a fixed metre count. The
+    // car's footprint (its half-width and half-length) is what can still stand on the road side of that face.
+    const kerb = distanceToLine([x, z], area.seaface.kerb);
+    const wallFace = kerb + PROMENADE_WIDTH;
     const left = world.castRay(new RAPIER.Ray({ x, y: 0.5, z }, { x: fz, y: 0, z: -fx }), 60, true);
-    expect(left?.timeOfImpact).toBeGreaterThan(10);
+    expect(left?.timeOfImpact).toBeGreaterThan(wallFace - 0.6);
+    expect(left?.timeOfImpact).toBeLessThan(wallFace + 0.6);
+    expect(left!.timeOfImpact - Math.hypot(CAR_HALF_WIDTH, CAR_HALF_LENGTH)).toBeGreaterThan(0);
     expect(left?.timeOfImpact).toBeLessThan(60);
   });
 });

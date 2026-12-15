@@ -1,0 +1,260 @@
+// The composition pass (M3 S2): with `?qa&classes` the drive draws its opening view in flat, opaque colours, one per class
+// of thing that can cover the frame — the water, the revetment, a foam band at the waterline, the promenade and its
+// sitting wall, the sky, and everything else — so what the opening view is made of can be counted rather than argued
+// about. Then `window.garageClasses.measure()` reads the frame back and reports each class's share of it.
+//
+// What the pass keeps and what it drops:
+// - Every mesh stays, so everything hides what it hides: these are the real occluders in the real places.
+// - No fog, no tone mapping and no lighting, so a class is one exact colour wherever it is drawn (the world's fog is
+//   unset each frame, and every material is swapped for an unlit one).
+// - The sea's waves are frozen: the ocean's shader, which displaces the water twice a second, is gone with the swap, so
+//   the surface is the flat plane at WATER_LEVEL and two measurements a second apart agree.
+// - Points and lines (the night's stars) are not meshes and cannot be an occluder, so they are hidden.
+//
+// The measurement draws the scene into its own NON-MULTISAMPLED render target before it reads the pixels back. The
+// screen's canvas is antialiased, and a pixel on the edge of two classes is a blend of their colours — a 50/50 promenade
+// red and revetment green pixel is (128, 128, 0), which is exactly foam yellow. A blended edge is not evidence of foam,
+// so only pixels whose colour is exactly a class's are counted; everything else is reported as `unclassified`.
+//
+// The pass restores what it changed when it unmounts: every mesh's material and visibility, the scene's background and
+// fog, the renderer's tone mapping, and it disposes its own flat materials.
+
+import { useFrame, useThree } from '@react-three/fiber'
+import { useEffect, useMemo, useRef } from 'react'
+import {
+  Color,
+  MeshBasicMaterial,
+  NoToneMapping,
+  ShaderMaterial,
+  WebGLRenderTarget,
+  type Material,
+  type Mesh,
+  type Object3D,
+  type Scene,
+  type WebGLRenderer,
+} from 'three'
+import { QA } from '../qa'
+import { WATER_LEVEL } from './format'
+
+/** The classes of the opening view: what can cover a pixel of it. */
+export type FrameClass = 'water' | 'revetment' | 'foam' | 'promenade' | 'sky' | 'other'
+export const FRAME_CLASSES: readonly FrameClass[] = ['water', 'revetment', 'foam', 'promenade', 'sky', 'other']
+
+/** A pixel that is not exactly one class's colour: an antialiased edge, or something the palette does not name. */
+export type CompositionClass = FrameClass | 'unclassified'
+export const COMPOSITION_CLASSES: readonly CompositionClass[] = [...FRAME_CLASSES, 'unclassified']
+export const UNCLASSIFIED = 'unclassified' as const
+
+/** Each class's flat colour, as sRGB bytes. Every channel is 0 or 255, so the colour survives any colour-space round
+ *  trip exactly and a pixel can be matched to its class without a threshold. */
+export const CLASS_COLOURS: Record<FrameClass, [number, number, number]> = {
+  water: [0, 0, 255],
+  revetment: [0, 255, 0],
+  foam: [255, 255, 0],
+  promenade: [255, 0, 0],
+  sky: [0, 255, 255],
+  other: [0, 0, 0],
+}
+
+/** How far (m) either side of the water's surface the foam band is drawn: the swash on the revetment, where the water meets
+ *  the stone. S1's revetment runs from the sitting wall's top (+0.75 m) down to 2 m under the water, so this is the band of
+ *  it the sea washes; checkpoint 2's tetrapods and foam take the class over. */
+export const FOAM_BAND = 0.5
+
+/** The class a material is drawn as: the sea's own shaders, the sky's, and the baked tiles' material names. */
+export function classOf(material: Material): FrameClass {
+  const uniforms = (material as ShaderMaterial).uniforms as Record<string, unknown> | undefined
+  // The Ocean's patch and its far plane: one shader, its own uniforms (src/world/runek/Ocean.tsx).
+  if (uniforms && 'uColorDeep' in uniforms) return 'water'
+  // three's Sky (src/world/runek/Sky.tsx): the dome behind everything.
+  if (uniforms && 'sunPosition' in uniforms) return 'sky'
+  // The sea face's own meshes (tools/world/seaface.ts, names from src/world/manifest.ts).
+  if (material.name === 'revetment') return 'revetment'
+  if (material.name === 'promenade' || material.name === 'wall') return 'promenade'
+  return 'other'
+}
+
+/** Whether the page asked for the composition pass (`?qa&classes`). */
+export function classesAsked(): boolean {
+  return QA && typeof location !== 'undefined' && new URLSearchParams(location.search).has('classes')
+}
+
+/** The flat materials the pass draws with: one a class, and the revetment's two-in-one (foam below, stone above). */
+export type Flat = { materials: Record<FrameClass, MeshBasicMaterial>; revetment: ShaderMaterial; background: Color }
+
+export function flatMaterials(): Flat {
+  const of = (colour: [number, number, number]) => new MeshBasicMaterial({ color: new Color().setRGB(colour[0] / 255, colour[1] / 255, colour[2] / 255), fog: false, toneMapped: false })
+  const materials = Object.fromEntries(FRAME_CLASSES.map((name) => [name, of(CLASS_COLOURS[name])])) as unknown as Record<FrameClass, MeshBasicMaterial>
+  // The revetment alone is two classes: the band the sea washes is drawn as foam, the rest as stone. Both colours are the
+  // palette's 0/1 sRGB bytes, so they come out exactly, without a colour-space conversion in the shader.
+  const foam = new Color().setRGB(...(CLASS_COLOURS.foam.map((v) => v / 255) as [number, number, number]))
+  const stone = new Color().setRGB(...(CLASS_COLOURS.revetment.map((v) => v / 255) as [number, number, number]))
+  const revetment = new ShaderMaterial({
+    uniforms: { uWater: { value: WATER_LEVEL }, uBand: { value: FOAM_BAND }, uFoam: { value: foam }, uStone: { value: stone } },
+    vertexShader: 'varying float vY; void main() { vY = (modelMatrix * vec4(position, 1.0)).y; gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0); }',
+    fragmentShader:
+      'uniform float uWater; uniform float uBand; uniform vec3 uFoam; uniform vec3 uStone; varying float vY;' +
+      'void main() { gl_FragColor = vec4(abs(vY - uWater) < uBand ? uFoam : uStone, 1.0); }',
+    fog: false,
+    toneMapped: false,
+  })
+  return { materials, revetment, background: new Color().setRGB(...(CLASS_COLOURS.sky.map((v) => v / 255) as [number, number, number])) }
+}
+
+/** The class a pixel's colour is, exactly: a blend of two class colours is not either of them and comes back null. */
+export function exactClass(r: number, g: number, b: number): FrameClass | null {
+  for (const name of FRAME_CLASSES) {
+    const [cr, cg, cb] = CLASS_COLOURS[name]
+    if (r === cr && g === cg && b === cb) return name
+  }
+  return null
+}
+
+/** The classes of a drawn frame's pixels (RGBA bytes), counted exactly; anything else is `unclassified`. */
+export function countClasses(pixels: Uint8Array): Record<CompositionClass, number> {
+  const counts = Object.fromEntries(COMPOSITION_CLASSES.map((name) => [name, 0])) as Record<CompositionClass, number>
+  for (let i = 0; i < pixels.length; i += 4) counts[exactClass(pixels[i]!, pixels[i + 1]!, pixels[i + 2]!) ?? UNCLASSIFIED]++
+  return counts
+}
+
+/** The same counts, cell by cell of a rows × cols grid, rows from the top of the picture down (the pixels come bottom up).
+ *  Each cell's shares are of that cell's OWN pixel count, so cells of unequal size (a portrait's rows) are comparable. */
+function cellsOf(pixels: Uint8Array, width: number, height: number, { rows, cols }: { rows: number; cols: number }): { rows: number; cols: number; shares: Record<CompositionClass, number>[] } {
+  const counts = COMPOSITION_CLASSES.map(() => new Float64Array(rows * cols))
+  const totals = new Float64Array(rows * cols)
+  for (let y = 0; y < height; y++) {
+    const row = rows - 1 - Math.min(rows - 1, Math.floor((y * rows) / height))
+    for (let x = 0; x < width; x++) {
+      const column = Math.min(cols - 1, Math.floor((x * cols) / width))
+      const i = (y * width + x) * 4
+      const cell = row * cols + column
+      const clazz = exactClass(pixels[i]!, pixels[i + 1]!, pixels[i + 2]!) ?? UNCLASSIFIED
+      counts[COMPOSITION_CLASSES.indexOf(clazz)]![cell]!++
+      totals[cell]!++
+    }
+  }
+  return {
+    rows,
+    cols,
+    shares: Array.from({ length: rows * cols }, (_, k) =>
+      Object.fromEntries(COMPOSITION_CLASSES.map((name, c) => [name, totals[k] ? (counts[c]![k] ?? 0) / totals[k]! : 0])) as Record<CompositionClass, number>,
+    ),
+  }
+}
+
+/** What the pass reports of the frame it drew. */
+export type FrameComposition = {
+  /** The drawing buffer the shares were counted on (pixels, and the device pixel ratio they were drawn at). */
+  width: number
+  height: number
+  dpr: number
+  /** Every pixel counted. */
+  pixels: number
+  /** Each class's share of the frame, 0 to 1, and its pixels. */
+  shares: Record<CompositionClass, number>
+  counts: Record<CompositionClass, number>
+  /** Meshes the pass drew flat. */
+  meshes: number
+  /** Each class's share of each cell of a rows × cols grid over the frame, row by row from the top: where in the frame
+   *  a class is, not only how much of it there is. */
+  cells: { rows: number; cols: number; shares: Record<CompositionClass, number>[] }
+}
+
+/** What the pass changed in the scene, so it can put it back. */
+export type SceneSave = { background: Scene['background']; fog: Scene['fog']; toneMapping: WebGLRenderer['toneMapping'] }
+/** An object's own material and visibility, saved when the pass swapped it. */
+export type Swap = { material: Material | null; visible: boolean }
+
+/**
+ * Swaps every mesh's material for its class's flat one, before each frame draws, and leaves the world's fog off and tone
+ * mapping unset. New meshes (a tile that streams in) are swapped as they arrive.
+ */
+export function applyFlat(scene: Scene, gl: Pick<WebGLRenderer, 'toneMapping'>, flat: Flat, swaps: Map<Object3D, Swap>, save: { current: SceneSave | null }): void {
+  if (!save.current) save.current = { background: scene.background, fog: scene.fog, toneMapping: gl.toneMapping }
+  scene.fog = null
+  gl.toneMapping = NoToneMapping
+  if (scene.background !== flat.background) scene.background = flat.background
+  scene.traverse((object) => {
+    if (swaps.has(object)) return
+    const mesh = object as Mesh
+    // Anything that isn't drawn as a mesh — the night's stars are Points — is no occluder and would only add noise.
+    if (!mesh.isMesh) {
+      if ((object as unknown as { isPoints?: boolean }).isPoints || (object as unknown as { isLine?: boolean }).isLine) {
+        swaps.set(object, { material: null, visible: object.visible })
+        object.visible = false
+      }
+      return
+    }
+    const material = mesh.material as Material
+    const clazz = classOf(material)
+    swaps.set(object, { material, visible: object.visible })
+    // The sky's dome is left alone and hidden: its component writes the preset into the mesh's own material every time the
+    // sun moves (runek/skyMesh.ts), which a flat material would not survive. Behind everything else, the frame's
+    // background draws the same class of sky in the same place.
+    if (clazz === 'sky') {
+      object.visible = false
+      return
+    }
+    mesh.material = clazz === 'revetment' ? flat.revetment : flat.materials[clazz]
+  })
+}
+
+/** Puts back every material, visibility, the background, the fog and the tone mapping, and disposes the flat materials. */
+export function restoreFlat(scene: Scene, gl: Pick<WebGLRenderer, 'toneMapping'>, flat: Flat, swaps: Map<Object3D, Swap>, save: { current: SceneSave | null }): void {
+  for (const [object, swap] of swaps) {
+    if (swap.material) (object as Mesh).material = swap.material
+    object.visible = swap.visible
+  }
+  swaps.clear()
+  if (save.current) {
+    scene.background = save.current.background
+    scene.fog = save.current.fog
+    gl.toneMapping = save.current.toneMapping
+    save.current = null
+  }
+  for (const material of Object.values(flat.materials)) material.dispose()
+  flat.revetment.dispose()
+}
+
+/** The composition pass: swaps the scene flat each frame, and measures it from its own non-antialiased target. */
+export function Classes() {
+  const gl = useThree((state) => state.gl)
+  const scene = useThree((state) => state.scene)
+  const camera = useThree((state) => state.camera)
+  const flat = useMemo(flatMaterials, [])
+  const swapped = useRef(new Map<Object3D, Swap>())
+  const saved = useRef<SceneSave | null>(null)
+
+  useFrame(() => applyFlat(scene, gl, flat, swapped.current, saved))
+
+  useEffect(() => {
+    if (!QA) return
+    const measure = (grid = { rows: 3, cols: 3 }): FrameComposition => {
+      applyFlat(scene, gl, flat, swapped.current, saved)
+      const width = gl.domElement.width
+      const height = gl.domElement.height
+      const pixels = new Uint8Array(width * height * 4)
+      // A render target of its own, with no multisampling: an antialiased edge would blend two classes' colours into a
+      // third class's exact colour (red + green = the foam's yellow), so the count is of exact pixels in a frame that has
+      // no antialiased edges at all.
+      const target = new WebGLRenderTarget(width, height, { depthBuffer: true, stencilBuffer: false, samples: 0 })
+      const previous = gl.getRenderTarget()
+      gl.setRenderTarget(target)
+      gl.render(scene, camera)
+      gl.readRenderTargetPixels(target, 0, 0, width, height, pixels)
+      gl.setRenderTarget(previous)
+      target.dispose()
+      const counts = countClasses(pixels)
+      const total = width * height
+      const shares = Object.fromEntries(COMPOSITION_CLASSES.map((name) => [name, total ? counts[name] / total : 0])) as Record<CompositionClass, number>
+      return { width, height, dpr: gl.getPixelRatio(), pixels: total, shares, counts, meshes: swapped.current.size, cells: cellsOf(pixels, width, height, grid) }
+    }
+    Object.assign(window, { garageClasses: { measure, classes: COMPOSITION_CLASSES, colours: CLASS_COLOURS } })
+    return () => {
+      delete (window as { garageClasses?: unknown }).garageClasses
+      restoreFlat(scene, gl, flat, swapped.current, saved)
+    }
+  }, [gl, scene, camera, flat])
+
+  return null
+}

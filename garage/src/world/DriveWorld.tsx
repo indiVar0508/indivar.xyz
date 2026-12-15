@@ -16,6 +16,7 @@ import { detailPolicy, OCEAN_SIZE, fogTierFor, setHaze } from './haze';
 import { CAMERA_NEAR } from './startView';
 import { HazeWatch } from './hazeWatch';
 import { CutoffPass } from './Cutoffs';
+import { Classes, classesAsked } from './composition';
 import { LampLights, createLampState, type LampState } from './components/StreetLights';
 import { Moon } from './components/Moon';
 import { mark } from './driveMarks';
@@ -216,6 +217,8 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
           <ToneMapping exposure={preset.exposure} />
           {/* Before anything compiles (the environment's first bake included): no synchronous shader checks off QA (G1 fix 9). */}
           <FastShaders />
+          {/* S2's composition pass (QA only): with `?classes`, the opening view in flat colours, to be counted. */}
+          {classesAsked() && <Classes />}
           {/* The sky's colour behind everything, and the fog's: Sky's own (attached to its wrapper, not the scene) leaves the canvas clear. */}
           <color attach="background" args={[preset.fog.color]} />
           {/* The environment the PBR materials reflect: one PMREM, baked before the first compile and kept. */}

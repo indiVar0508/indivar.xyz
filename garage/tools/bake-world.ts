@@ -20,7 +20,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { gunzipSync } from 'node:zlib'
-import { CREDIT, encodeCollision, forward, TILE, type Area } from '../src/world/format.ts'
+import { CREDIT, encodeCollision, forward, roadInfoOf, TILE, type Area } from '../src/world/format.ts'
 import type { WorldMesh } from '../src/world/manifest.ts'
 import { buildingWalls, extrudeBuildings, type Mesh } from './world/buildings.ts'
 import { edgeWalls, landPolygon, seaWall } from './world/coast.ts'
@@ -32,7 +32,7 @@ import { seaface, seaSideChain } from './world/seaface.ts'
 import { coverage, type Point, type Polyline } from './world/polygon.ts'
 import { AREA, placeOf, projection } from './world/project.ts'
 import { buildRoads } from './world/roads.ts'
-import { findSpawn } from './world/spawn.ts'
+import { DEFAULT_START, findSpawn } from './world/spawn.ts'
 import { areaJson } from './world/areaJson.ts'
 import { measured } from './world/measure.ts'
 import { clipByTile, clipToTiles, splitByTile, tileGlb } from './world/tiles.ts'
@@ -73,12 +73,9 @@ const portals = portalWalls(osm, proj, roads)
 const onRoad = coverage(roads.surfaces)
 const lamps = streetLamps(osm, proj, roads, footprints, land)
 
-const spawn = findSpawn(osm, proj)
-const [sx, , sz] = spawn.position
-const [fx, fz] = forward(spawn.heading)
-for (const d of [-HALF_CAR, 0, HALF_CAR]) {
-  if (!onRoad([sx + fx * d, sz + fz * d])) throw new Error(`the spawn on way ${spawn.way} is not on its road's surface ${d} m along it, at ${where([sx + fx * d, sz + fz * d])}`)
-}
+// The start's road position, before its lane is known: the measured carriageway's half-width is only read back from the
+// tiles below, and the traffic's lane layout needs it (spawn.ts). The final pose is resolved after `measured()`.
+const center = findSpawn(osm, proj, { way: DEFAULT_START.way, at: DEFAULT_START.at })
 
 // Every ring is checked to be simple and to turn its way before it is triangulated: buildings.ts checks the
 // buildings' outlines and courtyards as it makes them, and flat() the roads, markings and land.
@@ -175,7 +172,7 @@ const baked = {
     maxZ: round(Math.max(...edge.map((p) => p[1]))),
   },
   tiles: entries,
-  spawn: { position: [round(sx, 3), spawn.position[1], round(sz, 3)] as [number, number, number], heading: round(spawn.heading, 4) },
+  spawn: { position: [round(center.position[0], 3), center.position[1], round(center.position[2], 3)] as [number, number, number], heading: round(center.heading, 4) },
   roads: centrelines.map((line) => line.map(([x, z]): [number, number] => [round(x), round(z)])),
   roadInfo: roads.graph.edges.flatMap((edge) => [edge.dir, edge.lanesForward, edge.lanesBackward, edge.cls]),
   lamps: lamps.flatMap((lamp) => [round(lamp.x, 1), round(lamp.z, 1), round(lamp.yaw), lamp.kind]),
@@ -184,6 +181,17 @@ const baked = {
 }
 // The land masks and the roads' carriageway half-widths are read back from the tiles just written.
 const areaFile = measured(baked, OUT, 4)
+// The final start pose: the chosen lane's centre in the traffic's own layout on the MEASURED carriageway at the start's
+// road position. Now the measurement is known, so the spawned car and the traffic drive the same lane.
+const startRoad = nearestRoad(areaFile.roads, [center.position[0], center.position[2]])
+const road = roadInfoOf(areaFile, startRoad)
+const spawn = findSpawn(osm, proj, DEFAULT_START, { halfWidth: road.halfWidth / 10, oneWay: road.dir === 1, lanesForward: road.lanesForward, lanesBackward: road.lanesBackward })
+const [sx, , sz] = spawn.position
+const [fx, fz] = forward(spawn.heading)
+for (const d of [-HALF_CAR, 0, HALF_CAR]) {
+  if (!onRoad([sx + fx * d, sz + fz * d])) throw new Error(`the spawn on way ${spawn.way} is not on its road's surface ${d} m along it, at ${where([sx + fx * d, sz + fz * d])}`)
+}
+areaFile.spawn = { position: [round(sx, 3), spawn.position[1], round(sz, 3)], heading: round(spawn.heading, 4) }
 const json = areaJson(areaFile)
 writeFileSync(join(OUT, 'area.json'), json)
 
@@ -206,6 +214,22 @@ console.log(`${lamps.length} lamps: ${lampCounts[0]} necklace, ${lampCounts[1]} 
 console.log(`baked in ${((performance.now() - started) / 1000).toFixed(1)} s`)
 
 execFileSync('node', [join(root, 'tools/check-assets.ts')], { stdio: 'inherit' })
+
+/** The road whose centreline is nearest a point. */
+function nearestRoad(roads: [number, number][][], point: Point): number {
+  let best = { road: 0, d: Infinity }
+  roads.forEach((line, road) => {
+    for (let i = 1; i < line.length; i++) {
+      const [a, b] = [line[i - 1], line[i]]
+      const length = Math.hypot(b[0] - a[0], b[1] - a[1])
+      if (length < 1e-9) continue
+      const t = Math.max(0, Math.min(1, ((point[0] - a[0]) * (b[0] - a[0]) + (point[1] - a[1]) * (b[1] - a[1])) / (length * length)))
+      const d = Math.hypot(point[0] - (a[0] + (b[0] - a[0]) * t), point[1] - (a[1] + (b[1] - a[1]) * t))
+      if (d < best.d) best = { road, d }
+    }
+  })
+  return best.road
+}
 
 // Whether any segment of a way is in the road graph.
 function inGraph(id: number): boolean {

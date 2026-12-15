@@ -102,13 +102,15 @@ describe('day', () => {
 describe('night', () => {
   const preset = presetFor('night', istDate('2026-12-14', '21:00'));
 
-  it('keeps M2’s moon: ahead and to the left, low over the bay', () => {
+  it('keeps the moon ahead and to the left, low over the bay, for S2’s new start', () => {
     expect(preset.moon.visible).toBe(true);
-    // 357°: just west of north, which is 32° left of the start's 029° heading, so it is in the chase camera's view.
+    // 333°: S2 moved the start from 029° to about 006° east of north, and the moon with it, so it is again about 33° to
+    // the driver's left and its glitter path lies on water seen from the start.
     const azimuth = azimuthOf(preset.moon.direction);
-    expect(azimuth).toBeCloseTo(357, 0);
-    expect(offStart(azimuth)).toBeLessThan(0);
-    expect(Math.abs(offStart(azimuth))).toBeLessThan(60);
+    expect(azimuth).toBeCloseTo(333, 0);
+    const offNewStart = ((azimuth - 6.4 + 540) % 360) - 180;
+    expect(offNewStart).toBeLessThan(-20);
+    expect(offNewStart).toBeGreaterThan(-45);
     expect(preset.moon.direction[0]).toBeLessThan(0);
     expect(preset.moon.direction[2]).toBeLessThan(-0.5);
     const altitude = ALTITUDE(preset.moon.direction);

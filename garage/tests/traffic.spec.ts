@@ -1,5 +1,6 @@
 // Traffic on the road (plan M2 T2): the worker's vehicles around the car, the setting, the bump, and leaving and coming back.
 import { expect, test, type Page } from '@playwright/test';
+import { forward } from '../src/world/format';
 
 type TrafficQa = {
   garageTraffic: {
@@ -7,7 +8,7 @@ type TrafficQa = {
     target(): number;
     state(): string;
     workers(): { started: number; terminated: number };
-    nearest(): { distance: number } | null;
+    nearest(kind?: string, pick?: number): { distance: number; x: number; z: number; yaw: number; kind: string; id: number; speed: number } | null;
     distances(): number[];
     ahead(range?: number): number;
     carSpeed(): number;
@@ -38,6 +39,27 @@ const traffic = <T>(page: Page, read: (t: TrafficQa['garageTraffic']) => T) =>
 const count = (page: Page) => traffic(page, (t) => t.count());
 const workers = (page: Page) => page.evaluate(() => (window as unknown as TrafficQa).garageTrafficWorkers());
 const car = async (page: Page) => (await page.evaluate(() => (window as unknown as TrafficQa).garageWorld.carPosition()))!;
+
+/** The id of the nearest taxi ahead of the car along the baked spawn's heading: the one a bump test drives into. */
+async function aheadTaxi(page: Page): Promise<number> {
+  const { spawn } = (await (await page.request.get('world/mumbai/area.json')).json()) as { spawn: { heading: number } };
+  const [fx, fz] = forward(spawn.heading);
+  return page.evaluate(
+    ({ fx, fz }) => {
+      const car = (window as unknown as TrafficQa).garageWorld.carPosition();
+      if (!car) return -1;
+      for (let i = 0; i < 80; i++) {
+        const taxi = (window as unknown as TrafficQa).garageTraffic.nearest('taxi', i);
+        if (!taxi) break;
+        const [dx, dz] = [taxi.x - car[0], taxi.z - car[2]];
+        const d = Math.hypot(dx, dz);
+        if (d > 1e-6 && (dx * fx + dz * fz) / d > 0.2) return taxi.id;
+      }
+      return -1;
+    },
+    { fx, fz },
+  );
+}
 
 async function choose(page: Page, name: string): Promise<void> {
   const settings = page.getByRole('region', { name: 'Settings' });
@@ -123,7 +145,9 @@ test('driving into a taxi at 50 km/h shoves it and slows the car, which keeps ro
   await expect
     .poll(() => page.evaluate(() => { const a = (window as unknown as { garageArea: { attachedTiles(): number; totalTiles(): number } }).garageArea; return a.attachedTiles() === a.totalTiles(); }), { timeout: 120_000 })
     .toBe(true);
-  expect(await page.evaluate(() => (window as unknown as TrafficQa).garageTraffic.ram('taxi', 12, 13.9, -1, 420))).toBe(true);
+  const target = await aheadTaxi(page);
+  expect(target, 'a taxi ahead of the start').toBeGreaterThanOrEqual(0);
+  expect(await page.evaluate((id) => (window as unknown as TrafficQa).garageTraffic.ram('taxi', 12, 13.9, 1000 + id, 420), target)).toBe(true);
   // The recorder reads the car and the taxi after every physics step (not the page's frames, which a loaded machine drops).
   await expect.poll(() => traffic(page, (t) => t.recording().done), { timeout: 60_000 }).toBe(true);
   const { rows, id } = await traffic(page, (t) => t.recording());
@@ -152,8 +176,11 @@ test('a stopped taxi is bumped and the car keeps rolling for seconds after, with
   await expect
     .poll(() => page.evaluate(() => { const a = (window as unknown as { garageArea: { attachedTiles(): number; totalTiles(): number } }).garageArea; return a.attachedTiles() === a.totalTiles(); }), { timeout: 120_000 })
     .toBe(true);
-  // The slowest of the nearest taxis, one standing in the road (or at a dead end): a square hit at 50 km/h.
-  expect(await page.evaluate(() => (window as unknown as TrafficQa).garageTraffic.ram('taxi', 12, 13.9, -1, 600))).toBe(true);
+  // A taxi ahead of the start, one standing in the road (or at a dead end): a square hit at 50 km/h. An ahead taxi is
+  // chosen because the old slowest-of-six pick could be one on another carriageway from S2's mid-bay start.
+  const target = await aheadTaxi(page);
+  expect(target, 'a taxi ahead of the start').toBeGreaterThanOrEqual(0);
+  expect(await page.evaluate((id) => (window as unknown as TrafficQa).garageTraffic.ram('taxi', 12, 13.9, 1000 + id, 600), target)).toBe(true);
   await expect.poll(() => traffic(page, (t) => t.recording().done), { timeout: 90_000 }).toBe(true);
   const { rows } = await traffic(page, (t) => t.recording());
   const hit = rows.findIndex((row: Row) => row.touching.includes('car'));
@@ -161,9 +188,12 @@ test('a stopped taxi is bumped and the car keeps rolling for seconds after, with
   const before = rows[hit - 1]!.speed;
   // The car drives on, with nobody at the throttle, for ten seconds: a wall, a lamp post or a slow vehicle ahead are stops, and fair ones.
   // What may not happen is a stop in a tenth of a second against something that is not there: it loses half its speed within 6 steps.
-  const stops = rows.filter(
-    (row: Row, i: number) => i > hit + 15 && row.speed < rows[i - 6]!.speed * 0.5 && row.carTouching.some((t) => t !== 'static' && t !== 'lamp'),
-  );
+  // A stop against a real body is fair: a wall, a lamp post, or a traffic vehicle with a placed body (a shoved one may sit
+  // metres off its pose until the runner resets it at 20 m). What may not happen is a stop against something that is not
+  // there: a stale traffic body (its vehicle has no placed body), or any other collider. Placed traffic contacts read
+  // `traffic:<id>(off x,v y)`; stale ones read `traffic:<id>(stale)`.
+  const fair = (what: string) => what === 'static' || what === 'lamp' || (what.startsWith('traffic:') && what.includes('(off '));
+  const stops = rows.filter((row: Row, i: number) => i > hit + 15 && row.speed < rows[i - 6]!.speed * 0.5 && row.carTouching.some((t) => !fair(t)));
   console.log(`ROLL ${(before * 3.6).toFixed(1)} km/h before, dead stops ${JSON.stringify(stops.slice(0, 2).map((row: Row) => row.carTouching))}`);
   expect(stops).toEqual([]);
   expect((await traffic(page, (t) => t.bodies())).strays).toBe(0);

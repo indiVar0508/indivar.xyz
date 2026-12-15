@@ -7,7 +7,7 @@ import { NodeIO } from '@gltf-transform/core'
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions'
 import { MeshoptDecoder } from 'meshoptimizer'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { decodeCollision, forward, ROAD_CLASSES, TILE, tileName, WATER_LEVEL, type Area } from '../../src/world/format.ts'
+import { decodeCollision, forward, ROAD_CLASSES, roadInfoOf, TILE, tileName, WATER_LEVEL, type Area } from '../../src/world/format.ts'
 import { decodeLand } from '../../src/world/land.ts'
 import { PAVEMENT_HEIGHT } from './pavements.ts'
 import { isSimpleLine, PROMENADE_HEIGHT, PROMENADE_WIDTH, REVETMENT_WIDTH, seaface, seaSideChain as seaChainOf, seawardKerb, WALL_TOP, WALL_WIDTH } from './seaface.ts'
@@ -18,10 +18,14 @@ import { readOsm, type Osm } from './osm.ts'
 import { contains, coverage, distanceToSegment, type Point, type Polygon } from './polygon.ts'
 import { AREA, projection, type Projection } from './project.ts'
 import { buildRoads, type Roads } from './roads.ts'
-import { findSpawn, SPAWN_IN, START_WAY, type Spawn } from './spawn.ts'
+import { DEFAULT_START, findSpawn, SPAWN_IN, START_AT, START_WAY, type Spawn } from './spawn.ts'
+import { poseOf, STARTS } from '../../src/world/startQa.ts'
+import { LANE_WIDTH, measuredLane } from '../../src/world/lane.ts'
+import { buildLanes } from '../../src/world/traffic/lanes.ts'
 
 const SNAPSHOT = new URL('../../world/mumbai/osm/marine-drive-2026-11-28.osm.gz', import.meta.url)
 const OSM_LAMP = 13514277020
+const bakedArea: Area = JSON.parse(readFileSync(new URL('../../public/world/mumbai/area.json', import.meta.url), 'utf8'))
 
 let osm: Osm
 let proj: Projection
@@ -45,12 +49,26 @@ beforeAll(() => {
   footprints = buildingWalls(osm, proj, roads.graph.edges.map((e) => e.points))
   land = landPolygon(osm, proj)
   lamps = streetLamps(osm, proj, roads, footprints, land)
-  spawn = findSpawn(osm, proj)
+  // The committed area's start: its own measured carriageway gives findSpawn the lane layout the traffic drives.
+  const center = findSpawn(osm, proj, { way: DEFAULT_START.way, at: DEFAULT_START.at })
+  const info = roadInfoOf(bakedArea, nearestRoad([center.position[0], center.position[2]]))
+  spawn = findSpawn(osm, proj, DEFAULT_START, { halfWidth: info.halfWidth / 10, oneWay: info.dir === 1, lanesForward: info.lanesForward, lanesBackward: info.lanesBackward })
   onRoad = coverage(roads.surfaces)
 }, 180_000)
 
 const distanceToLine = (p: Point, line: Point[]) => Math.min(...line.slice(1).map((b, i) => distanceToSegment(p, line[i], b)))
 const angleBetween = (a: number, b: number) => Math.abs((((a - b + Math.PI) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2) - Math.PI)
+// The committed area's road nearest a point.
+function nearestRoad(point: Point): number {
+  let best = { road: 0, distance: Infinity }
+  bakedArea.roads.forEach((line, road) => {
+    let low = Infinity
+    for (let i = 1; i < line.length; i++) low = Math.min(low, distanceToSegment(point, line[i - 1], line[i]))
+    if (low < best.distance) best = { road, distance: low }
+  })
+  return best.road
+}
+
 // The direction a line of points runs, as a heading: 0 faces north (-z), see src/world/format.ts.
 const headingOf = (line: Point[]) => {
   const [a, b] = [line[0], line[line.length - 1]]
@@ -232,20 +250,54 @@ describe('street lamps', () => {
 })
 
 describe('the start', () => {
-  it("starts 25 m along way 22846055, facing along it", () => {
-    expect(START_WAY).toBe(22846055)
-    expect(SPAWN_IN).toBe(25)
+  it('starts in c-outer: 201 m along way 1136639105, in the lane by the sea-side kerb', () => {
+    expect(START_AT).toBe(201)
+    expect(DEFAULT_START).toEqual({ way: START_WAY, at: START_AT, lane: 'outer' })
     expect(spawn.way).toBe(START_WAY)
     const [x, y, z] = spawn.position
     expect(y).toBe(0.5)
-    expect(Math.hypot(x - 42.54, z - 1068.56)).toBeLessThan(0.1)
-    expect(Math.abs(spawn.heading - -0.5131)).toBeLessThan(0.01)
+    // The baked area's own spawn is the same pose (the bake resolves it from the same measured layout).
+    expect(Math.hypot(x - bakedArea.spawn.position[0], z - bakedArea.spawn.position[2])).toBeLessThan(0.01)
+    expect(Math.abs(spawn.heading - bakedArea.spawn.heading)).toBeLessThan(1e-4)
+    // Facing north up the bay: the way runs at about -6.4° from north.
+    expect(Math.abs(spawn.heading - -0.112)).toBeLessThan(0.01)
   })
 
-  it("faces within 10 degrees of the way's own direction", () => {
+  it("faces within 0.5 degrees of the way's local segment at the start, with no seaward yaw", () => {
     const way = osm.ways.find((w) => w.id === START_WAY)!
     const line = way.nodes.map(local)
-    expect(angleBetween(spawn.heading, headingOf(line.slice(0, 2)))).toBeLessThan((10 * Math.PI) / 180)
+    // The segment the start falls on, not the way's whole line.
+    let walked = 0
+    for (let i = 0; i + 1 < line.length; i++) {
+      const span = Math.hypot(line[i + 1]![0] - line[i]![0], line[i + 1]![1] - line[i]![1])
+      if (walked + span >= START_AT) {
+        const localHeading = headingOf([line[i]!, line[i + 1]!])
+        expect(angleBetween(spawn.heading, localHeading)).toBeLessThan((0.5 * Math.PI) / 180)
+        break
+      }
+      walked += span
+    }
+  })
+
+  it("stands on the traffic's own outer lane, within 0.1 m, and faces its local tangent within 0.5 degrees", () => {
+    const graph = buildLanes(bakedArea.roads, bakedArea.roadInfo);
+    let best = { d: Infinity, heading: 0, index: -1 };
+    for (const lane of graph.lanes) {
+      if (lane.connector) continue;
+      for (let i = 1; i < lane.points.length / 2; i++) {
+        const [a, b] = [i - 1, i];
+        const [ax, az, bx, bz] = [lane.points[2 * a]!, lane.points[2 * a + 1]!, lane.points[2 * b]!, lane.points[2 * b + 1]!];
+        const length = Math.hypot(bx - ax, bz - az);
+        if (length < 1e-9) continue;
+        const t = Math.max(0, Math.min(1, ((spawn.position[0] - ax) * (bx - ax) + (spawn.position[2] - az) * (bz - az)) / (length * length)));
+        const d = Math.hypot(spawn.position[0] - (ax + (bx - ax) * t), spawn.position[2] - (az + (bz - az) * t));
+        if (d < best.d) best = { d, heading: Math.atan2(-(bx - ax) / length, -(bz - az) / length), index: lane.index };
+      }
+    }
+    // The nearest lane is the one by the sea-side kerb (index 0), and the car stands on its centre.
+    expect(best.index).toBe(0);
+    expect(best.d).toBeLessThan(0.1);
+    expect(angleBetween(spawn.heading, best.heading)).toBeLessThan((0.5 * Math.PI) / 180);
   })
 
   it('stands on the road surface 2.25 m either side along its heading', () => {
@@ -262,6 +314,54 @@ describe('the start', () => {
     while (d <= 60 && landAt([x + left[0] * d, z + left[1] * d])) d += 1
     expect(d).toBeLessThanOrEqual(60)
     expect(landAt([x + left[0] * d, z + left[1] * d])).toBe(false)
+  })
+})
+
+// S2's candidate opening views: at its station on the sea face's kerb, each one stands in its lane of the sea-side
+// carriageway, and the way and the distance along it recorded with it (which stage 2 bakes) name the same spot.
+describe("S2's candidate opening views", () => {
+  it('names a way and a distance along it that stand where the kerb station puts it', () => {
+    for (const candidate of STARTS) {
+      const pose = poseOf(bakedArea, candidate)
+      expect(pose, `${candidate.id} has no road at its kerb station`).not.toBeNull()
+      const way = osm.ways.find((w) => w.id === candidate.way)
+      expect(way, `${candidate.id} names way ${candidate.way}, which is not in the snapshot`).toBeDefined()
+      const line = way!.nodes.map(local)
+      const near = nearestOn([pose!.position[0], pose!.position[2]], line)
+      expect(Math.abs(near.along - candidate.along), `${candidate.id} is ${near.along.toFixed(1)} m along way ${candidate.way}`).toBeLessThan(0.1)
+      // The measured carriageway at the candidate, and the traffic's lane layout on it.
+      const info = roadInfoOf(bakedArea, nearestRoad([pose!.position[0], pose!.position[2]]))
+      if (candidate.lane) {
+        const expected = measuredLane(info.halfWidth / 10, info.dir === 1, info.lanesForward, info.lanesBackward, candidate.lane)
+        // The side is positive to the right of the way's direction, and the lane's offset is left-positive: they cancel.
+        expect(near.side + expected.offset, `${candidate.id} is ${near.side.toFixed(2)} m across way ${candidate.way}`).toBeCloseTo(0, 1)
+      } else expect(Math.abs(near.side), `${candidate.id} is not on the centreline`).toBeLessThan(0.01)
+      // And findSpawn, with the same measured layout, places the same pose: the kerb station and the way name one point.
+      const found = findSpawn(osm, proj, { way: candidate.way, at: candidate.along, lane: candidate.lane ?? undefined }, { halfWidth: info.halfWidth / 10, oneWay: info.dir === 1, lanesForward: info.lanesForward, lanesBackward: info.lanesBackward })
+      expect(Math.hypot(pose!.position[0] - found.position[0], pose!.position[2] - found.position[2]), `${candidate.id} differs from findSpawn`).toBeLessThan(0.1)
+      expect(angleBetween(pose!.heading, found.heading), `${candidate.id} faces a different way from findSpawn`).toBeLessThan((0.5 * Math.PI) / 180)
+      expect(angleBetween(pose!.heading, headingOf(line)), `${candidate.id} does not face along way ${candidate.way}`).toBeLessThan((10 * Math.PI) / 180)
+      expect(onRoad([pose!.position[0], pose!.position[2]]), `${candidate.id} is not on the baked road surface`).toBe(true)
+      // And the sea is to the car's left, as it is at today's start.
+      const [fx, fz] = forward(pose!.heading)
+      const left: Point = [fz, -fx]
+      let d = 0
+      while (d <= 60 && landAt([pose!.position[0] + left[0] * d, pose!.position[2] + left[1] * d])) d += 1
+      expect(d, `${candidate.id} has no sea within 60 m to its left`).toBeLessThanOrEqual(60)
+    }
+  })
+
+  it('spreads them along the stretch, and keeps them in the lanes they name', () => {
+    const poses = STARTS.map((candidate) => poseOf(bakedArea, candidate)!)
+    const stations = STARTS.map((candidate) => candidate.kerb)
+    for (let i = 1; i < stations.length; i++) expect(stations[i]! - stations[i - 1]!).toBeGreaterThanOrEqual(0)
+    expect(stations[stations.length - 1]! - stations[0]!).toBeGreaterThan(1000)
+    for (let i = 0; i < poses.length; i++) {
+      for (let j = i + 1; j < poses.length; j++) {
+        const [a, b] = [poses[i]!.position, poses[j]!.position]
+        expect(Math.hypot(a[0] - b[0], a[2] - b[2]), `${STARTS[i]!.id} and ${STARTS[j]!.id}`).toBeGreaterThan(1)
+      }
+    }
   })
 })
 

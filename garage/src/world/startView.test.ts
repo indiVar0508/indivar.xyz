@@ -1,6 +1,6 @@
 // The opening view's tiles (M3 G2 fix 2), from the real area.json: the world is ready with what the start camera sees out
-// to the haze's hiding distance, not just the 300 m round the spawn that pre-dated the haze. The review's own example is
-// here: tile 0_2 misses the 300 m near set by 0.56 m, and its buildings show at 359 m through 46%-opaque fog.
+// to the haze's hiding distance, not just the 300 m round the spawn that pre-dated the haze. At S2's chosen start the
+// tile ahead that the near set misses is 0_-1; its buildings stand past the near set but inside the desktop's haze.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -29,17 +29,18 @@ describe('the opening view', () => {
     expect(camera.fov).toBe(60);
   });
 
-  it('holds tile 0_2, which the 300 m near set misses by half a metre', () => {
-    expect(near).not.toContain('0_2');
-    for (const [tier, aspect] of [['desktop', 1440 / 900], ['phone', 412 / 915]] as const) {
-      expect(opening(tier, aspect), tier).toContain('0_2');
+  it('holds a tile ahead that the 300 m near set misses', () => {
+    const added = opening('desktop', 1440 / 900).filter((name) => !near.includes(name));
+    expect(added).toContain('0_-1');
+    for (const [tier, aspect] of [['desktop', 1440 / 900], ['phone', 412 / 839]] as const) {
+      expect(opening(tier, aspect), tier).toContain('0_-1');
     }
   });
 
   it('reaches no further than the haze does, and never behind the camera', () => {
     const [x, , z] = area.spawn.position;
     const [fx, fz] = [-Math.sin(area.spawn.heading), -Math.cos(area.spawn.heading)];
-    for (const [tier, aspect] of [['desktop', 1440 / 900], ['phone', 412 / 915]] as const) {
+    for (const [tier, aspect] of [['desktop', 1440 / 900], ['phone', 412 / 839]] as const) {
       const reach = readyReach(tier);
       // Inside the haze: no further than the fog's end, or the night's own 450 where that is further (a phone's fog ends
       // at 400 m, and everything past it is opaque).
