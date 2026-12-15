@@ -12,7 +12,7 @@ type PresetQa = {
     /** The drawn scene: its fog is the one runek attached from the preset (G2 fix 7: this, not a constant, is the fog's type). */
     scene(): { fog: { isFog?: boolean; isFogExp2?: boolean; near: number; far: number; color: { getHexString(): string } } | null };
   };
-  garageArea: { attachedTiles(): number; totalTiles(): number };
+  garageArea: { attachedTiles(): number; totalTiles(): number; queue(): { queued: number; inFlight: number; ready: number } };
 };
 
 /** The preset a button name switches to, and the pinned clock Live reads (18:16 IST, the dusk the review measured). */
@@ -197,6 +197,9 @@ test('switches through all four presets mid-drive without linking a program, and
   // The program count is fixed before the switches start: nothing they do may link another.
   const before = await links(page);
   expect(before.length).toBeGreaterThan(0);
+  // L2: one shared material per tile family and one compile owner before the first frame, so a first visit to Night
+  // (which draws farther than the day presets) links nothing: every tile's program was already made against the final
+  // scene. `warmUpPanel` warms only the settings panel's own first paint.
   await warmUpPanel(page);
 
   for (const name of PRESETS) {
@@ -240,17 +243,10 @@ test('switches through all four presets on the production build without a frame 
   await page.evaluate(() => ((window as unknown as { __gl: { watch: boolean } }).__gl.watch = true));
   const before = await links(page);
   expect(before.length).toBeGreaterThan(0);
+  // L2: one shared material per tile family and one compile owner before the first frame, so a first visit to Night
+  // (which draws farther than the day presets) links nothing: every tile's program was already made against the final
+  // scene. `warmUpPanel` warms only the settings panel's own first paint.
   await warmUpPanel(page);
-  // One unmeasured pass through the presets first. Night (and Live after dark) draws farther than the day presets — a
-  // 5 km far plane and a wider detail range — so its first visit draws tiles that streamed in but were never drawn, and
-  // each tile still compiles its own materials on its first draw. That is task L2's to remove (one shared material per
-  // family, swapped in before a tile's first draw); until it lands, those programs link here, and the switches below
-  // measure only what a switch itself does. L2 removes this warm-up, so a first visit to Night must link nothing.
-  for (const name of PRESETS) {
-    await pick(page, name, false);
-    await page.waitForTimeout(1500);
-  }
-
   const speed = () => page.locator('.drive-speed b').innerText().then((text) => Number(text));
   for (const name of PRESETS) {
     // As with the hooks' run: reset onto the road, get rolling, then switch with W held.
@@ -270,5 +266,51 @@ test('switches through all four presets on the production build without a frame 
     expect(await speed(), `${name}: still moving`).toBeGreaterThan(8);
     await page.keyboard.up('w');
   }
+  expect(errors).toEqual([]);
+});
+
+test('a first visit to Night on desktop high links nothing, with streaming settled first', async ({ page }) => {
+  test.setTimeout(400_000);
+  test.skip(test.info().project.name !== 'desktop', 'the desktop high run is the tier phones do not get');
+  await page.clock.setFixedTime(new Date('2026-12-14T18:16:00+05:30'));
+  await page.addInitScript(HOOK);
+  const errors: string[] = [];
+  page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
+  page.on('pageerror', (error) => errors.push(error.message));
+  // `?qa` here is for the streaming/link hooks, and the tier is pinned high: this is the desktop path, not the phone's.
+  await page.goto('./?qa&quality=high&traffic=off');
+  await expect(page.locator('body')).toHaveAttribute('data-ready', 'true', { timeout: 150_000 });
+  await page.getByRole('button', { name: 'Drive out', exact: true }).click();
+  await expect(page.locator('.drive-dash')).toBeVisible({ timeout: 120_000 });
+  await expect(page.locator('body')).toHaveAttribute('data-world-ready', 'true', { timeout: 150_000 });
+  // Deterministically wait for streaming to finish: every tile attached and nothing queued, in flight or decoded.
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const area = (window as unknown as PresetQa).garageArea;
+          const queue = area.queue();
+          return area.totalTiles() > 0 && area.attachedTiles() === area.totalTiles() && queue.queued === 0 && queue.inFlight === 0 && queue.ready === 0;
+        }),
+      { timeout: 150_000 },
+    )
+    .toBe(true);
+  // The tiles' own first draws have uploaded their buffers: two frames is enough, no fixed streaming timeout.
+  await page.waitForTimeout(500);
+  const speed = () => page.evaluate(() => (window as unknown as PresetQa).garageWorld.carDrive()!.kmh);
+  await page.keyboard.press('r');
+  await page.keyboard.down('w');
+  await expect.poll(speed, { timeout: 20_000 }).toBeGreaterThan(15);
+  // The panel's own first paint is not the preset's cost; the default preset is Golden hour, so this is Night's first visit.
+  await warmUpPanel(page);
+  const at = await links(page);
+  await page.evaluate(() => ((window as unknown as { __gl: { watch: boolean } }).__gl.watch = true));
+  await pick(page, 'Night');
+  await page.waitForTimeout(1_500);
+  expect(await links(page), 'the first Night on high linked nothing').toEqual(at);
+  expect(await frames(page), 'at least 30 frames sampled').toBeGreaterThanOrEqual(30);
+  expect(await longestGap(page), 'no frame gap over 150 ms').toBeLessThan(150);
+  expect(await speed(), 'still moving').toBeGreaterThan(8);
+  await page.keyboard.up('w');
   expect(errors).toEqual([]);
 });

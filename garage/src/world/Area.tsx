@@ -399,9 +399,11 @@ export function Area({ streaming, focus, lights }: { streaming: boolean; focus: 
         setFailures(failures + 1);
       },
     });
+    // L2: the tile's materials are the shared world materials CompileWorld already compiled, so attaching compiles
+    // nothing new (and there is one compile owner: no compileAsync per tile here).
     const attach = createAttacher<Tile>(
       streamer,
-      (tile) => gl.compileAsync(tile.scene, camera, scene).then(() => undefined),
+      async () => undefined,
       (_, tile) => {
         setStreamed((now) => [...now, tile]);
         areaQa.attached++;

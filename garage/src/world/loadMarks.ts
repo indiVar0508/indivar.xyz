@@ -9,15 +9,11 @@
 import { mark } from './driveMarks';
 import { initialProgress, reduce, type LoadProgress, type LoadEvent, type StageEvent } from './loadProgress';
 
-/** How many compile batches the world waits for: the sky and sea, the tile the car starts on, and the rest of the scene. */
-const COMPILE_BATCHES = 3;
-
 /** This module is part of the drive's chunk: it is loaded. */
 mark('chunk');
 
 let trip = 0;
 let progress: LoadProgress = initialProgress(0);
-let batches = 0;
 const listeners = new Set<(progress: LoadProgress) => void>();
 /** The files that can arrive before a Drive out — the pointer's prefetch loads them — kept so a trip can say they are in. */
 const arrived = new Map<'map' | 'tile', StageEvent>();
@@ -51,15 +47,15 @@ export function loadEvent(event: StageEvent): void {
   tell();
 }
 
-/** The compile has begun: the graphics stage knows how many batches it waits for. */
-export function compileStarted(total = COMPILE_BATCHES): void {
-  loadEvent({ kind: 'compile', done: 0, total });
+/** One program family finished, of the work the graphics stage expects: "Graphics done of total". */
+export function compileProgram(done: number, total: number): void {
+  loadEvent({ kind: 'compile', done, total });
 }
 
-/** One compile batch finished, of the batches this trip expects. */
-export function compileBatch(total = COMPILE_BATCHES): void {
-  batches += 1;
-  loadEvent({ kind: 'compile', done: batches, total });
+/** One texture uploaded, of the work the graphics stage expects: it moves the same graphics bar, and marks itself. */
+export function textureUploaded(done: number, total: number): void {
+  loadEvent({ kind: 'compile', done, total });
+  mark(`texture:${done}`);
 }
 
 /**
@@ -68,7 +64,6 @@ export function compileBatch(total = COMPILE_BATCHES): void {
  */
 export function startTrip(): LoadProgress {
   trip += 1;
-  batches = 0;
   progress = initialProgress(trip);
   for (const event of arrived.values()) progress = reduce(progress, { ...event, trip } as LoadEvent);
   tell();

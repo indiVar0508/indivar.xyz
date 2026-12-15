@@ -1,14 +1,14 @@
 import { useFrame, useThree } from '@react-three/fiber';
 import { resolveWorldTime, useSun, World } from '@runek/core';
 import { Suspense, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ACESFilmicToneMapping, Object3D, SpotLight, type Group } from 'three';
+import { ACESFilmicToneMapping, Object3D, type Group } from 'three';
 import { audio } from '../audio/controller';
 import { engineLive } from '../audio/engineSound';
 import { DRIVE_IO, instantiateP60, P60_CONSTANT, p60Bytes } from '../engine/p60';
 import { FastShaders, ReleaseDfgLut } from '../dfgLut';
-import { QA } from '../qa';
+import { QA, pointLights } from '../qa';
 import type { Quality } from '../state/quality';
-import { abortLoads, Area, area, resetStreamFailures, setReadyTier, spawnTile, useArea, useStreamFailures, type Focus } from './Area';
+import { abortLoads, Area, area, resetStreamFailures, setReadyTier, useArea, useStreamFailures, type Focus } from './Area';
 import { cached } from './cached';
 import { Car, DrivePhysics, type CarHandle } from './Car';
 import { WATER_LEVEL } from './format';
@@ -19,11 +19,14 @@ import { CutoffPass } from './Cutoffs';
 import { LampLights, createLampState, type LampState } from './components/StreetLights';
 import { Moon } from './components/Moon';
 import { mark } from './driveMarks';
-import { compileBatch, compileStarted, loadEvent, startTrip, watchProgress } from './loadMarks';
+import { loadEvent, startTrip, watchProgress } from './loadMarks';
 import type { LoadProgress } from './loadProgress';
 import { lampLevel, liveHours, night, nightTier } from './night';
 import { DAY_FOG, envKey, presetFor, type FogTier, type SkyPreset } from './sky/presets';
 import { envBaker, type EnvBaker } from './sky/environment';
+import { ProgramInventory } from './programInventory';
+import { CompileWorld } from './CompileWorld';
+import { createCompileGate, type CompileGate } from './compileGate';
 import { windowLevel } from './windows';
 import { driveIo, STEP } from './carPhysics';
 import { ChaseCamera } from './ChaseCamera';
@@ -141,6 +144,8 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
   const [settingsOpen, setSettingsOpen] = useState(false);
   // One per visit to the world, so no finger held when it closed is still down when it opens again.
   const [touch] = useState(createTouch);
+  // L2: the world's one compile owner. WorldReady asks it to finish and waits for its first frame.
+  const [compileGate] = useState(createCompileGate);
   const [dash] = useState<Dash>(() => ({ kmh: 0, rpm: 0, gear: 0 }));
   const toggleCamera = useCallback(() => setSettings((settings) => ({ ...settings, camera: settings.camera === 'chase' ? 'bumper' : 'chase' })), []);
   const toggleSettings = useCallback(() => setSettingsOpen((open) => !open), []);
@@ -166,7 +171,10 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
   // a day rule left running on the night's fog would draw the whole city for as long as the ease takes.
   const detail = useMemo(() => detailPolicy(preset.dark, preset.fog, DAY_FOG[device.fog]), [preset, device]);
   useLayoutEffect(() => setHaze(detail), [detail]);
+  // The light-budget experiment (?pointLights=n): the pooled point lights, never part of the shipped look unless asked.
+  const [lightCount] = useState(() => pointLights() ?? tier.lights);
   const [lampState] = useState<LampState>(createLampState);
+  const compiled = useCallback(() => setStage((now) => (now === 'loading' ? 'compiled' : now)), []);
   const drawn = useCallback(() => {
     // L1: the first frame is drawn, and the load is at its end.
     loadEvent({ kind: 'frame' });
@@ -200,7 +208,7 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
           paused={stage === 'loading' || (stage === 'drawn' && !live)}
           lights={false}
           fog={preset.fog}
-          lightBudget={{ point: tier.lights, spot: 0 }}
+          lightBudget={{ point: lightCount, spot: 0 }}
           dpr={quality === 'high' ? [1, 1.5] : [0.75, 1]}
           preserveDrawingBuffer={QA}
         >
@@ -232,7 +240,8 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
           <Sea preset={preset} tier={device.fog} />
           <LampLights count={tier.lights} state={lampState} />
           <ReleaseDfgLut />
-          <EarlyCompile />
+          <ProgramInventory />
+          <CompileWorld gate={compileGate} />
           <DrivePhysics>
             <Suspense fallback={null}>
               {/* The camera first, then the city: both subscribe their per-frame work in mount order, and the fog's cutoffs
@@ -243,7 +252,7 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
               {/* The cutoffs run in one pass, after the camera has moved; the recorder after that, so it sees this frame's cutoffs (G2 fix 3). */}
               <CutoffPass />
               {QA && <HazeWatch />}
-              <WorldReady onCompiled={() => setStage((now) => (now === 'loading' ? 'compiled' : now))} onDrawn={drawn} onFailed={setFailure} />
+              <WorldReady gate={compileGate} onCompiled={compiled} onDrawn={drawn} onFailed={setFailure} />
             </Suspense>
           </DrivePhysics>
         </World>
@@ -259,58 +268,6 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
       )}
     </div>
   );
-}
-
-/**
- * Starts compiling shaders as soon as the canvas exists, while the files still download (R38 waits for the whole near
- * set otherwise): the sky and sea, then the materials of the tile the car starts on, once it has loaded. A stand-in
- * spotlight is in the scene as each compile starts, since the car's headlights change the programs of lit materials.
- * Whatever this misses, WorldReady compiles before the first frame.
- */
-function EarlyCompile() {
-  const { gl, scene, camera } = useThree();
-  useEffect(() => {
-    let mounted = true;
-    // L1: the compile has begun; each batch that finishes moves the loading bar's graphics stage.
-    compileStarted();
-    const compile = (object: Object3D, target?: Object3D) => {
-      // A world whose context is already lost (it is on its way out) has nothing to compile on.
-      if (gl.getContext().isContextLost()) return Promise.resolve();
-      const stand = new SpotLight();
-      scene.add(stand);
-      const done = gl.compileAsync(object, camera, target as typeof scene | undefined)
-        .catch(() => undefined)
-        .then(() => void compileBatch());
-      scene.remove(stand);
-      return done;
-    };
-    // The world's lights (runek's pool, and the streetlights' emitters) join the scene in this same commit, after this
-    // effect: compile once they have, or the programs of every lit material are made for another number of lights.
-    let frames = 0;
-    const withLights = () => {
-      if (!mounted) return;
-      if (!scene.getObjectByName('runek:lights') && frames++ < 30) return void requestAnimationFrame(withLights);
-      void compile(scene);
-    };
-    queueMicrotask(withLights);
-    spawnTile().then(
-      (tile) => void waitForLights(scene).then(() => void (mounted && compile(tile.scene, scene))),
-      () => undefined,
-    );
-    return () => {
-      mounted = false;
-    };
-  }, [gl, scene, camera]);
-  return null;
-}
-
-/** Resolves once runek's light pool is in the scene (or after a few frames, whatever the reason it isn't). */
-function waitForLights(scene: Object3D): Promise<void> {
-  return new Promise((resolve) => {
-    let frames = 0;
-    const check = () => (scene.getObjectByName('runek:lights') || frames++ >= 30 ? resolve() : void requestAnimationFrame(check));
-    check();
-  });
 }
 
 /** A number that goes up every minute while `on`: what makes Live's moon and dusk move. */
@@ -382,7 +339,7 @@ function SkyEnvironment({ preset }: { preset: SkyPreset }) {
   const { env, lightDirection } = preset;
   const key = envKey(preset);
   useLayoutEffect(() => {
-    // A layout effect, so the scene has its environment before EarlyCompile's compile starts.
+    // A layout effect, so the scene has its environment before CompileWorld's first compile starts.
     baker.current ??= envBaker(gl);
     scene.environmentIntensity = preset.environment;
     if (baked.current === key) return;
@@ -606,32 +563,38 @@ function LoadProgressReport({ onProgress }: { onProgress?: (progress: LoadProgre
 }
 
 /**
- * Mounted with the area and the car, so once both have loaded, while the world is still paused: compiles every shader
- * the scene needs off the main thread (KHR_parallel_shader_compile), which would otherwise stall the first frame for
- * seconds (R38), then waits for that first frame and tells the garage, and tests (`data-world-ready`), it has drawn.
+ * Mounted with the area and the car, so once both have loaded, while the world is still paused: tells L2's compile owner
+ * that every source is mounted, waits for it to drain (one family, then one texture, a frame), then waits for that first
+ * frame and tells the garage, and tests (`data-world-ready`), it has drawn.
  */
-function WorldReady({ onCompiled, onDrawn, onFailed }: { onCompiled: () => void; onDrawn: () => void; onFailed: (error: unknown) => void }) {
-  const { gl, scene, camera } = useThree();
+function WorldReady({ gate, onCompiled, onDrawn, onFailed }: { gate: CompileGate; onCompiled: () => void; onDrawn: () => void; onFailed: (error: unknown) => void }) {
   const first = useRef(true);
+  const queued = useRef<number | null>(null);
   useEffect(() => {
     let mounted = true;
-    gl.compileAsync(scene, camera)
-      .then(() => void (mounted && compileBatch()))
-      .then(
-        () => mounted && onCompiled(),
-        (error: unknown) => mounted && onFailed(error),
-      );
+    gate.requestComplete();
+    gate.done.then(
+      () => mounted && onCompiled(),
+      (error: unknown) => mounted && onFailed(error),
+    );
     return () => {
       mounted = false;
+      // The first frame's callback is queued before it runs: a world closed in between must not publish readiness for a
+      // canvas that is gone (and must not overwrite the next world's `worldReady`).
+      if (queued.current !== null) {
+        cancelAnimationFrame(queued.current);
+        queued.current = null;
+      }
       delete document.body.dataset.worldReady;
     };
-  }, [gl, scene, camera]);
+  }, [gate, onCompiled, onFailed]);
   useFrame(() => {
     // Not before traffic has its first snapshot (a few seconds at most), so the cars aren't seen to pop in.
     if (!first.current || !trafficGate.ready(performance.now())) return;
     first.current = false;
     // This frame's picture is drawn right after the callbacks: say so on the next.
-    requestAnimationFrame(() => {
+    queued.current = requestAnimationFrame(() => {
+      queued.current = null;
       document.body.dataset.worldReady = 'true';
       onDrawn();
     });

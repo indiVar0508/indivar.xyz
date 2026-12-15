@@ -4,7 +4,26 @@ import { useFrame } from '@react-three/fiber';
 import { CuboidCollider, Physics, RigidBody, useBeforePhysicsStep, useRapier, type RapierRigidBody } from '@react-three/rapier';
 import { Dynamic } from '@runek/core';
 import { createContext, use, useEffect, useImperativeHandle, useMemo, useRef, type ReactNode, type Ref } from 'react';
-import { Box3, BufferGeometry, Group, Mesh, Quaternion, Vector3, type InstancedMesh, type Material, type Object3D, type Texture } from 'three';
+import {
+  Box3,
+  BufferGeometry,
+  DataTexture,
+  DoubleSide,
+  FrontSide,
+  Group,
+  Mesh,
+  MeshPhysicalMaterial,
+  MeshStandardMaterial,
+  Quaternion,
+  SRGBColorSpace,
+  TextureSource,
+  Vector3,
+  type CompressedTexture,
+  type InstancedMesh,
+  type Material,
+  type Object3D,
+  type Texture,
+} from 'three';
 import { DRIVE_WHEEL_NODES, STEER_NODES } from '../car/manifest';
 import { useCarRig } from '../car/useCarRig';
 import type { P60Exports } from '../engine/p60';
@@ -80,19 +99,121 @@ function ownGeometry(source: BufferGeometry): BufferGeometry {
   return geometry;
 }
 
+/**
+ * A texture of the drive car's own, over the same image data. A KTX2 texture's mip chain starts one level down, but only
+ * for a map whose base level is larger than 1024²: the seven smaller maps already fit and keep every level. The copy gets
+ * a Source of its own — assigning `image` on a shared Source would rewrite the garage's texture's dimensions while its
+ * mip chain stayed 2048² (the L2 bug: the garage's car then uploaded a mismatched texture). Only the mip byte arrays are
+ * shared; the garage's source, image and dimensions are never touched.
+ */
+export function ownTexture(source: Texture): Texture {
+  const copy = source.clone();
+  const compressed = source as CompressedTexture;
+  const mipmaps = compressed.mipmaps;
+  const base = mipmaps?.[0];
+  if (compressed.isCompressedTexture && mipmaps && mipmaps.length > 1 && base && Math.max(base.width, base.height) > 1024) {
+    const sliced = mipmaps.slice(1);
+    (copy as CompressedTexture).mipmaps = sliced;
+    // A Source of its own, over the same mip bytes: the garage's texture and this one no longer share dimensions.
+    copy.source = new TextureSource({ width: sliced[0]!.width, height: sliced[0]!.height });
+  }
+  // Already uploaded once from its source: this one is uploaded to the world's renderer (one mip down) before the first draw.
+  copy.version = Math.max(source.version, 1);
+  return copy;
+}
+
 /** A material of its own whose textures are its own too, over the same image data (a texture's source is shared). */
 function ownMaterial(source: Material, textures: Map<Texture, Texture>): Material {
   const material = source.clone();
   for (const [key, value] of Object.entries(material)) {
     const texture = value as Texture | null;
     if (!texture?.isTexture) continue;
-    if (!textures.has(texture)) {
-      const copy = texture.clone();
-      // Already uploaded once from its source: this one is uploaded to the world's renderer at its first draw.
-      copy.version = Math.max(texture.version, 1);
-      textures.set(texture, copy);
-    }
+    if (!textures.has(texture)) textures.set(texture, ownTexture(texture));
     (material as unknown as Record<string, Texture>)[key] = textures.get(texture)!;
+  }
+  return driveMaterial(material);
+}
+
+/**
+ * The drive car's shader-variant collapse (L2b): the garage's car keeps every material as prepared, but the drive twin
+ * gives materials that three would compile separately the same defines, so they share one program. The paint panels
+ * (`*-paint`, FrontSide — the hood already was, and its underside is the primer), the coated rims and the wing all get
+ * clear-coat, a base map (a white 1×1 fallback where the source had none) and the same sidedness. The untextured trim,
+ * the grille, the louvres, the tyres, the brake discs, the calipers and the hood's primer become one mapped Standard
+ * program. Each material is still its
+ * own object with its own uniforms; only the program they link is shared. The lamps (`blinn17`, `lambert14`, driven by
+ * emissiveIntensity) and the transparent parts stay separate, as the plan says.
+ */
+const PAINT = /-paint$/;
+const COATED = new Set(['blinn1', 'lambert7', 'blinn20']);
+const TRIM = new Set([
+  'lambert6',
+  'lambert10',
+  'material',
+  'tyre',
+  'breka',
+  'material_22',
+  'lambert1',
+  'Default_Material',
+  'blinn11',
+  'blinn21',
+  'lambert12',
+  'lambert13',
+  'lambert15',
+  '1_car_paint.005',
+  'primer',
+]);
+
+/** One white 1×1 base map, shared by every drive material that had no map: it adds USE_MAP, not a second upload. */
+let white: DataTexture | null = null;
+function whiteMap(): DataTexture {
+  if (!white) {
+    white = new DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    white.colorSpace = SRGBColorSpace;
+    white.needsUpdate = true;
+    white.name = 'drive-white';
+  }
+  return white;
+}
+
+/** A Physical material as a Standard one, for a source that has no clear coat of its own (lambert15's specular). */
+function asStandard(physical: MeshPhysicalMaterial): MeshStandardMaterial {
+  return new MeshStandardMaterial({
+    name: physical.name,
+    color: physical.color,
+    map: physical.map,
+    roughness: physical.roughness,
+    metalness: physical.metalness,
+    side: physical.side,
+    transparent: physical.transparent,
+    opacity: physical.opacity,
+    envMapIntensity: physical.envMapIntensity,
+  });
+}
+
+function driveMaterial(material: Material): Material {
+  const name = material.name;
+  if (PAINT.test(name)) {
+    const paint = material as MeshPhysicalMaterial;
+    paint.side = FrontSide;
+    paint.clearcoat = 1;
+    paint.map ??= whiteMap();
+    return paint;
+  }
+  if (COATED.has(name)) {
+    const coated = material as MeshPhysicalMaterial;
+    coated.side = FrontSide;
+    coated.clearcoat = Math.max(1, coated.clearcoat);
+    coated.map ??= whiteMap();
+    return coated;
+  }
+  if (TRIM.has(name)) {
+    const trim = material instanceof MeshPhysicalMaterial ? asStandard(material) : material;
+    if (trim instanceof MeshStandardMaterial) {
+      trim.map ??= whiteMap();
+      trim.side = DoubleSide; // every source trim material was double-sided
+    }
+    return trim;
   }
   return material;
 }
