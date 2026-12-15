@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { forward, TILE, tileName, type Area } from '../src/world/format';
+import { AREA_VERSION, forward, TILE, tileName, type Area } from '../src/world/format';
 import { decodeLand } from '../src/world/land';
 import { fogTierFor, readyReach } from '../src/world/haze';
 import { CAMERA_NEAR, openingTiles, startCamera } from '../src/world/startView';
@@ -844,7 +844,8 @@ test.describe('out of the door and back', () => {
     await expect(page.getByText('Couldn’t load Mumbai')).toBeVisible({ timeout: 120_000 });
     await expect(driveOutButton(page)).toBeEnabled();
     await expect(page.locator('canvas')).toHaveCount(1);
-    expect(asked[0]).toBe('?v=4');
+    // The request carries the version this code reads, so a cached older file is never paired with it.
+    expect(asked[0]).toBe(`?v=${AREA_VERSION}`);
     expect(errors.some((error) => error.includes('area.json is version 1'))).toBe(true);
     await page.unroute('**/world/mumbai/area.json*');
     await driveOut(page);

@@ -31,6 +31,8 @@ import { pavements } from './world/pavements.ts'
 import { seaface, seaSideChain } from './world/seaface.ts'
 import { coverage, type Point, type Polyline } from './world/polygon.ts'
 import { AREA, placeOf, projection } from './world/project.ts'
+import { medianPieces, medians } from './world/median.ts'
+import { roadCoords } from './world/roadFrame.ts'
 import { buildRoads } from './world/roads.ts'
 import { DEFAULT_START, findSpawn } from './world/spawn.ts'
 import { areaJson } from './world/areaJson.ts'
@@ -72,6 +74,9 @@ const edges = edgeWalls(osm, proj)
 const portals = portalWalls(osm, proj, roads)
 const onRoad = coverage(roads.surfaces)
 const lamps = streetLamps(osm, proj, roads, footprints, land)
+// The planted median between the sea-side and land-side carriageways, found by walking landward from the sea-side line
+// across each gap in the carriageway (median.ts).
+const planted = medianPieces(medians(seaSideChain(osm, proj), onRoad), onRoad)
 
 // The start's road position, before its lane is known: the measured carriageway's half-width is only read back from the
 // tiles below, and the traffic's lane layout needs it (spawn.ts). The final pose is resolved after `measured()`.
@@ -83,14 +88,19 @@ const reversed = (line: Polyline) => [...line].reverse()
 const inland = edges.map(reversed) // the edge walls keep the land on their left; these have it on their right
 const behind = portals.map(reversed) // portal walls face the road on their right; these have the tunnel there
 const edgeFaces = inland.map((line) => offset(line, BARRIER_THICKNESS)) // the edge barrier's land face
-const roadMesh = flat(roads.surfaces, ROAD_Y, 'a road surface', where)
+// The carriageway's own metres: s along the way, t across it, and metres from the kerb, baked into the geometry as `_ST`
+// (roadFrame.ts) for the concrete shader (src/world/surfaceMaterial.ts). The markings get the same coordinates, so their
+// wear follows the road's own.
+const frame = roadCoords(osm, roads, local)
+const stOf = (p: Point): [number, number, number] => frame(p)
+const roadMesh = flat(roads.surfaces, ROAD_Y, 'a road surface', where, stOf)
 // Pavements stop at the shore, at the barrier's land face, and at the area's edge (for a kerb that ends under the barrier).
 // The promenade takes over the seaward kerb along the stretch, so no 3 m pavement is laid there.
 const pavement = pavements(face.pavementKerbs, { roads: roads.surfaces, buildings: footprints, shore: [...face.boundary, ...edgeFaces, ...edges], aside: [face.promenadePlan] })
 const markingRings = roads.markings.map((marking) => marking.ring)
 const render: [WorldMesh, Mesh][] = [
   ['road', roadMesh],
-  ['marking', flat(markingRings, MARKING_Y, 'a lane marking', where)],
+  ['marking', flat(markingRings, MARKING_Y, 'a lane marking', where, stOf)],
   ['pavement', pavement.render],
   ['building', buildings.walls],
   ['roof', buildings.roofs],
@@ -163,7 +173,7 @@ const edge = Array.from({ length: 101 }, (_, k) => k / 100).flatMap((t) => {
 })
 const lines = (line: [number, number][]) => line.map(([x, z]): [number, number] => [round(x, 1), round(z, 1)])
 const baked = {
-  version: 4 as const,
+  version: 5 as const,
   tile: TILE,
   bounds: {
     minX: round(Math.min(...edge.map((p) => p[0]))),
@@ -176,6 +186,7 @@ const baked = {
   roads: centrelines.map((line) => line.map(([x, z]): [number, number] => [round(x), round(z)])),
   roadInfo: roads.graph.edges.flatMap((edge) => [edge.dir, edge.lanesForward, edge.lanesBackward, edge.cls]),
   lamps: lamps.flatMap((lamp) => [round(lamp.x, 1), round(lamp.z, 1), round(lamp.yaw), lamp.kind]),
+  median: planted.flatMap((piece) => [round(piece.x, 1), round(piece.z, 1), round(piece.yaw, 3), piece.kind, round(piece.width, 2), round(piece.length, 2)]),
   seaface: { kerb: lines(face.lines.kerb), wall: lines(face.lines.wall), revetment: lines(face.lines.revetment) },
   credit: CREDIT as typeof CREDIT,
 }
@@ -206,7 +217,7 @@ console.log(`${triangles} triangles drawn, ${collisionTriangles} for collision`)
 console.log(`drawn by material: ${Object.entries(byMaterial).map(([name, n]) => `${name} ${n}`).join(', ')}`)
 console.log(`largest tile ${biggest.i}_${biggest.j}: ${(biggest.bytes / MB).toFixed(2)} MB; most triangles ${densest.i}_${densest.j}: ${densest.triangles}`)
 console.log(`sea face: ${face.length.toFixed(0)} m from Nariman Point (ways ${face.ways.join(', ')}), kerb ${face.lines.kerb.length} points`)
-console.log(`${roads.graph.edges.length} roads, ${portals.length} tunnel portals walled off`)
+console.log(`${roads.graph.edges.length} roads, ${portals.length} tunnel portals walled off, ${planted.length} median pieces`)
 console.log(`spawn: way ${spawn.way} (${spawn.length.toFixed(0)} m), at x ${sx.toFixed(2)}, z ${sz.toFixed(2)} (${lat.toFixed(6)}, ${lon.toFixed(6)}), heading ${((spawn.heading * 180) / Math.PI).toFixed(1)}° anticlockwise from north`)
 const lampCounts = [0, 0, 0, 0]
 for (const lamp of lamps) lampCounts[lamp.kind]++

@@ -7,7 +7,8 @@
 // a triangle kilometres long.
 //
 // A tile's GLB has one mesh per material, merged, each on a node of the same name, with flat-shaded normals and no
-// UVs (shaders that need them use world x and z, so overlapping road polygons look the same). The colours are M1's
+// texture coordinates (shaders that need them use world x and z, so overlapping road polygons look the same). The road,
+// the markings, the pavements and the promenade also carry `_ST`, their own metres along and across the road (roadFrame.ts). The colours are M1's
 // plain stand-ins. Geometry is meshopt-compressed, as tools/build-drivetrain.ts does with the gltf-transform CLI; its
 // quantization grid is the whole tile's (16 bits, so under 1 cm for a tile), not each mesh's own, so the meshes that
 // share an edge (the promenade and the wall, the wall and the revetment) snap to it alike and leave no crack.
@@ -31,13 +32,15 @@ export const tileOf = (x: number, z: number): [i: number, j: number] => [Math.fl
  * its own square. The pieces meet exactly: an edge cut by the same tile line gives the same point from both triangles.
  */
 export function clipByTile(mesh: Mesh): Map<string, Mesh> {
-  const tiles = new Map<string, { positions: number[]; indices: number[] }>()
+  const tiles = new Map<string, { positions: number[]; indices: number[]; uvs?: number[] }>()
   const { positions, indices } = mesh
   for (let t = 0; t < indices.length; t += 3) {
-    const triangle = [0, 1, 2].map((k): V3 => {
-      const i = indices[t + k] * 3
-      return [positions[i], positions[i + 1], positions[i + 2]]
-    })
+    const corners = [0, 1, 2].map((k) => indices[t + k] * 3)
+    // A corner carries its own surface coordinates (roadFrame.ts) as the last three numbers, so a cut point's are
+    // interpolated exactly as its position is.
+    const corner = (i: number): number[] =>
+      mesh.uvs ? [positions[i], positions[i + 1], positions[i + 2], mesh.uvs![i], mesh.uvs![i + 1], mesh.uvs![i + 2]] : [positions[i], positions[i + 1], positions[i + 2]]
+    const triangle = corners.map(corner)
     const [xs, zs] = [triangle.map((p) => p[0]), triangle.map((p) => p[2])]
     const [i0, i1] = [Math.floor(Math.min(...xs) / TILE), Math.floor(Math.max(...xs) / TILE)]
     const [j0, j1] = [Math.floor(Math.min(...zs) / TILE), Math.floor(Math.max(...zs) / TILE)]
@@ -50,20 +53,24 @@ export function clipByTile(mesh: Mesh): Map<string, Mesh> {
         if (area3(piece) <= 1e-9) continue
         const key = tileName(i, j)
         let tile = tiles.get(key)
-        if (!tile) tiles.set(key, (tile = { positions: [], indices: [] }))
+        if (!tile) tiles.set(key, (tile = { positions: [], indices: [], ...(mesh.uvs ? { uvs: [] } : {}) }))
         const base = tile.positions.length / 3
-        for (const [x, y, z] of piece) tile.positions.push(x, y, z)
+        for (const p of piece) {
+          tile.positions.push(p[0], p[1], p[2])
+          if (tile.uvs) tile.uvs.push(p[3] ?? 0, p[4] ?? 0, p[5] ?? 0)
+        }
         for (let k = 1; k + 1 < piece.length; k++) tile.indices.push(base, base + k, base + k + 1)
       }
     }
   }
-  return new Map([...tiles].map(([key, t]) => [key, { positions: new Float32Array(t.positions), indices: new Uint32Array(t.indices) }]))
+  return new Map([...tiles].map(([key, t]) => [key, { positions: new Float32Array(t.positions), indices: new Uint32Array(t.indices), ...(t.uvs ? { uvs: new Float32Array(t.uvs) } : {}) }]))
 }
 
 type V3 = [number, number, number]
 
-// A triangle cut to a square in plan (Sutherland-Hodgman, x and z), its heights carried along the edges it is cut at.
-function clipTriangle(triangle: V3[], west: number, east: number, south: number, north: number): V3[] {
+// A triangle cut to a square in plan (Sutherland-Hodgman, x and z), its heights (and any further vertex numbers) carried
+// along the edges it is cut at.
+function clipTriangle<T extends number[]>(triangle: T[], west: number, east: number, south: number, north: number): T[] {
   let out = triangle
   for (const [at, bound, keep] of [
     [0, west, 1],
@@ -75,12 +82,12 @@ function clipTriangle(triangle: V3[], west: number, east: number, south: number,
     out = []
     before.forEach((p, k) => {
       const q = before[(k + 1) % before.length]
-      const [gp, gq] = [(p[at] - bound) * keep, (q[at] - bound) * keep]
+      const [gp, gq] = [(p[at]! - bound) * keep, (q[at]! - bound) * keep]
       const [inP, inQ] = [gp >= 0, gq >= 0]
       if (inP) out.push(p)
       if (inP === inQ) return
       const s = gp / (gp - gq)
-      out.push([p[0] + (q[0] - p[0]) * s, p[1] + (q[1] - p[1]) * s, p[2] + (q[2] - p[2]) * s])
+      out.push(p.map((v, n) => v + (q[n]! - v) * s) as T)
     })
     if (out.length < 3) return []
   }
@@ -88,7 +95,7 @@ function clipTriangle(triangle: V3[], west: number, east: number, south: number,
 }
 
 // A polygon's area in space: half the length of the vector sum of its corners' cross products (exact for a planar one).
-function area3(polygon: V3[]): number {
+function area3(polygon: number[][]): number {
   let [cx, cy, cz] = [0, 0, 0]
   for (let i = 0; i < polygon.length; i++) {
     const [a, b] = [polygon[i], polygon[(i + 1) % polygon.length]]
@@ -100,7 +107,7 @@ function area3(polygon: V3[]): number {
 }
 
 export function splitByTile(mesh: Mesh): Map<string, Mesh> {
-  const tiles = new Map<string, { positions: number[]; indices: number[]; remap: Map<number, number> }>()
+  const tiles = new Map<string, { positions: number[]; indices: number[]; remap: Map<number, number>; uvs?: number[] }>()
   const { positions, indices } = mesh
   for (let t = 0; t < indices.length; t += 3) {
     const corners = [indices[t], indices[t + 1], indices[t + 2]]
@@ -108,18 +115,19 @@ export function splitByTile(mesh: Mesh): Map<string, Mesh> {
     const z = corners.reduce((sum, i) => sum + positions[i * 3 + 2], 0) / 3
     const key = tileName(...tileOf(x, z))
     let tile = tiles.get(key)
-    if (!tile) tiles.set(key, (tile = { positions: [], indices: [], remap: new Map() }))
+    if (!tile) tiles.set(key, (tile = { positions: [], indices: [], remap: new Map(), ...(mesh.uvs ? { uvs: [] } : {}) }))
     for (const i of corners) {
       let j = tile.remap.get(i)
       if (j === undefined) {
         j = tile.positions.length / 3
         tile.remap.set(i, j)
         tile.positions.push(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2])
+        if (tile.uvs) tile.uvs.push(mesh.uvs![i * 3], mesh.uvs![i * 3 + 1], mesh.uvs![i * 3 + 2])
       }
       tile.indices.push(j)
     }
   }
-  return new Map([...tiles].map(([key, t]) => [key, { positions: new Float32Array(t.positions), indices: new Uint32Array(t.indices) }]))
+  return new Map([...tiles].map(([key, t]) => [key, { positions: new Float32Array(t.positions), indices: new Uint32Array(t.indices), ...(t.uvs ? { uvs: new Float32Array(t.uvs) } : {}) }]))
 }
 
 // Polygons cut along the tile edges, as simple counter-clockwise pieces by tile.
@@ -180,9 +188,13 @@ export async function tileGlb(meshes: Partial<Record<WorldMesh, Mesh>>): Promise
       .setAttribute('NORMAL', accessor('VEC3', normals(mesh)))
       .setIndices(accessor('SCALAR', indices))
       .setMaterial(material)
+    // The surface shader's own coordinates (roadFrame.ts): an application attribute, so meshopt's texture-coordinate
+    // quantisation never rounds a joint's metres away (`_ST` reads back as geometry.attributes._st).
+    if (mesh.uvs) primitive.setAttribute('_ST', accessor('VEC3', mesh.uvs))
     scene.addChild(document.createNode(name).setMesh(document.createMesh(name).addPrimitive(primitive)))
   }
-  await document.transform(meshopt({ encoder: MeshoptEncoder, level: 'medium', quantizationVolume: 'scene', quantizePosition: 16 }))
+  // `_ST` is a generic attribute: 16 bits of it keep a joint's metres to 4 mm across a tile (12 would be 6 cm).
+  await document.transform(meshopt({ encoder: MeshoptEncoder, level: 'medium', quantizationVolume: 'scene', quantizePosition: 16, quantizeGeneric: 16 }))
   return io.writeBinary(document)
 }
 

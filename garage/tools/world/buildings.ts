@@ -32,6 +32,7 @@ import { AREA, placeOf, type Area, type Projection } from './project.ts'
 export interface Mesh {
   positions: Float32Array // x, y, z per vertex
   indices: Uint32Array // three per triangle
+  uvs?: Float32Array // three per vertex: the surface shader's s, t and metres from the kerb (roadFrame.ts), on the meshes that carry them
 }
 
 export interface BuildingMeshes {
