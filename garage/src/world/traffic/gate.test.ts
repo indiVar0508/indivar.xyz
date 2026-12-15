@@ -24,4 +24,17 @@ describe('the traffic gate on the world being ready', () => {
     gate.begin(2500);
     expect(gate.ready(3000)).toBe(true);
   });
+  it('a fresh wait after a timed-out one begins uncapped (C1 fix 7)', () => {
+    const gate = createGate(3000);
+    gate.begin(0);
+    expect(gate.ready(3001)).toBe(true);
+    expect(gate.timedOut()).toBe(true);
+    // Traffic went away (the world closed) and a new trip waits again: its own cap has not passed, so it is not capped.
+    gate.release();
+    gate.begin(10_000);
+    expect(gate.timedOut()).toBe(false);
+    expect(gate.ready(10_500)).toBe(false);
+    gate.release();
+    expect(gate.timedOut()).toBe(false);
+  });
 });

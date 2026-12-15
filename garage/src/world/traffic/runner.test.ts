@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { Area } from '../format';
 import { buildLanes } from './lanes';
 import { createRunner, STEP_MS } from './runner';
-import { decode } from './snapshot';
+import { answersOf, decode } from './snapshot';
 
 const area: Area = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../../public/world/mumbai/area.json'), 'utf8'));
 const graph = buildLanes(area.roads, area.roadInfo);
@@ -69,5 +69,24 @@ describe('the traffic runner (what the worker runs)', () => {
     const after = decode(snap).find((v) => v.id === vehicle!.id)!;
     expect(Math.hypot(after.x - vehicle!.x, after.z - vehicle!.z)).toBeLessThan(2);
     expect(after.speed).toBeLessThan(3);
+  });
+
+  it('answers an adoption in the snapshot after the ask, once, and says so when it refuses (C1 fix 7, round 2)', () => {
+    const runner = createRunner(graph, 7, 15);
+    runner.setPlayer(player);
+    let snap = runner.advance(STEP_MS)!;
+    for (let i = 0; i < 5; i++) snap = runner.advance(STEP_MS) ?? snap;
+    const [vehicle] = decode(snap);
+    // Nothing is said until something is asked.
+    expect(answersOf(snap)).toEqual([]);
+    expect(runner.adopt(99999, { x: 0, z: 0, heading: 0, speed: 1 })).toBe(false);
+    expect(runner.adopt(vehicle!.id, { x: vehicle!.x, z: vehicle!.z, heading: vehicle!.yaw, speed: 1 })).toBe(true);
+    const next = runner.advance(STEP_MS)!;
+    // One answer a request, per vehicle id, in the snapshot after it: the page waits for the answer before asking again.
+    expect(answersOf(next).sort((a, b) => a.id - b.id)).toEqual([
+      { id: vehicle!.id, ok: true },
+      { id: 99999, ok: false },
+    ]);
+    expect(answersOf(runner.advance(STEP_MS)!)).toEqual([]);
   });
 });

@@ -92,7 +92,11 @@ export function createCompileScheduler(options: CompileSchedulerOptions): Compil
   const around = options.aroundCompile ?? (<T>(run: () => T): T => run());
   const hooks = options.hooks ?? {};
   const limit = options.parallel ? Math.max(1, Math.floor(options.limit ?? 1)) : 1;
-  const seen = new Set<string>();
+  // The keys handed to the renderer, under whatever name the source gave them (a material's uuid before it links, its
+  // program key after): each is submitted once, and the program's real key joins them when it resolves (C1 fix 6).
+  const submitted = new Set<string>();
+  // The program keys that have linked already: a later variant of one is not another step of the bar.
+  const linked = new Set<string>();
   let handle: number | null = null;
   let stopped = false;
   let started = false;
@@ -148,8 +152,10 @@ export function createCompileScheduler(options: CompileSchedulerOptions): Compil
     const keys = work.kind === 'program' ? (options.resolve?.(work) ?? []) : [];
     let duplicate = false;
     for (const key of keys) {
-      if (seen.has(key)) duplicate = true;
-      seen.add(key);
+      if (linked.has(key)) duplicate = true;
+      linked.add(key);
+      // Its real key is a submitted program too: what the source reports next must not hand it over again.
+      submitted.add(key);
     }
     if (duplicate) {
       // It was not a program of its own: take the step back off the bar, never below what has finished.
@@ -165,7 +171,7 @@ export function createCompileScheduler(options: CompileSchedulerOptions): Compil
   };
 
   const launch = (work: CompileWork): void => {
-    seen.add(work.key);
+    submitted.add(work.key);
     if (work.kind === 'program') {
       outstanding += 1;
       startedAt.set(work.key, clock());
@@ -185,6 +191,10 @@ export function createCompileScheduler(options: CompileSchedulerOptions): Compil
       fail(error);
       return;
     }
+    // three assigns the representative's `currentProgram` inside the synchronous part of compile/compileAsync, while the
+    // link it is waiting on is still outstanding. The key the source reports from the next frame on is therefore already
+    // known here: record it now, or a later frame with parallel capacity hands the same program over again (C1 fix 6).
+    if (work.kind === 'program') for (const key of options.resolve?.(work) ?? []) submitted.add(key);
     Promise.resolve(result).then(
       () => succeed(work),
       (error: unknown) => fail(error),
@@ -202,7 +212,7 @@ export function createCompileScheduler(options: CompileSchedulerOptions): Compil
     const unique: CompileWork[] = [];
     const here = new Set<string>();
     for (const work of options.next()) {
-      if (seen.has(work.key) || here.has(work.key)) continue;
+      if (submitted.has(work.key) || here.has(work.key)) continue;
       here.add(work.key);
       unique.push(work);
     }

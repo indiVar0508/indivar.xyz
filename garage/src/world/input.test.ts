@@ -112,6 +112,25 @@ describe('gamepad', () => {
     read(pad({}));
     expect(mergeInputs(k, read(pad({ 4: 1 })), t).shift).toBe(-1);
   });
+
+  it('a bumper pressed and let go behind the curtain leaves no shift pulse once it is cleared (C1 fix 5, round 2)', () => {
+    const read = createPad();
+    const k = createKeys(new EventTarget()).state;
+    const t = createTouch();
+    // Pressed and released while the world was covered: the pulse is queued in the pad's own state, untaken.
+    read(pad({ 5: 1 }));
+    read(pad({}));
+    // The reveal clears it: the first live step does not change gear.
+    read.clear();
+    expect(mergeInputs(k, read(pad({})), t).shift).toBe(0);
+    // A bumper already held at the reveal is taken as seen, so it must be let go and pressed again to shift.
+    const held = createPad();
+    held(pad({ 5: 1 }));
+    held.clear();
+    expect(mergeInputs(k, held(pad({ 5: 1 })), t).shift).toBe(0);
+    expect(mergeInputs(k, held(pad({})), t).shift).toBe(0);
+    expect(mergeInputs(k, held(pad({ 5: 1 })), t).shift).toBe(1);
+  });
 });
 
 describe('touch', () => {

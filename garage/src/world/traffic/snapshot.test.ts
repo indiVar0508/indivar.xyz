@@ -54,6 +54,17 @@ describe('interpolation between two snapshots', () => {
     return Array.from({ length: count }, (_, i) => decode(out.subarray(0, HEADER + count * STRIDE))[i]!);
   };
 
+  it('takes a newer copy of the newest step in its place, so the blend keeps its span (C1 fix A, round 3)', () => {
+    const b = createBlender();
+    b.push(encode([v({ x: 0 })], 7));
+    b.push(encode([v({ x: 10 })], 8));
+    b.replace(encode([v({ x: 12 })], 8));
+    expect(rows(b, 0.5)[0]!.x).toBe(6);
+    // A snapshot of a newer step is a push, as ever.
+    b.replace(encode([v({ x: 20 })], 9));
+    expect(rows(b, 0.5)[0]!.x).toBe(16);
+  });
+
   it('uses the only snapshot as it is until a second arrives', () => {
     const b = createBlender();
     b.push(encode([v({ x: 4 })]));

@@ -16,7 +16,7 @@ import { Color } from 'three';
 import { LIT_SHARE, nightFactor, PRESET_DARK } from '../night';
 import type { TimeOfDay } from '../ui/Settings';
 import { MUMBAI, skyDirection, sunPosition } from './moon';
-import { moonSky, type MoonSky } from './moonSky';
+import { moonSky, NIGHT_MOON, type MoonSky } from './moonSky';
 
 export type Vec3 = [number, number, number];
 
@@ -105,11 +105,12 @@ export type SkyPreset = {
 export const GOLDEN_SUN = { azimuth: 285 * DEG, altitude: 7 * DEG };
 /** Day's sun: 40° up in the south-west. */
 export const DAY_SUN = { azimuth: 225 * DEG, altitude: 40 * DEG };
-/** The Night preset's moon: a waxing gibbous 11° up, ahead-left over the bay. S2 moved the opening view from 29° to
- *  about 6° east of north, and the moon with it: 333° is the same 33° off the start's left, over open water. */
-const NIGHT_MOON = { azimuth: 333 * DEG, altitude: 11 * DEG };
+/** The Night preset's moon and the sun that lights it, in radians: the one constant moonSky.ts draws it from (C1 fix 9),
+ *  so the sky's moon and the light it throws can never point two ways. A waxing gibbous 11° up, ahead-left over open
+ *  water: S2 moved the opening view from 29° to about 6° east of north, and the moon with it (333°). */
+const NIGHT_MOON_AT = { azimuth: NIGHT_MOON.azimuth * DEG, altitude: NIGHT_MOON.altitude * DEG };
 /** The sun the Night preset's moon is lit by: below the horizon, down in the west-south-west. */
-const NIGHT_SUN = { azimuth: 240 * DEG, altitude: -40 * DEG };
+const NIGHT_SUN = { azimuth: NIGHT_MOON.sunAzimuth * DEG, altitude: NIGHT_MOON.sunAltitude * DEG };
 
 /**
  * The haze (G2). By day it is a bay-fog: it starts just past the near city and swallows the far shore, so the coast's curve
@@ -175,7 +176,7 @@ export const linear = (hex: string): Vec3 => {
 };
 
 /** The golden hour's moon: none in the sky (it is daylight), and it lights nothing. */
-const noMoon = (): MoonSky => ({ visible: false, direction: toward(NIGHT_MOON.azimuth, NIGHT_MOON.altitude), fraction: 0, limb: [1, 0], light: 0 });
+const noMoon = (): MoonSky => ({ visible: false, direction: toward(NIGHT_MOON_AT.azimuth, NIGHT_MOON_AT.altitude), fraction: 0, limb: [1, 0], light: 0 });
 
 const golden = (tier: FogTier): SkyPreset => {
   const direction = toward(GOLDEN_SUN.azimuth, GOLDEN_SUN.altitude);

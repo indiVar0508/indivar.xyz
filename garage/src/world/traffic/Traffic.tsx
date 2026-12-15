@@ -10,6 +10,7 @@ import type { CarHandle } from '../Car';
 import { STEP } from '../carPhysics';
 import { TRAFFIC_GROUPS } from '../groups';
 import { night } from '../night';
+import { askAdoption, adoptionIdle, resetAdoption, type Adoption } from './adoption';
 import { createTrafficClient, workerStats, type WorkerLike } from './client';
 import { trafficGate } from './gate';
 import { buildGeometry, BUS_GLOW, LIGHTS, lookOf, MASS, MODELS, SIZE, type ModelName } from './models';
@@ -42,8 +43,6 @@ const ADOPT_NEAR = 15;
 const ADOPT_AGAIN = 3;
 /** A body the car isn't near that is this many metres off its pose (the physics fell behind the sim's clock, or something else pushed it) is set back on it. */
 const SNAP_OFF = 3;
-/** Physics steps the page waits for the sim's answer to an adoption before it asks again (the servo goes on meanwhile). */
-const ADOPT_WAIT = 24;
 /** A body this many metres off its sim pose is put back on it (unless the car is there: it would be placed inside it). */
 const RESET_OFF = 20;
 
@@ -102,9 +101,23 @@ export interface GarageTrafficQa {
   pavement: (range?: number) => { vehicles: number; over: number; at: [number, string, number, number][] };
   /** Physics bodies in use now, and made over the page's life. */
   bodies: () => { active: number; made: number; strays: number };
+  /** The ground rays the last drawn frame cast, and the vehicles that have a placed body (only those need one). */
+  rays: () => { cast: number; placed: number };
+  /** Whether the world opened on the traffic gate's 3 s cap instead of the first snapshot (it never should). */
+  timedOut: () => boolean;
 }
 
-type Slot = { body: RapierRigidBody; placed: boolean; /** The physics step until which the sim is taking this body's pose in (see ADOPT_OFF). */ adopting: number; /** Adopted, and not yet back on its pose: it is let be pulled back by the servo, and adopted again only if shoved far again. */ adopted: boolean };
+/** The world's ground query result (what `castRayAndGetNormal` returns). */
+type GroundHit = ReturnType<ReturnType<typeof useRapier>['world']['castRayAndGetNormal']>;
+
+type Slot = {
+  body: RapierRigidBody;
+  placed: boolean;
+  /** Adopted, and not yet back on its pose: it is let be pulled back by the servo, and adopted again only if shoved far again. */
+  adopted: boolean;
+  /** The adoption asked for this slot: the sim step it is outstanding at, and the back-off after a refusal (C1 fix 7). */
+  adoption: Adoption;
+};
 /** The most any vehicle has been shoved off its sim pose since the last `ram` (m): QA reads it. */
 const shove = { max: 0, by: new Map<number, number[]>() };
 /** QA's record of a bump, the collider each traffic id has, the poses the bodies were driven to, and the resets. */
@@ -127,6 +140,11 @@ slot.body.setTranslation({ x: 0, y: -100, z: 0 }, false);
 const SIDES = [1, -1];
 /** Milliseconds the traffic's own callbacks have taken on the page's thread (QA reads it). */
 const spent = { frame: 0, step: 0, draw: 0 };
+/**
+ * The ground rays the last drawn frame cast, and the vehicles that had a placed body in it (C1 fix 8): a vehicle without
+ * a body is drawn at y = 0 on the ground, so it needs no ray, and the one `rapier.Ray` is reused for every cast.
+ */
+const rays = { cast: 0, placed: 0 };
 
 /** Column-major 4x4 for a pose turned `yaw` (the sim's heading) with the model's +z along forward(yaw), scaled (sx, sy, sz). */
 function write(m: Float32Array, i: number, x: number, y: number, z: number, c: number, s: number, sx = 1, sy = 1, sz = 1): void {
@@ -266,12 +284,17 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
         body,
       );
       state.current.made++;
-      const slot: Slot = { body, placed: false, adopting: 0, adopted: false };
+      const slot: Slot = { body, placed: false, adopted: false, adoption: adoptionIdle() };
       if (QA) madeSlots.push(slot);
       return slot;
     };
     return Object.fromEntries(KINDS.map((kind) => [kind, createPool(() => make(kind))])) as Record<VehicleKind, ReturnType<typeof createPool<Slot>>>;
   }, [world, rapier]);
+  // One ray for the traffic's life, reused for every vehicle's ground query (C1 fix 8): no per-frame allocation.
+  const groundRay = useMemo(() => new rapier.Ray({ x: 0, y: 5, z: 0 }, { x: 0, y: -1, z: 0 }), [rapier]);
+  // Where the car stands when the world opens: the worker seeds around it at once (C1 fix 3), so traffic is there at the
+  // reveal even if the compile has held every page frame since.
+  const spawnPose = useMemo<Player>(() => ({ x: area.spawn.position[0], z: area.spawn.position[2], heading: area.spawn.heading, speed: 0 }), [area]);
   // The worker: there while the target is above 0, and gone otherwise (and with the world).
   const enabled = target > 0;
   useEffect(() => {
@@ -282,7 +305,7 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
     });
     // The world isn't ready until traffic has its first snapshot (or a few seconds have passed): no cars pop in as it opens.
     trafficGate.begin(performance.now());
-    client.start(state.current.target, packRoads(area.roads), area.roadInfo);
+    client.start(state.current.target, packRoads(area.roads), area.roadInfo, spawnPose);
     client.setHold(!state.current.live);
     state.current.client = client;
     return () => {
@@ -293,7 +316,7 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       for (const mesh of [...Object.values(parts.models), parts.heads, parts.tails]) mesh.count = 0;
       parts.shadows.count = 0;
     };
-  }, [enabled, parts, area]);
+  }, [enabled, parts, area, spawnPose]);
   // Off puts every body to sleep (not on the world's closing, when the physics world is already gone).
   useEffect(() => {
     if (!enabled) for (const kind of KINDS) pools[kind].sync([], free);
@@ -306,7 +329,7 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
     state.current.client?.setHold(!live);
   }, [live]);
 
-  const player = useMemo<Player>(() => ({ x: 0, z: 0, heading: 0, speed: 0 }), []);
+  const player = useMemo<Player>(() => ({ ...spawnPose }), [spawnPose]);
   const ids = useMemo(() => ({ taxi: [] as number[], bus: [] as number[], car: [] as number[] }), []);
   // The worker has failed: nothing is placed or drawn from what it last said, and every body is let go.
   const failed = () => {
@@ -344,12 +367,10 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
     spent.frame += performance.now();
   }, -3);
 
-  const stepNo = useRef(0);
   useBeforePhysicsStep(() => {
     const { client } = state.current;
     if (!client || failed()) return;
     spent.step -= performance.now();
-    stepNo.current++;
     state.current.time += STEP * 1000;
     const { out, count } = client.blend(state.current.time);
     for (let i = 0; i < count; i++) {
@@ -371,24 +392,30 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
         slot.body.setLinvel({ x: -Math.sin(yaw) * speed, y: 0, z: -Math.cos(yaw) * speed }, true);
         slot.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
         slot.placed = true;
-        slot.adopting = 0;
         slot.adopted = false;
+        resetAdoption(slot.adoption);
         if (QA) owner.set(slot.body.collider(0).handle, out[at + F.id]!);
       } else {
         const [p, v, q, w] = [slot.body.translation(), slot.body.linvel(), slot.body.rotation(), slot.body.angvel()];
         const off = Math.hypot(p.x - x, p.z - z);
-        // Shoved by the car: the sim takes the body's place and speed on its lane (asked again, if it is still off its pose, after ADOPT_WAIT steps).
-        if (off < ADOPT_OFF / 2) slot.adopted = false;
-        if (stepNo.current >= slot.adopting && off > (slot.adopted ? ADOPT_AGAIN : ADOPT_OFF) && Math.hypot(p.x - player.x, p.z - player.z) < ADOPT_NEAR) {
+        // Shoved by the car: the sim takes the body's place and speed on its lane. One request a vehicle is outstanding at
+        // a time, and its answer comes back in the worker's next snapshot (C1 fix 7): the page asks again only once that
+        // answer is in, so however fast the physics runs a shove cannot cost a lane-graph scan a step. A refusal is not
+        // re-sent until the back-off has passed (a body the sim will not seat stays under the servo until then).
+        if (off < ADOPT_OFF / 2) {
+          slot.adopted = false;
+          resetAdoption(slot.adoption);
+        }
+        const apartCar = Math.hypot(p.x - player.x, p.z - player.z);
+        if (askAdoption(slot.adoption, client.step, client.answer(out[at + F.id]!), off, slot.adopted ? ADOPT_AGAIN : ADOPT_OFF, apartCar < ADOPT_NEAR)) {
           slot.adopted = true;
           // Heading by where it is going if it is going anywhere (the car can spin it right round), else by where it points.
           const going = Math.hypot(v.x, v.z);
           const heading = going > 2 ? Math.atan2(-v.x, -v.z) : 2 * Math.atan2(q.y, q.w) - Math.PI;
           client.adopt(out[at + F.id]!, { x: p.x, z: p.z, heading, speed: going });
-          slot.adopting = stepNo.current + ADOPT_WAIT;
           if (QA) bump.adopts++;
         }
-        if (off > SNAP_OFF && Math.hypot(p.x - player.x, p.z - player.z) >= ADOPT_NEAR) {
+        if (off > SNAP_OFF && apartCar >= ADOPT_NEAR) {
           slot.body.setTranslation({ x, y: 0, z }, true);
           slot.body.setLinvel({ x: -Math.sin(yaw) * speed, y: 0, z: -Math.cos(yaw) * speed }, true);
           continue;
@@ -467,6 +494,10 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       for (const mesh of [...Object.values(parts.models), parts.heads, parts.tails]) mesh.count = 0;
       parts.shadows.count = 0;
       state.current.count = 0;
+      // No traffic drawn, no ground rays cast: the counters are of the last drawn frame, and a trip with traffic off must
+      // not go on reporting the trip before it (C1 fix 7).
+      rays.cast = 0;
+      rays.placed = 0;
       return;
     }
     spent.draw -= performance.now();
@@ -482,8 +513,10 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
     const [hc, tc] = [parts.heads.instanceColor!.array as Float32Array, parts.tails.instanceColor!.array as Float32Array];
     const sm = parts.shadows.instanceMatrix.array as Float32Array;
     const sc = parts.shadows.instanceColor!.array as Float32Array;
-    // One ray, reused for every vehicle: the ground under it (the vehicles themselves are dynamic, and passed).
-    const groundRay = new rapier.Ray({ x: 0, y: 5, z: 0 }, { x: 0, y: -1, z: 0 });
+    // One ray for the whole page, reused for every placed vehicle: the ground under it (the vehicles themselves are
+    // dynamic, and passed). A vehicle with no body is on the ground already, so it costs no ray at all.
+    rays.cast = 0;
+    rays.placed = 0;
     for (let i = 0; i < Math.min(count, CAPACITY); i++) {
       const at = HEADER + i * STRIDE;
       const kind = KINDS[out[at + F.kind]!]!;
@@ -496,6 +529,7 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       let s = -Math.sin(out[at + F.yaw]!);
       let up = 0;
       const slot = pools[kind].get(out[at + F.id]!);
+      const placed = slot?.placed === true;
       if (slot?.placed) {
         const p = slot.body.translation();
         const q = slot.body.rotation();
@@ -508,9 +542,15 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       }
       write(mesh.instanceMatrix.array as Float32Array, n, x, 0, z, c, s);
       // Its contact shadow, from this same pose (a bumped body's included), on the ground under it; one instance always.
-      groundRay.origin.x = x;
-      groundRay.origin.z = z;
-      const ground = world.castRayAndGetNormal(groundRay, 50, true, EXCLUDE_DYNAMIC);
+      // Only a vehicle with a body can be off the ground: the rest are drawn at y = 0, on it.
+      let ground: GroundHit | null = null;
+      if (placed) {
+        rays.placed++;
+        groundRay.origin.x = x;
+        groundRay.origin.z = z;
+        ground = world.castRayAndGetNormal(groundRay, 50, true, EXCLUDE_DYNAMIC);
+        rays.cast++;
+      }
       const groundY = ground ? 5 - ground.timeOfImpact : 0;
       const alpha = writeShadowPose(
         sm,
@@ -684,6 +724,9 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
         return { vehicles, over: found.length, at: found };
       },
       shoves: () => [...shove.by].map(([id, v]) => [id, ...v.map((n) => Math.round(n * 10) / 10)]),
+      rays: () => ({ ...rays }),
+      /** Whether the traffic gate's cap, not its first snapshot, was what let the world open. */
+      timedOut: () => trafficGate.timedOut(),
       bodies: () => ({
         active: KINDS.reduce((n, k) => n + pools[k].active, 0),
         made: state.current.made,

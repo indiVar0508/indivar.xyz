@@ -17,8 +17,12 @@ let runner: ReturnType<typeof createRunner> | null = null;
 let havePlayer = false;
 let held = false;
 
-function start({ seed, roads, roadInfo }: Extract<ToWorker, { type: 'start' }>): void {
+function start({ seed, roads, roadInfo, player: spawn }: Extract<ToWorker, { type: 'start' }>): void {
   try {
+    // The baked spawn is the first word of where the player is: the sim seeds around it and sends its first snapshot
+    // before the page has drawn a frame (the compile can hold the world for seconds), so the world never waits on it.
+    player = spawn;
+    havePlayer = true;
     runner = createRunner(buildLanes(unpackRoads(roads), roadInfo), seed, target);
     runner.setPlayer(player);
     runner.hold(held);
@@ -47,7 +51,10 @@ scope.onmessage = ({ data }: MessageEvent<ToWorker>) => {
     runner?.hold(data.hold);
     held = data.hold;
   } else if (data.type === 'adopt') {
+    // Answered at once, in a snapshot of its own (C1 fix 7): the page holds one request a vehicle and waits for this.
     runner?.adopt(data.id, data.body);
+    const reply = runner?.flush();
+    if (reply) send({ type: 'snapshot', data: reply }, [reply.buffer]);
   } else if (data.type === 'target') {
     target = data.target;
     runner?.setTarget(target);

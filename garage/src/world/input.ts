@@ -144,14 +144,18 @@ const RIGHT_BUMPER = 5;
 /** The stick with its dead zone cut out and the rest stretched, so full deflection still gives 1. */
 const stick = (x: number) => (Math.abs(x) < DEAD_ZONE ? 0 : Math.sign(x) * Math.min((Math.abs(x) - DEAD_ZONE) / (1 - DEAD_ZONE), 1));
 
+/** Reads one gamepad each frame; `clear` drops a shift pulse it has queued (see createPad). */
+export type PadReader = ((pad: PadLike | null) => PadState | null) & { clear(): void };
+
 /**
  * A reader for one gamepad (standard mapping): call it each frame with the pad, or null when there is none. It keeps
- * its state, so a bumper press is seen once, and a pulse stays until mergeInputs takes it.
+ * its state, so a bumper press is seen once, and a pulse stays until mergeInputs takes it. `clear` throws a pulse away:
+ * the world goes live and anything pressed behind the curtain must not shift the gearbox on the first live step.
  */
-export function createPad(): (pad: PadLike | null) => PadState | null {
+export function createPad(): PadReader {
   const state: PadState = empty();
   const bumpers = { down: false, up: false };
-  return (pad) => {
+  const read = ((pad) => {
     if (!pad) return null;
     const value = (i: number) => pad.buttons[i]?.value ?? 0;
     const pressed = (i: number) => pad.buttons[i]?.pressed ?? false;
@@ -166,7 +170,13 @@ export function createPad(): (pad: PadLike | null) => PadState | null {
     else if (down && !bumpers.down) state.shift = -1;
     [bumpers.down, bumpers.up] = [down, up];
     return state;
+  }) as PadReader;
+  read.clear = () => {
+    state.shift = 0;
+    // A bumper already down is taken as seen: it has to be let go and pressed again to shift.
+    [bumpers.down, bumpers.up] = [true, true];
   };
+  return read;
 }
 
 // Touch ---------------------------------------------------------------------------------------------------------

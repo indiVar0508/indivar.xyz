@@ -127,18 +127,20 @@ export function App() {
   const garageStage = useRef<HTMLDivElement>(null);
   const garageKeyRef = useRef(garageKey);
   garageKeyRef.current = garageKey;
-  const garageLost = useRef(false);
+  // The latch is state, not a ref read once: a context lost *during* the return fade (after the trip's way back has
+  // already begun) must still be recovered, and only a render can react to it (C1 fix 2).
+  const [garageLost, setGarageLost] = useState(false);
 
   // A lost garage context is latched even if the browser restores it: three rebuilds its GL internals and reloads
-  // textures, and R3F would still hand Drawn a frame. The latch is spent on the way back, where a fresh canvas is made
-  // under the curtain (Codex 1). The generation is the canvas's: the loss our own replacement causes is not latched.
+  // textures, and R3F would still hand Drawn a frame. The latch is spent below, where a fresh canvas is made under the
+  // curtain (Codex 1). The generation is the canvas's: the loss our own replacement causes is not latched.
   useEffect(() => {
     const stage = garageStage.current;
     if (!stage) return;
     const generation = garageKey;
     const lost = () => {
       if (garageKeyRef.current !== generation) return;
-      garageLost.current = true;
+      setGarageLost(true);
     };
     stage.addEventListener('webglcontextlost', lost, true);
     return () => stage.removeEventListener('webglcontextlost', lost, true);
@@ -228,15 +230,19 @@ export function App() {
   useEffect(() => {
     if (!back) return;
     setDark(true);
-    // The garage comes back under the curtain, which lifts once it has drawn. A context lost while driving gets a new
-    // canvas, and so a fresh context, while the curtain is still black.
-    if (garageLost.current) {
-      garageLost.current = false;
-      setGarageKey((key) => key + 1);
-    }
     const timer = setTimeout(() => setArrived(false), FADE_MS);
     return () => clearTimeout(timer);
   }, [back]);
+
+  // The garage may not come back to a lost context: whenever the garage is the page's world — still driving behind the
+  // curtain, fading back, or standing there alone — and its context has been lost, the canvas is replaced and its latch
+  // spent, while nothing shows. Keying on `mode` rather than the return fade's `back` is what recovers a loss after
+  // `setArrived(false)` and before the garage's first frame, and one on a cancelled or failed load (C1 fix 2, round 2).
+  useEffect(() => {
+    if (mode !== 'garage' || !garageLost) return;
+    setGarageLost(false);
+    setGarageKey((key) => key + 1);
+  }, [mode, garageLost]);
 
   // The radio is mounted here once, outside both canvases' trees, so it plays on through Drive out and back: its
   // YouTube iframe is never moved in the page (that would reload it), only placed by CSS for the garage or the world.

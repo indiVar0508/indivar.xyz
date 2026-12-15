@@ -32,9 +32,11 @@ export type SnapshotVehicle = {
   braking: boolean;
 };
 
-/** The rows of `vehicles`, in a new array the worker can transfer. */
-export function encode(vehicles: readonly SnapshotVehicle[], step = 0): Float32Array {
-  const out = new Float32Array(HEADER + vehicles.length * STRIDE);
+/** The rows of `vehicles`, in a new array the worker can transfer. `answers` are the sim's replies to the page's
+ *  adoption requests since the last snapshot (vehicle id, 1 adopted or 0 refused), carried in a block after the rows: the
+ *  page asks one vehicle at most once a snapshot, and waits for that answer (C1 fix 7). */
+export function encode(vehicles: readonly SnapshotVehicle[], step = 0, answers: readonly [number, number][] = []): Float32Array {
+  const out = new Float32Array(HEADER + vehicles.length * STRIDE + (answers.length ? 1 + answers.length * 2 : 0));
   out[0] = vehicles.length;
   out[1] = step;
   vehicles.forEach((vehicle, i) => {
@@ -48,7 +50,22 @@ export function encode(vehicles: readonly SnapshotVehicle[], step = 0): Float32A
     out[at + F.speed] = vehicle.speed;
     out[at + F.braking] = vehicle.braking ? 1 : 0;
   });
+  if (answers.length) {
+    const at = HEADER + vehicles.length * STRIDE;
+    out[at] = answers.length;
+    answers.forEach(([id, ok], i) => {
+      out[at + 1 + i * 2] = id;
+      out[at + 2 + i * 2] = ok;
+    });
+  }
   return out;
+}
+
+/** The adoption answers a snapshot carries (vehicle id, 1 adopted or 0 refused): empty when it has none. */
+export function answersOf(snapshot: Float32Array): { id: number; ok: boolean }[] {
+  const at = HEADER + (snapshot[0] ?? 0) * STRIDE;
+  const count = at < snapshot.length ? snapshot[at]! : 0;
+  return Array.from({ length: count }, (_, i) => ({ id: snapshot[at + 1 + i * 2]!, ok: snapshot[at + 2 + i * 2] === 1 }));
 }
 
 /** The sim step a snapshot is of. */
@@ -84,6 +101,14 @@ export function createBlender() {
     reset(): void {
       prev = curr = null;
       prevAt.clear();
+    },
+    /**
+     * A newer copy of the newest snapshot's step (the worker's flush after an adoption) takes that snapshot's place, so
+     * the blend keeps its span instead of collapsing onto one step; a snapshot of another step is a push.
+     */
+    replace(snapshot: Float32Array): void {
+      if (curr && stepOf(snapshot) === stepOf(curr)) curr = snapshot;
+      else this.push(snapshot);
     },
     push(snapshot: Float32Array): void {
       prev = curr;

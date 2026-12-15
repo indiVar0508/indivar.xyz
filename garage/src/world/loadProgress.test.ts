@@ -7,17 +7,21 @@ const TRIP = 7;
 
 type Stage = Omit<LoadEvent, 'trip'>;
 
-/** A run of events on one trip, from its start. */
-function run(events: readonly Stage[], trip = TRIP): LoadProgress {
-  return events.reduce((state, event) => reduce(state, { ...event, trip } as LoadEvent), initialProgress(trip));
+/** A run of events on one trip, from its start, with the world having named its view first (as it does on mounting). */
+function run(events: readonly Stage[], trip = TRIP, name = VIEW): LoadProgress {
+  const start = reduce(initialProgress(trip), { ...view(name), trip } as LoadEvent);
+  return events.reduce((state, event) => reduce(state, { ...event, trip } as LoadEvent), start);
 }
 
 /** The label after each event, the last of them repeated: a load told as the screen says it. */
 const said = (events: readonly Stage[]): string[] => events.map((_, index) => run(events.slice(0, index + 1)).label);
 
+/** The view every event below is for: the loading bar counts the files of the view the world opened on. */
+const VIEW = 'desktop:1.6000';
+const view = (name = VIEW) => ({ kind: 'view', view: name }) as const;
 const physics = (done: number) => ({ kind: 'physics', done, total: 1 }) as const;
-const map = (tiles: number) => ({ kind: 'map', tiles }) as const;
-const tile = (done: number, total = 7) => ({ kind: 'tile', done, total, tile: `${done}_0` }) as const;
+const map = (tiles: number, forView = VIEW) => ({ kind: 'map', tiles, view: forView }) as const;
+const tile = (done: number, total = 7, forView = VIEW) => ({ kind: 'tile', done, total, tile: `${done}_0`, view: forView }) as const;
 const compile = (done: number, total = 3) => ({ kind: 'compile', done, total }) as const;
 const frame = { kind: 'frame' } as const;
 
@@ -73,7 +77,7 @@ describe('the stages', () => {
   });
 
   it('names the map as one tile when the start has no near tiles at all', () => {
-    expect(run([physics(1), map(0)])).toMatchObject({ stage: 'waterfront', done: 1, total: 1 });
+    expect(run([physics(1), view(), map(0)])).toMatchObject({ stage: 'waterfront', done: 1, total: 1 });
   });
 
   it('does not skip the waterfront when the compile starts early, as it does: it runs while the tiles come in', () => {
@@ -91,7 +95,9 @@ describe('the stages', () => {
 
 describe('the bar never moves backwards', () => {
   it('rises with every event of a well-ordered load', () => {
-    const events = [physics(1), physics(1), map(7), tile(1), tile(2), tile(5), tile(7), compile(0), compile(1), compile(2), compile(3), frame];
+    const events = [view(), physics(1), physics(1), map(7), tile(1), tile(2), tile(5), tile(7), compile(0), compile(1), compile(2), compile(3), frame];
+    // The world names its view first (as it does when it mounts): without it every map and tile event is another view's,
+    // and the waterfront's own progress is never exercised (C1 fix 8).
     let state = initialProgress(TRIP);
     for (const event of events) {
       const before = state;
@@ -162,5 +168,37 @@ describe('the fraction', () => {
     const counts = { physics: { done: 9, total: 1 }, waterfront: { done: -3, total: 7 }, graphics: { done: 0, total: 0 }, ready: { done: 4, total: 1 } };
     expect(fractionOf(counts)).toBeGreaterThanOrEqual(0);
     expect(fractionOf(counts)).toBeLessThanOrEqual(1);
+  });
+});
+
+describe('the waterfront counts one view’s files (C1 fix 4)', () => {
+  const PORTRAIT = 'desktop:0.5000';
+  const LANDSCAPE = 'desktop:1.6000';
+  const at = (events: readonly Stage[], trip = TRIP): LoadProgress => events.reduce((state, event) => reduce(state, { ...event, trip } as LoadEvent), initialProgress(trip));
+
+  it('ignores another view’s map and tiles: a portrait prefetch cannot complete a landscape drive’s count', () => {
+    // The prefetch ran in portrait (12 tiles) and finished; the world has now opened in landscape (17).
+    const prefetched = at([physics(1), view(PORTRAIT), map(12, PORTRAIT), tile(12, 12, PORTRAIT)]);
+    expect(prefetched.label).toBe('Waterfront 12 of 12 tiles');
+    const landscape = at([physics(1), view(PORTRAIT), map(12, PORTRAIT), tile(12, 12, PORTRAIT), view(LANDSCAPE)]);
+    expect(landscape.view).toBe(LANDSCAPE);
+    // The new view starts from nothing: no file of the old one is in its count.
+    expect(landscape.counts.waterfront).toEqual({ done: 0, total: 0 });
+    const first = reduce(landscape, { ...map(17, LANDSCAPE), trip: TRIP } as LoadEvent);
+    expect(first.label).toBe('Waterfront 0 of 17 tiles');
+    // Its own tiles, one at a time, and never the old view's 12 of 12 again.
+    const stepped = reduce(reduce(first, { ...tile(1, 17, LANDSCAPE), trip: TRIP } as LoadEvent), { ...tile(12, 17, PORTRAIT), trip: TRIP } as LoadEvent);
+    expect(stepped.counts.waterfront).toEqual({ done: 1, total: 17 });
+    // A late tile of the other view changes nothing at all.
+    const later = reduce(stepped, { ...tile(12, 12, PORTRAIT), trip: TRIP } as LoadEvent);
+    expect(later).toBe(stepped);
+  });
+
+  it('takes the view again when the world opens on the other one in the next trip', () => {
+    const first = at([physics(1), view(LANDSCAPE), map(17, LANDSCAPE), tile(17, 17, LANDSCAPE)]);
+    const second = reduce(first, { ...view(PORTRAIT), trip: TRIP + 1 } as LoadEvent);
+    // The new trip's counts are its own: the previous trip's 17 of 17 is not carried over.
+    expect(second.counts.waterfront).toEqual({ done: 0, total: 0 });
+    expect(second.label).toBe('Physics · loading the drive');
   });
 });

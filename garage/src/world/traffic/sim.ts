@@ -81,6 +81,11 @@ const UNSAFE_BRAKING = -0.5;
 /** The most a vehicle turns in one step: a real road can have a sharp vertex, but a car cannot snap round it. */
 /** How far (m) from its body a shoved vehicle may be seated on a lane. */
 const ADOPT_REACH = 12;
+/** The farthest the adopted pose may land from the body (m): a lane the body is not near is not where it is going, and a
+ *  vehicle seated far from a body that the car is still pushing would only run away from it. */
+const ADOPT_SETTLE = 5;
+/** Sweeps of the seeder's random lane picks, before a population is taken as full when the view cannot seat one more. */
+const SEED_SWEEPS = 5;
 const MAX_YAW_STEP = (22 * Math.PI) / 180;
 
 /** A running traffic population on a lane graph. */
@@ -285,6 +290,9 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       const lane = pickLane();
       if (!lane) return null;
       const s = rng() * lane.length;
+      // A seeded vehicle put in the end zone of a dead-end lane is dropped by this very step's own "gone" sweep (it is
+      // out of view and at its lane's end), and the world opens a car short: pick somewhere else (C1 fix 8).
+      if (seeding && lane.next.length === 0 && lane.length - s <= S0 + 1 + SIZE.bus.length / 2) continue;
       const point = pointAt(lane, s);
       const dx = point.x - player.x;
       const dz = point.z - player.z;
@@ -410,9 +418,15 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       const seeding = opts.seedInView === true;
       // A quarter of a seeded population goes in view within 130 m, so the opening view has traffic in it.
       const ahead = seeding ? Math.ceil(target / 4) : 0;
+      // A sweep of `spawn`'s random lane picks can come up empty (every one of them crowded, or off the view) without the
+      // view being full: a few sweeps more, so the world opens with its whole population and never one short (C1 fix 8).
+      let misses = 0;
       while (vehicles.length < target) {
         const vehicle = (vehicles.length < ahead && spawn(player, true, true)) || spawn(player, seeding);
-        if (!vehicle) break;
+        if (!vehicle) {
+          if (++misses >= SEED_SWEEPS) break;
+          continue;
+        }
         vehicles.push(vehicle);
       }
       firstStep = false;
@@ -802,13 +816,21 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
     if (gone.size) dropIds(gone);
   }
 
-  /** The closest point on a lane going about `heading` to (x, z), within `reach` m: the lane and the arc length along it. */
-  function nearestLane(x: number, z: number, heading: number, reach: number, current = -1): { lane: Lane; s: number } | null {
+  /**
+   * The closest point on a lane going about `heading` to (x, z), within `reach` m: the lane and the arc length along it.
+   * Connectors are not a lane a vehicle is put on by a choice (they join two lanes), so they are only looked at when a
+   * shoved body has been carried into a junction, where nothing else goes its way (`connectors`).
+   *
+   * A candidate must be one the vehicle can actually be seated on: its own settle point has to be within ADOPT_SETTLE of
+   * the body. That filter runs before the ranking, so an ordinary lane whose end lies 7 m behind a body carried into a
+   * junction cannot win the search and then be refused, shutting out the connector that is right under it (C1 fix 7).
+   */
+  function nearestLane(x: number, z: number, heading: number, reach: number, current = -1, connectors = false): { lane: Lane; s: number } | null {
     const [fx, fz] = forward(heading);
     let best: { lane: Lane; s: number } | null = null;
     let bestD = reach;
     for (const lane of lanes) {
-      if (lane.connector) continue;
+      if (Boolean(lane.connector) !== connectors) continue;
       const pts = lane.points;
       for (let i = 0; i + 3 < pts.length; i += 2) {
         const [ax, az, bx, bz] = [pts[i], pts[i + 1], pts[i + 2], pts[i + 3]];
@@ -817,11 +839,15 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
         const along = len < 1e-6 ? 0 : (dx * fx + dz * fz) / len;
         if (along < 0.7) continue;
         const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (len * len)));
+        const s = lane.lengths[i / 2]! + len * t;
+        // Where the vehicle would be put, before this lane is ranked: a lane it cannot be settled on is no candidate.
+        const settle = pointAt(lane, s);
+        if (Math.hypot(settle.x - x, settle.z - z) > ADOPT_SETTLE) continue;
         // Nearer is better, so is running the same way, and so is the lane it was on (not a side street it crosses).
         const d = Math.hypot(x - (ax + dx * t), z - (az + dz * t)) + 6 * (1 - along) - (lane.id === current ? 3 : 0);
         if (d < bestD) {
           bestD = d;
-          best = { lane, s: lane.lengths[i / 2] + len * t };
+          best = { lane, s };
         }
       }
     }
@@ -836,7 +862,15 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       const vehicle = vehicles.find((candidate) => candidate.id === id);
       if (!vehicle) return false;
       // The way the body points, or, if it was spun round and no lane goes that way, the way the vehicle was driving.
-      const found = nearestLane(body.x, body.z, body.heading, ADOPT_REACH, vehicle.lane) ?? nearestLane(body.x, body.z, vehicle.yaw, ADOPT_REACH, vehicle.lane);
+      // A body the car has carried into a junction is put on the connector it crossed there, or it could never be taken:
+      // its own lane ends behind it, and the sim would go on pulling it back while the car pushed it on (C1 fix 7).
+      // Every candidate has already been filtered by where the vehicle would land (`nearestLane`), so a lane that ends
+      // 7 m behind the body cannot win and then refuse, shutting the connector out.
+      const found =
+        nearestLane(body.x, body.z, body.heading, ADOPT_REACH, vehicle.lane) ??
+        nearestLane(body.x, body.z, vehicle.yaw, ADOPT_REACH, vehicle.lane) ??
+        nearestLane(body.x, body.z, body.heading, ADOPT_REACH, vehicle.lane, true) ??
+        nearestLane(body.x, body.z, vehicle.yaw, ADOPT_REACH, vehicle.lane, true);
       if (!found) return false;
       const point = pointAt(found.lane, found.s);
       Object.assign(vehicle, { lane: found.lane.id, s: found.s, x: point.x, z: point.z, yaw: point.yaw, speed: Math.max(0, Math.min(body.speed, found.lane.speed * 1.5)), waiting: 0, braking: false });

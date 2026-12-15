@@ -3,8 +3,10 @@
 // children are not another program), deduped by three's real cache key, with the textures inside shader uniforms queued
 // too — not just the direct material maps.
 import { describe, expect, it } from 'vitest';
-import { BufferGeometry, Group, Mesh, MeshStandardMaterial, ShaderMaterial, Texture, type Material, type WebGLRenderer } from 'three';
-import { sceneWork } from './CompileWorld';
+import { BufferGeometry, Group, Mesh, MeshStandardMaterial, ShaderMaterial, Texture, type Camera, type Material, type Object3D, type Scene, type WebGLRenderer } from 'three';
+import { createCompileScheduler, type CompileHost } from './compileScheduler';
+import { keysOf, programKeysOf, sceneWork } from './CompileWorld';
+import { listPrograms, recordFirstUse, recordGateEnd, recordLink, resetInventory } from './programInventory';
 
 type Fake = { gl: WebGLRenderer; programs: Map<Material, string> };
 
@@ -66,5 +68,176 @@ describe("the drive world's compile work", () => {
       .map((item) => (item.kind === 'texture' ? item.texture.name : ''));
     expect(textures).toContain('direct');
     expect(textures).toContain('uniform');
+  });
+});
+
+/** Frames the test drives by hand: the scheduler asks for the next one itself. */
+function frames() {
+  let queued: FrameRequestCallback | null = null;
+  return {
+    raf: (callback: FrameRequestCallback): number => ((queued = callback), 1),
+    cancelRaf: (): void => {
+      queued = null;
+    },
+    frame(): boolean {
+      const callback = queued;
+      queued = null;
+      callback?.(0);
+      return callback !== null;
+    },
+  };
+}
+
+describe('the compile queue (C1 fix 6)', () => {
+  it('submits each program once: a linked material does not re-enter the queue under its real key', async () => {
+    const paint = new MeshStandardMaterial({ name: 'paint' });
+    const trim = new MeshStandardMaterial({ name: 'trim' });
+    const scene = new Group();
+    scene.add(new Mesh(new BufferGeometry(), paint));
+    scene.add(new Mesh(new BufferGeometry(), trim));
+    // three's own program key per material, set by the renderer as it links it: two distinct programs.
+    const programs = new Map<Material, string>();
+    const compiled: string[] = [];
+    const link = (object: Object3D): void => {
+      const material = (object as Mesh).material as Material;
+      programs.set(material, `cache-${material.name}`);
+      compiled.push(material.name);
+    };
+    const gl = {
+      properties: { get: (material: Material) => ({ currentProgram: programs.has(material) ? { cacheKey: programs.get(material) } : undefined }) },
+      getContext: () => ({ isContextLost: () => false }),
+      compile: link,
+      compileAsync: (object: Object3D) => (link(object), Promise.resolve(undefined)),
+      initTexture: () => undefined,
+      extensions: { has: () => false },
+    } as unknown as WebGLRenderer & CompileHost;
+    const representatives = new Map<Material, Object3D>();
+    const steps: string[] = [];
+    const frames_ = frames();
+    let finished = false;
+    const scheduler = createCompileScheduler({
+      renderer: gl,
+      camera: {} as Camera,
+      scene: scene as unknown as Scene,
+      parallel: false,
+      next: () => sceneWork(gl, scene, representatives),
+      complete: () => true,
+      resolve: (work) => programKeysOf(gl, work.material),
+      raf: frames_.raf,
+      cancelRaf: frames_.cancelRaf,
+      hooks: {
+        onProgram: (work) => steps.push(work.key),
+        onFinish: () => {
+          finished = true;
+        },
+      },
+    });
+    scheduler.start();
+    for (let n = 0; n < 12 && !finished; n++) {
+      if (!frames_.frame()) break;
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    // Each material compiled once, not twice: without the shared `program:` namespace its resolved key was a new one and
+    // the queue took it back.
+    expect(compiled.sort()).toEqual(['paint', 'trim']);
+    // The two programs are scheduled, resolved and deduped under one namespace.
+    expect(steps).toHaveLength(2);
+    expect(
+      sceneWork(gl, scene, new Map())
+        .filter((work) => work.kind === 'program')
+        .map((work) => work.key)
+        .sort(),
+    ).toEqual(['program:cache-paint', 'program:cache-trim']);
+    // The queue's namespace (what it schedules and dedupes by) beside three's raw key (what the inventory records).
+    expect(programKeysOf(gl, paint)).toEqual(['program:cache-paint']);
+    expect(keysOf(gl, paint)).toEqual(['cache-paint']);
+    expect(finished).toBe(true);
+  });
+});
+
+describe('the compile queue and a program still linking (C1 fix 6, round 2)', () => {
+  it('does not submit a program again under its cache key while its link is outstanding', async () => {
+    const paint = new MeshStandardMaterial({ name: 'paint' });
+    const trim = new MeshStandardMaterial({ name: 'trim' });
+    const scene = new Group();
+    scene.add(new Mesh(new BufferGeometry(), paint));
+    scene.add(new Mesh(new BufferGeometry(), trim));
+    // three's compileAsync runs compile() synchronously and only then waits for the driver: the material's program (and
+    // its cache key) is there on the next frame, while the link is still outstanding.
+    const programs = new Map<Material, string>();
+    const compiled: string[] = [];
+    const waiting: (() => void)[] = [];
+    const link = (object: Object3D): void => {
+      const material = (object as Mesh).material as Material;
+      programs.set(material, `cache-${material.name}`);
+      compiled.push(material.name);
+    };
+    const gl = {
+      properties: { get: (material: Material) => ({ currentProgram: programs.has(material) ? { cacheKey: programs.get(material) } : undefined }) },
+      getContext: () => ({ isContextLost: () => false }),
+      compile: link,
+      compileAsync: (object: Object3D) => (link(object), new Promise<void>((resolve) => waiting.push(resolve))),
+      initTexture: () => undefined,
+      extensions: { has: () => true },
+    } as unknown as WebGLRenderer & CompileHost;
+    const representatives = new Map<Material, Object3D>();
+    const frames_ = frames();
+    let finished = false;
+    const scheduler = createCompileScheduler({
+      renderer: gl,
+      camera: {} as Camera,
+      scene: scene as unknown as Scene,
+      parallel: true,
+      // Room for more programs than there are: a later frame can still submit one.
+      limit: 3,
+      next: () => sceneWork(gl, scene, representatives),
+      complete: () => true,
+      resolve: (work) => keysOf(gl, work.material).map((key) => `program:${key}`),
+      raf: frames_.raf,
+      cancelRaf: frames_.cancelRaf,
+      hooks: {
+        onFinish: () => {
+          finished = true;
+        },
+      },
+    });
+    scheduler.start();
+    // Several frames with both links still outstanding: neither representative is handed over a second time.
+    for (let n = 0; n < 4; n++) {
+      expect(frames_.frame()).toBe(true);
+      await Promise.resolve();
+    }
+    expect(compiled.sort()).toEqual(['paint', 'trim']);
+    expect(scheduler.state().total).toBe(2);
+    for (const resolve of waiting.slice()) resolve();
+    for (let n = 0; n < 8 && !finished; n++) {
+      await Promise.resolve();
+      await Promise.resolve();
+      frames_.frame();
+    }
+    expect(compiled.sort()).toEqual(['paint', 'trim']);
+    expect(finished).toBe(true);
+  });
+});
+
+describe('the program inventory and the scheduler (C1 fix 6, round 2)', () => {
+  it('records a link under three’s own key, so a link and its resident program are one row', () => {
+    const paint = new MeshStandardMaterial({ name: 'paint' });
+    const cacheKey = 'cache-paint';
+    const gl = {
+      properties: { get: (material: Material) => (material === paint ? { currentProgram: { cacheKey } } : {}) },
+      info: { programs: [{ cacheKey }] },
+    } as unknown as WebGLRenderer;
+    // The queue's namespace is its own; what the inventory records is three's raw key, the one `gl.info.programs` holds.
+    expect(keysOf(gl, paint)).toEqual([cacheKey]);
+    resetInventory();
+    for (const key of keysOf(gl, paint)) recordLink({ key, family: 'f', material: 'paint', type: 'MeshStandardMaterial', ms: 12, at: 100 });
+    recordGateEnd(200);
+    recordFirstUse(gl, 240);
+    const rows = listPrograms(gl);
+    // One row, not two: the recorded link is the resident program, and its first use is the link's own.
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ key: cacheKey, linkMs: 12, at: 100, firstUseAt: 240 });
   });
 });

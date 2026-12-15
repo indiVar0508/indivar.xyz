@@ -82,6 +82,7 @@ export type GarageStore = {
  */
 const freshLoad = (): LoadProgress => ({
   trip: 0,
+  view: null,
   stage: 'physics',
   done: 0,
   total: 1,

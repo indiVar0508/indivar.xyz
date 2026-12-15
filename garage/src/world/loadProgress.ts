@@ -32,17 +32,24 @@ export type StageCounts = Record<LoadStage, StageCount>;
  */
 export type LoadEvent = { trip: number } & StageEvent;
 
-/** The event without its trip: what a call site says (`loadMarks.ts` stamps the trip it is on). */
+/**
+ * The event without its trip: what a call site says (`loadMarks.ts` stamps the trip it is on). The waterfront's files
+ * carry the view they are for — the tier and canvas aspect the ready set was chosen for — so one view's prefetch can
+ * never move another view's count (C1 fix 4), and `view` selects the one the drive is loading.
+ */
 export type StageEvent =
+  | { kind: 'view'; view: string }
   | { kind: 'physics'; done: number; total: number }
-  | { kind: 'map'; tiles: number }
-  | { kind: 'tile'; done: number; total: number; tile: string }
+  | { kind: 'map'; tiles: number; view: string }
+  | { kind: 'tile'; done: number; total: number; tile: string; view: string }
   | { kind: 'compile'; done: number; total: number }
   | { kind: 'frame' };
 
 /** What the loading screen and the early indicator draw. */
 export type LoadProgress = {
   trip: number;
+  /** The view whose files this trip's waterfront counts (`tier:aspect`), once the world has named it. */
+  view: string | null;
   /** The stage the player is in: the last one reached whose predecessors are all in. */
   stage: LoadStage;
   /** What that stage waits for: tiles in, compile batches done. */
@@ -102,15 +109,16 @@ export function initialProgress(trip: number): LoadProgress {
     graphics: { done: 0, total: 0 },
     ready: { done: 0, total: 0 },
   };
-  return { trip, stage: 'physics', done: 0, total: 1, fraction: 0, label: labelOf('physics', counts.physics), counts };
+  return { trip, view: null, stage: 'physics', done: 0, total: 1, fraction: 0, label: labelOf('physics', counts.physics), counts };
 }
 
 /** The state for a set of counts: what the stage, the bar and the label are read off. */
-function viewOf(trip: number, counts: StageCounts, was: LoadProgress): LoadProgress {
+function viewOf(trip: number, view: string | null, counts: StageCounts, was: LoadProgress): LoadProgress {
   const stage = stageOf(counts);
   const count = counts[stage];
   return {
     trip,
+    view,
     stage,
     done: Math.min(count.done, count.total),
     total: count.total,
@@ -130,8 +138,12 @@ export function reduce(state: LoadProgress, event: LoadEvent): LoadProgress {
   if (event.trip < state.trip) return state;
   // A later trip starts the bar again, and then takes its own event.
   if (event.trip > state.trip) state = initialProgress(event.trip);
+  // A view's files count only for that view: an older aspect's prefetch (or a leftover tile of one) cannot complete the
+  // count of the view this drive is loading (C1 fix 4).
+  if ((event.kind === 'map' || event.kind === 'tile') && state.view !== event.view) return state;
   // A fresh copy, and every count replaced rather than written into: the previous state is left alone.
   const counts: StageCounts = { ...state.counts };
+  let view = state.view;
   const merge = (stage: LoadStage, done: number, total: number) => {
     const before = counts[stage];
     const all = Math.max(before.total, total);
@@ -139,6 +151,11 @@ export function reduce(state: LoadProgress, event: LoadEvent): LoadProgress {
     counts[stage] = { total: all, done: Math.min(Math.max(before.done, done), all) };
   };
   switch (event.kind) {
+    case 'view':
+      // The world has named the view it opened on: the waterfront starts again from that view's own files.
+      view = event.view;
+      counts.waterfront = { done: 0, total: 0 };
+      break;
     case 'physics':
       merge('physics', event.done, event.total);
       break;
@@ -159,5 +176,5 @@ export function reduce(state: LoadProgress, event: LoadEvent): LoadProgress {
       for (const stage of STAGES) counts[stage] = { done: Math.max(counts[stage].total, 1), total: Math.max(counts[stage].total, 1) };
       break;
   }
-  return viewOf(state.trip, counts, state);
+  return viewOf(state.trip, view, counts, state);
 }

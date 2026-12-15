@@ -15,12 +15,20 @@ mark('chunk');
 let trip = 0;
 let progress: LoadProgress = initialProgress(0);
 const listeners = new Set<(progress: LoadProgress) => void>();
-/** The files that can arrive before a Drive out — the pointer's prefetch loads them — kept so a trip can say they are in. */
-const arrived = new Map<'map' | 'tile', StageEvent>();
+/**
+ * The files that can arrive before a Drive out — the pointer's or the idle prefetch loads them — kept per view, so a
+ * trip can say the view it is loading has them and only that one (C1 fix 4: a portrait prefetch must not complete a
+ * landscape drive's waterfront count).
+ */
+const arrivals = new Map<string, { map?: StageEvent; tile?: StageEvent }>();
+/** The view this trip's waterfront counts: named by the world when it mounts (`useArea`'s view event). */
+let tripView: string | null = null;
 
 /** The mark a stage event makes: `drive:physics`, `drive:area`, `drive:tile:12_-3`, `drive:compile:2`, `drive:frame`. */
-function markOf(event: StageEvent): string {
+function markOf(event: StageEvent): string | null {
   switch (event.kind) {
+    case 'view':
+      return null;
     case 'physics':
       return 'physics';
     case 'map':
@@ -40,9 +48,28 @@ function tell(): void {
 
 /** The one hook: a stage event marks the timeline and moves the bar. */
 export function loadEvent(event: StageEvent): void {
-  // A file that arrives before the trip still has to count: the prefetch loads the area while the garage's door is shut.
-  if (event.kind === 'map' || event.kind === 'tile') arrived.set(event.kind, event);
-  mark(markOf(event));
+  if (event.kind === 'map' || event.kind === 'tile') {
+    // A file that arrives before the trip still has to count: the prefetch loads the area while the garage's door is shut.
+    // It is kept for its own view, and it moves the bar only if that view is the one this trip is loading.
+    const kept = arrivals.get(event.view) ?? {};
+    if (event.kind === 'map') kept.map = event;
+    else kept.tile = event;
+    arrivals.set(event.view, kept);
+    if (event.view !== tripView) return;
+  }
+  if (event.kind === 'view') {
+    if (tripView === event.view) return;
+    tripView = event.view;
+    progress = reduce(progress, { kind: 'view', view: event.view, trip });
+    // What this view already has is said again: a finished prefetch, or files that came in before the world named its
+    // view (the map resolves before the world's first render).
+    const kept = arrivals.get(event.view);
+    for (const file of [kept?.map, kept?.tile]) if (file) progress = reduce(progress, { ...file, trip } as LoadEvent);
+    tell();
+    return;
+  }
+  const name = markOf(event);
+  if (name) mark(name);
   progress = reduce(progress, { ...event, trip } as LoadEvent);
   tell();
 }
@@ -59,13 +86,17 @@ export function textureUploaded(done: number, total: number): void {
 }
 
 /**
- * A world has opened: a new trip, so a late event from the world before it counts for nothing. What the prefetch brought
- * in before the click is said again, or the bar would wait for tiles it already has.
+ * A world has opened: a new trip, so a late event from the world before it counts for nothing. `view` is the one the
+ * world opened on (chosen from its own canvas and tier): what the prefetch brought in for that view is said again, and
+ * what it brought in for another view (a phone turned round before the click) is not (C1 fix 4).
  */
-export function startTrip(): LoadProgress {
+export function startTrip(view: string): LoadProgress {
   trip += 1;
   progress = initialProgress(trip);
-  for (const event of arrived.values()) progress = reduce(progress, { ...event, trip } as LoadEvent);
+  tripView = view;
+  progress = reduce(progress, { kind: 'view', view, trip });
+  const kept = arrivals.get(view);
+  for (const file of [kept?.map, kept?.tile]) if (file) progress = reduce(progress, { ...file, trip } as LoadEvent);
   tell();
   return progress;
 }

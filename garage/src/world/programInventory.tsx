@@ -68,7 +68,7 @@ export function recordGateEnd(at: number): void {
 }
 
 /** The first draw after the gate: every program the renderer holds is first used now. */
-function recordFirstUse(gl: WebGLRenderer, at: number): void {
+export function recordFirstUse(gl: WebGLRenderer, at: number): void {
   firstUseAt = at;
   const programs = (gl.info.programs ?? []) as { cacheKey?: string }[];
   const keys = new Set(programs.map((program) => program.cacheKey).filter((key): key is string => Boolean(key)));

@@ -15,12 +15,29 @@ export function createRunner(graph: LaneGraph, seed: number, target: number) {
   let owed = 0;
   let steps = 0;
   let held = false;
+  /** The sim's answer to each adoption asked since the last snapshot (vehicle id, 1 adopted or 0 refused). */
+  const answers = new Map<number, number>();
   return {
     setPlayer(next: Player): void {
       player = next;
     },
     setTarget: (count: number): void => traffic.setTarget(count),
-    adopt: (id: number, body: { x: number; z: number; heading: number; speed: number }): boolean => traffic.adopt(id, body),
+    /** Seats a shoved body at once, and keeps the answer for the next snapshot: the page waits for it (C1 fix 7). */
+    adopt: (id: number, body: { x: number; z: number; heading: number; speed: number }): boolean => {
+      const ok = traffic.adopt(id, body);
+      answers.set(id, ok ? 1 : 0);
+      return ok;
+    },
+    /**
+     * The answers owed, in a snapshot of the state as it is now (no step taken): the worker sends it the moment an
+     * adoption comes in, so the page's wait for its answer is the message's own latency and not the step timer's.
+     */
+    flush(): Float32Array | null {
+      if (answers.size === 0) return null;
+      const reply = [...answers] as [number, number][];
+      answers.clear();
+      return encode(traffic.vehicles, steps, reply);
+    },
     /** While held the sim stands still after its first step (the world is still loading: nothing should drive up to the car before it can be seen). */
     hold(on: boolean): void {
       held = on;
@@ -39,7 +56,12 @@ export function createRunner(graph: LaneGraph, seed: number, target: number) {
         steps++;
         stepped = true;
       }
-      return stepped ? encode(traffic.vehicles, steps) : null;
+      // An adoption's answer goes out in the snapshot after the ask, whether or not this call stepped: the page asked
+      // once and is waiting for it, and a request never costs more than one answer.
+      if (!stepped && answers.size === 0) return null;
+      const reply = [...answers] as [number, number][];
+      answers.clear();
+      return encode(traffic.vehicles, steps, reply);
     },
   };
 }

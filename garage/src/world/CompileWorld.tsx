@@ -46,18 +46,29 @@ function programOf(gl: WebGLRenderer, material: Material): Program | undefined {
   return properties.get(material).currentProgram;
 }
 
+/** A program key in the scheduler's one namespace: what it is scheduled under and what it resolves to are the same
+ *  string, so a submitted program cannot come back on a later frame as a new one (C1 fix 6). */
+const programKey = (cacheKey: string): string => (cacheKey.startsWith('program:') ? cacheKey : `program:${cacheKey}`);
+
 /** A material's compile key: its actual program key once linked, its uuid while unknown (the scheduler dedupes later). */
 function keyOf(gl: WebGLRenderer, material: Material): string {
   const cacheKey = programOf(gl, material)?.cacheKey;
-  return cacheKey ? `program:${cacheKey}` : `program:${material.uuid}`;
+  return cacheKey ? programKey(cacheKey) : programKey(material.uuid);
 }
 
-/** The real program keys a just-linked material made: the scheduler counts those, not the material. */
-function keysOf(gl: WebGLRenderer, material: Material | undefined): string[] {
+/**
+ * The real program keys a just-linked material made: three's own cache keys, in the shape `gl.info.programs` and the
+ * inventory have them, so a recorded link and the resident program are one row (C1 fix 6). The scheduler puts them in
+ * its own namespace with `programKeysOf`, so a submitted program cannot come back as a new one.
+ */
+export function keysOf(gl: WebGLRenderer, material: Material | undefined): string[] {
   if (!material) return [];
   const cacheKey = programOf(gl, material)?.cacheKey;
   return cacheKey ? [cacheKey] : [];
 }
+
+/** The scheduler's view of `keysOf`: the same program keys in its one `program:` namespace. */
+export const programKeysOf = (gl: WebGLRenderer, material: Material | undefined): string[] => keysOf(gl, material).map(programKey);
 
 export type Drawable = Object3D & { isMesh?: boolean; isPoints?: boolean; isLine?: boolean; isLineSegments?: boolean; isSprite?: boolean; isInstancedMesh?: boolean; geometry?: BufferGeometry; material?: Material | Material[] };
 
@@ -184,7 +195,7 @@ export function CompileWorld({ gate }: { gate: CompileGate }) {
       limit: compileK(),
       next: () => sceneWork(gl, scene, representatives),
       complete: () => gate.isComplete(),
-      resolve: (work) => keysOf(gl, work.material),
+      resolve: (work) => programKeysOf(gl, work.material),
       aroundCompile: (run) => withOneSpot(scene, run),
       hooks: {
         onStart: (total) => {
@@ -194,6 +205,8 @@ export function CompileWorld({ gate }: { gate: CompileGate }) {
         onProgram: (work, done, total, ms) => {
           compileProgram(done, total);
           mark(`compile:${done}`);
+          // The inventory keys its rows by three's own cache key (the one `gl.info.programs` holds), never by the queue's
+          // namespaced one: otherwise every recorded program is a second row beside the resident one (C1 fix 6).
           for (const key of keysOf(gl, work.material)) {
             recordLink({
               key,

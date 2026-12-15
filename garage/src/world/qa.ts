@@ -9,10 +9,15 @@ import type { CarHandle } from './Car';
 import { beginShadowFrame, shadowStats, shadowSubmissions, type ShadowStats } from './components/ContactShadows';
 import { driveIo, place } from './carPhysics';
 
+/** Shift pulses the car has been given (QA): a pad bumper pressed behind the curtain must not be one of them. */
+export const shiftPulses = { count: 0 };
+
 /** What tests read from the drive world, as `window.garageWorld` (with `?qa`). */
 export interface GarageWorldQa {
   /** Rigid bodies in the physics world. */
   bodies: () => number;
+  /** Colliders in the physics world (lamps are colliders without a body): a viewport change must not add any. */
+  colliders: () => number;
   /** Where the car's body is, in metres, or null before it exists. */
   carPosition: () => [number, number, number] | null;
   /** The car's speed over the ground (km/h), gear (−1 R, 0 N, 1–6) and revs, or null before the car exists. */
@@ -40,6 +45,11 @@ export interface GarageWorldQa {
   live: () => boolean;
   /** The driving keys are listening: only while `live`, and never while the garage's HUD is still mounted. */
   keys: () => boolean;
+  /**
+   * Gear-shift pulses the car has been given since the world mounted: nothing the pad queued behind the curtain may be
+   * one of them (C1 fix 5, round 2).
+   */
+  shifts: () => number;
   /** Stands the car at (x, z), turned `yaw` about +y (0 faces +z), at rest. */
   placeCar: (x: number, z: number, yaw: number) => void;
 }
@@ -69,6 +79,7 @@ export function useWorldQa(car: RefObject<CarHandle | null>, live = false, keys?
     if (!QA) return;
     const hooks: GarageWorldQa = {
       bodies: () => world.bodies.len(),
+      colliders: () => world.colliders.len(),
       carPosition: () => {
         const at = car.current?.body?.translation();
         return at ? [at.x, at.y, at.z] : null;
@@ -139,6 +150,7 @@ export function useWorldQa(car: RefObject<CarHandle | null>, live = false, keys?
       camera: () => camera,
       live: () => liveNow.current,
       keys: () => keyHandler.current?.current != null,
+      shifts: () => shiftPulses.count,
       placeCar: (x, z, yaw) => car.current?.body && place(car.current.body, x, z, yaw),
     };
     Object.assign(window, { garageWorld: hooks });

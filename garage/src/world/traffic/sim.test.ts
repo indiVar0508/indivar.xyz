@@ -738,3 +738,59 @@ describe('adopting a body the player has shoved (M2 fix D)', () => {
     expect(vehicle.s).toBe(100);
   });
 });
+
+describe('a body carried into a junction (C1 fix 7, round 2)', () => {
+  const JUNCTION_VIEW: Player = { x: 100, z: -300, heading: 0, speed: 0 };
+  // A T at (100, 0): the west arm runs into it, and the north and south arms leave it. Lanes are trimmed back 6 m from
+  // a junction, so the west lane ends at x = 94 and a body on the connector inside the junction is past its end.
+  const roads: [number, number][][] = [
+    [[0, 0], [100, 0]],
+    [[100, -100], [100, 0]],
+    [[100, 0], [100, 100]],
+  ];
+  const graph = buildLanes(roads, [0, 1, 1, RESIDENTIAL, 0, 1, 1, RESIDENTIAL, 0, 1, 1, RESIDENTIAL]);
+  const west = lanesOf(graph, 0)[0]!;
+  const end = pointAt(west, west.length);
+  const connectors = graph.lanes.filter((lane) => lane.connector && lane.from === west.to);
+
+  /** The shortest distance from a body to a lane's own line, over its points (how far the lane ends behind it). */
+  const toLane = (lane: Lane, x: number, z: number): number => {
+    let best = Infinity;
+    for (let i = 0; i + 1 < lane.points.length; i += 2) best = Math.min(best, Math.hypot(x - lane.points[i]!, z - lane.points[i + 1]!));
+    return best;
+  };
+
+  it('takes the connector under it, not the lane that ends behind it', () => {
+    expect(connectors.length, 'the junction has connectors out of the west arm').toBeGreaterThan(0);
+    // The longest connector out of the west arm, and a point on it that no ordinary lane comes within settle range of:
+    // it is past the west lane's trimmed end, and clear of the lanes leaving the junction.
+    const connector = connectors.reduce((a, b) => (b.length > a.length ? b : a));
+    const at = pointAt(connector, connector.length * 0.57);
+    expect(Math.hypot(at.x - end.x, at.z - end.z), 'the body is past the west lane’s end').toBeGreaterThan(5);
+    for (const lane of graph.lanes.filter((candidate) => !candidate.connector)) {
+      expect(toLane(lane, at.x, at.z), `lane ${lane.id} is not under the body`).toBeGreaterThan(5);
+    }
+    const traffic = spawn(graph, JUNCTION_VIEW, 1, 5);
+    const [vehicle] = traffic.vehicles;
+    place(vehicle, west, 40, 8);
+    // Adopted onto the connector, not refused because the vehicle's own lane ends 6 m behind the body.
+    expect(traffic.adopt(vehicle.id, { x: at.x, z: at.z, heading: at.yaw, speed: 3 })).toBe(true);
+    expect(vehicle.lane).toBe(connector.id);
+    expect(Math.hypot(vehicle.x - at.x, vehicle.z - at.z)).toBeLessThan(1e-6);
+    expect(vehicle.speed).toBeCloseTo(3, 5);
+  });
+
+  it('does not refuse a body 7 m from its lane end because of that lane', () => {
+    // Straight on past the trimmed end of the west lane, a metre to the side: 7 m from the lane's end, over the
+    // junction. The old code ranked the lane first (its own lane, a bonus) and then refused the pose it landed on.
+    const [x, z] = [end.x + 7, end.z - 1];
+    expect(toLane(west, x, z)).toBeGreaterThan(5);
+    const traffic = spawn(graph, JUNCTION_VIEW, 1, 5);
+    const [vehicle] = traffic.vehicles;
+    place(vehicle, west, 40, 8);
+    expect(traffic.adopt(vehicle.id, { x, z, heading: -Math.PI / 2, speed: 4 })).toBe(true);
+    // Seated on one of the junction's connectors: the lane that ends behind it did not shut them out.
+    expect(connectors.map((lane) => lane.id)).toContain(vehicle.lane);
+    expect(vehicle.speed).toBeGreaterThan(0);
+  });
+});

@@ -19,6 +19,7 @@ import { bucketLamps, StreetLights, type LampState } from './components/StreetLi
 import type { NightTier } from './night';
 import { lightWindows } from './windows';
 import { AREA_VERSION, LAMPS, checkAreaVersion, decodeCollision, TILE, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
+import { pinWorldView, setWorldViewKey, type WorldView } from './worldView';
 import { decodeLand, standIn } from './land';
 import { loadEvent } from './loadMarks';
 import { areaQa, noFailed, noQueue, watchTile } from './qa';
@@ -29,8 +30,8 @@ const ROOT = `${import.meta.env.BASE_URL}world/mumbai/`;
 
 /** A tile, ready to draw and to collide with: its meshes, and its ground with kerbs, and walls, each a trimesh or null. */
 export type Tile = { name: string; scene: Object3D; surface: Trimesh | null; walls: Trimesh | null };
-/** The area, and the tiles that make the world ready (those within `NEAR_RADIUS` of the spawn). */
-export type LoadedArea = { area: AreaFile; near: Tile[] };
+/** The area, the tiles that make the world ready (those within `NEAR_RADIUS` of the spawn), and the view they were chosen for. */
+export type LoadedArea = { area: AreaFile; near: Tile[]; view: string };
 
 /** The tiles within this many metres of the spawn are loaded before the world is ready. */
 export const NEAR_RADIUS = 300;
@@ -182,20 +183,20 @@ export async function spawnTile(): Promise<Tile> {
 
 /** area.json, and the tiles ready for this view: the aspect and fog tier of the moment the world opens. */
 let newest = 0;
-async function load(aspect: number, tier: FogTier): Promise<LoadedArea> {
+async function load(aspect: number, view: string, tier: FogTier): Promise<LoadedArea> {
   const generation = ++newest;
   const token = counter.begin();
   const area = await counter.count(token, loadAreaJson());
   const near = readyTiles(area, aspect, tier);
   // The loading bar's waterfront stage: the map is in, and these are the tiles it now waits for (L1).
-  loadEvent({ kind: 'map', tiles: near.length });
+  loadEvent({ kind: 'map', tiles: near.length, view });
   areaFiles.total += near.length;
   let arrived = 0;
   const tiles = await Promise.all(
     near.map(async ({ i, j }) => {
       const name = tileName(i, j);
       const tile = await counter.count(token, loadTile(name));
-      loadEvent({ kind: 'tile', done: ++arrived, total: near.length, tile: name });
+      loadEvent({ kind: 'tile', done: ++arrived, total: near.length, tile: name, view });
       return tile;
     }),
   );
@@ -207,7 +208,7 @@ async function load(aspect: number, tier: FogTier): Promise<LoadedArea> {
     areaQa.total = area.tiles.length;
     areaQa.loaded = () => decoded.size;
   }
-  return { area, near: tiles };
+  return { area, near: tiles, view };
 }
 
 type ReadyLoad = { promise: Promise<LoadedArea>; loaded: boolean };
@@ -221,13 +222,12 @@ type ReadyLoad = { promise: Promise<LoadedArea>; loaded: boolean };
 const readyViews = new Map<string, ReadyLoad>();
 const viewKey = (aspect: number, tier: FogTier): string => `${tier}:${aspect.toFixed(4)}`;
 
-function readyArea(aspect: number, tier: FogTier): Promise<LoadedArea> {
-  const key = viewKey(aspect, tier);
-  let entry = readyViews.get(key);
+function readyArea(aspect: number, view: string, tier: FogTier): Promise<LoadedArea> {
+  let entry = readyViews.get(view);
   if (!entry) {
-    const found: ReadyLoad = { promise: load(aspect, tier), loaded: false };
+    const found: ReadyLoad = { promise: load(aspect, view, tier), loaded: false };
     entry = found;
-    readyViews.set(key, found);
+    readyViews.set(view, found);
     found.promise.then(
       () => {
         found.loaded = true;
@@ -251,16 +251,38 @@ export const area = {
 
 /** Starts loading the area for the view a Drive out is about to be pressed in: the world's own load shares it. */
 export function prefetchArea(): void {
-  readyArea(aspectOf(), readyTier).catch(() => undefined);
+  const aspect = aspectOf();
+  readyArea(aspect, viewKey(aspect, readyTier), readyTier).catch(() => undefined);
 }
 
-/** The loaded area for this canvas's view. Suspends while it loads. */
-export const useArea = (): LoadedArea => {
+/**
+ * The loaded area for this canvas's view. Suspends while it loads.
+ *
+ * The view is pinned the first time the world renders: the opening set is chosen once, from the canvas it opened on and
+ * the world's tier, and a rotation or a resize later does not choose it again. A live aspect change used to replace
+ * `near` while `streamed` stayed, so tiles already attached were joined by a second set of colliders and lamps (and the
+ * tiles of the old set that were only in `near` went away) — C1 fix 1.
+ */
+/**
+ * The view one world opened on, pinned once for the whole world: the opening set, the loading bar's waterfront and the
+ * area's own load all read the same pair, whichever world component asks first. The pin comes from the CANVAS R3F has
+ * measured (see worldView.ts), and stays null until then, so the loading bar never counts a view the world did not open
+ * on — a rotation between mount and measurement used to freeze the window's aspect instead (C1 fix 1, round 2).
+ */
+const usePinnedView = (): WorldView => {
   const size = useThree((state) => state.size);
-  const aspect = size.width > 0 && size.height > 0 ? size.width / size.height : aspectOf();
-  return use(readyArea(aspect, readyTier));
+  // R3F measures the canvas before it renders the canvas's children (Canvas configures its root with the container's
+  // size first), so this is the canvas's own aspect; the window's is only a stand-in for a canvas nothing has measured.
+  return pinWorldView(size.width > 0 && size.height > 0 ? size.width / size.height : aspectOf());
 };
 
+export const useArea = (): LoadedArea => {
+  const { aspect, view } = usePinnedView();
+  return use(readyArea(aspect, view, readyTier));
+};
+
+// The pin's own names come from here (`tier:aspect`) and the world's tier, which this module holds.
+setWorldViewKey((aspect) => viewKey(aspect, readyTier));
 /**
  * area.json alone, from the same shared promise the world's own load counts and caches: the loading screen draws its map
  * from it. Null until it has arrived (or if it failed, which the world reports); nothing suspends, so the door stays.
@@ -426,10 +448,14 @@ function TileView({ tile: { scene, surface, walls }, lamps }: { tile: Tile; lamp
  * it unmounts, and aborts what is still loading.
  */
 export function Area({ streaming, focus, lights }: { streaming: boolean; focus: Focus; lights?: { state: LampState; tier: NightTier } }) {
-  const { area: file, near } = useArea();
+  const { area: file, near, view } = useArea();
   const { gl, scene, camera } = useThree();
   const [streamed, setStreamed] = useState<Tile[]>([]);
   const [attacher, setAttacher] = useState<ReturnType<typeof createAttacher<Tile>> | null>(null);
+
+  // The loading bar counts this view's files, and only this view's: named here, from the canvas and tier the world opened
+  // on, so a prefetch in the other aspect cannot complete this drive's waterfront count (C1 fix 4).
+  useEffect(() => loadEvent({ kind: 'view', view }), [view]);
 
   useEffect(() => {
     areaQa.attached = near.length;

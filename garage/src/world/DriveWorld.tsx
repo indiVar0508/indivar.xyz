@@ -9,6 +9,8 @@ import { FastShaders, ReleaseDfgLut } from '../dfgLut';
 import { QA, pointLights } from '../qa';
 import type { Quality } from '../state/quality';
 import { abortLoads, Area, area, resetStreamFailures, setReadyTier, useArea, useStreamFailures, type Focus } from './Area';
+import { unpinWorldView, useWorldView } from './worldView';
+import { shiftPulses } from './qa';
 import { cached } from './cached';
 import { Car, DrivePhysics, type CarHandle } from './Car';
 import { WATER_LEVEL } from './format';
@@ -132,7 +134,14 @@ type DriveWorldProps = {
  * first frame unless it is `waiting`, and until Garage.
  */
 export function DriveWorld({ quality, onExit, waiting = false, arrived = true, onReady, onProgress }: DriveWorldProps) {
-  useState(retryLoads);
+  // A world opening tries again what failed for the last one, and chooses its opening view afresh (the drive may open
+  // in the other orientation than the drive it follows).
+  useState(() => {
+    unpinWorldView();
+    retryLoads();
+    // QA's shift count is this world's: nothing pressed behind the curtain reaches the gearbox (C1 fix 5, round 2).
+    shiftPulses.count = 0;
+  });
   useAbortLoadsOnClose();
   // Where the car is: streaming goes nearest it first.
   const [focus] = useState<{ current: [number, number, number, number] | null }>(() => ({ current: null }));
@@ -141,8 +150,9 @@ export function DriveWorld({ quality, onExit, waiting = false, arrived = true, o
   const [failure, setFailure] = useState<unknown>(null);
   const [stage, setStage] = useState<Stage>('loading');
   const [exiting, setExiting] = useState(false);
-  // `waiting` is permission to paint the world under the curtain; `arrived` is permission to take keys and sound. The
-  // two frames between them belong to neither the garage's HUD nor the world's (Codex 4).
+  // `arrived` is permission to take keys and sound; painting is not gated on it. The world draws from the moment its
+  // shaders are compiled — hidden behind the garage, then under the black curtain — so the picture is already there when
+  // the curtain lifts (C1 fix 5); only input and audio wait for the reveal.
   const live = stage === 'drawn' && arrived && !exiting;
   const [settings, setSettings] = useState(remembered);
   useEffect(() => {
@@ -212,7 +222,7 @@ export function DriveWorld({ quality, onExit, waiting = false, arrived = true, o
       <Suspense fallback={null}>
         <World
           {...clock}
-          paused={stage === 'loading' || (stage === 'drawn' && !live)}
+          paused={stage === 'loading' || exiting || (stage === 'drawn' && waiting)}
           lights={false}
           fog={preset.fog}
           lightBudget={{ point: lightCount, spot: 0 }}
@@ -445,10 +455,14 @@ function AroundCamera({ children }: { children: ReactNode }) {
   return <group ref={group}>{children}</group>;
 }
 
-/** The keyboard, listening on the window while the world is live (not while the garage still has the keys). */
+/**
+ * The keyboard, listening on the window while the world is live (not while the garage still has the keys). It is a
+ * layout effect, so the listener is attached in the commit that makes the world live: no frame exists in which the
+ * world is live but its keys are not yet its own (the reveal is one commit, not two).
+ */
 function useKeys(live: boolean) {
   const keys = useRef<ReturnType<typeof createKeys> | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!live) return;
     const listening = createKeys(window);
     keys.current = listening;
@@ -514,12 +528,20 @@ function Driving({ live, focus, settings, traffic, touch, dash, onCamera, onSett
   const keys = useKeys(live);
   const readPad = useMemo(createPad, []);
   const pad = useRef<PadState | null>(null);
+  // The pad is only read while the world is live: behind the garage's curtain the car is not being driven, and a bumper
+  // the player pressed and let go there must not be a shift waiting for the first live step (C1 fix 5, round 2). The
+  // clear runs in a layout effect, before the frame that first reads the pad (a passive effect can land after it).
+  useLayoutEffect(() => {
+    if (!live) return;
+    pad.current = null;
+    readPad.clear();
+  }, [live, readPad]);
   useWorldQa(car, live, keys);
   useEngineSound(car, live);
 
   // Before the frame's physics steps.
   useFrame(() => {
-    pad.current = readPad(firstPad());
+    pad.current = live ? readPad(firstPad()) : null;
     const touched = consumeActions({ state: touch });
     if (!keys.current) return;
     for (const action of [...consumeActions(keys.current), ...touched]) {
@@ -556,7 +578,10 @@ function Driving({ live, focus, settings, traffic, touch, dash, onCamera, onSett
     const car = { speed: io[DRIVE_IO.speed]!, backward: io[DRIVE_IO.backward] === 1 };
     if (keys.current) {
       const keyboard = rampKeys(keys.current.state, ramps, keyed, STEP, assists);
-      writeInputs(io, holdToTurn(mergeInputs(keyboard, pad.current, touch), touch, car, turn));
+      const inputs = holdToTurn(mergeInputs(keyboard, pad.current, touch), touch, car, turn);
+      // QA: a shift pulse the car is given, from any source (seams.spec: none comes from behind the curtain, C1 fix 5).
+      if (QA && inputs.shift !== 0) shiftPulses.count++;
+      writeInputs(io, inputs);
     }
     io[DRIVE_IO.auto] = auto;
     io[DRIVE_IO.assists] = assists ? 1 : 0;
@@ -594,10 +619,14 @@ function Headlights() {
  * it is listening before anything the world waits for has begun. With no `onProgress` (`?qa&drive`) it only marks.
  */
 function LoadProgressReport({ onProgress }: { onProgress?: (progress: LoadProgress) => void }) {
+  // The view is the world's own, pinned from the canvas R3F has measured (C1 fix 1, round 2). It is null until that
+  // canvas has been measured: the bar counts nothing until the world's view exists, rather than naming the window's.
+  const view = useWorldView();
   useEffect(() => {
-    onProgress?.(startTrip());
+    if (!view) return;
+    onProgress?.(startTrip(view));
     return watchProgress((progress) => onProgress?.(progress));
-  }, [onProgress]);
+  }, [onProgress, view]);
   return null;
 }
 

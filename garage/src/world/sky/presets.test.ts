@@ -4,6 +4,7 @@
 // is grey-green to blue-grey, and the start looks north-north-east (029°), so a 285° sun is behind the driver's left.
 import { describe, expect, it } from 'vitest';
 import { istDate } from './moon';
+import { moonSky, NIGHT_MOON } from './moonSky';
 import { DAY_SUN, GOLDEN_SUN, envKey, fogLimit, fogOpacity, presetFor } from './presets';
 
 const DEG = Math.PI / 180;
@@ -343,5 +344,21 @@ describe('the haze and its distances (G2)', () => {
     expect(fogOpacity(fog, hidden)).toBeCloseTo(0.8, 6);
     expect(fogOpacity(fog, hidden - 20)).toBeLessThan(0.8);
     expect(fogOpacity({ near: 75, far: 400 }, fogLimit({ near: 75, far: 400 }))).toBeCloseTo(0.8, 6);
+  });
+});
+
+describe('the Night moon comes from one constant (C1 fix 9)', () => {
+  it('is the same azimuth and altitude in the sky moonSky draws and the light the preset throws', () => {
+    const preset = presetFor('night');
+    // The 333° S2 chose, kept here so a change of the one constant is a change of the pin (presets.test's own).
+    expect(NIGHT_MOON.azimuth).toBe(333);
+    expect(NIGHT_MOON.altitude).toBe(11);
+    const sky = moonSky('night');
+    expect(azimuthOf(sky.direction)).toBeCloseTo(NIGHT_MOON.azimuth, 6);
+    expect(ALTITUDE(sky.direction)).toBeCloseTo(NIGHT_MOON.altitude, 6);
+    // The preset's moon is that same moon, not a second copy of the numbers.
+    expect(preset.moon.direction).toEqual(sky.direction);
+    expect(preset.moon.fraction).toBe(sky.fraction);
+    expect(azimuthOf(preset.moon.direction)).toBeCloseTo(333, 6);
   });
 });
