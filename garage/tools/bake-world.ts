@@ -163,7 +163,7 @@ const edge = Array.from({ length: 101 }, (_, k) => k / 100).flatMap((t) => {
 })
 const lines = (line: [number, number][]) => line.map(([x, z]): [number, number] => [round(x, 1), round(z, 1)])
 const baked = {
-  version: 4 as const,
+  version: 5 as const,
   tile: TILE,
   bounds: {
     minX: round(Math.min(...edge.map((p) => p[0]))),
@@ -176,6 +176,7 @@ const baked = {
   roads: centrelines.map((line) => line.map(([x, z]): [number, number] => [round(x), round(z)])),
   roadInfo: roads.graph.edges.flatMap((edge) => [edge.dir, edge.lanesForward, edge.lanesBackward, edge.cls]),
   lamps: lamps.flatMap((lamp) => [round(lamp.x, 1), round(lamp.z, 1), round(lamp.yaw), lamp.kind]),
+  tanks: buildings.tanks.flatMap((tank) => [round(tank.x, 1), round(tank.z, 1), round(tank.y, 2), round(tank.tone, 2)]),
   seaface: { kerb: lines(face.lines.kerb), wall: lines(face.lines.wall), revetment: lines(face.lines.revetment) },
   credit: CREDIT as typeof CREDIT,
 }

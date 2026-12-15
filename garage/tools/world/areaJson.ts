@@ -11,9 +11,9 @@ const numbers = (list: number[], perLine: number) => {
 }
 
 export function areaJson(area: Area): string {
-  const { tiles, roads, roadInfo, lamps, seaface, ...rest } = area
+  const { tiles, roads, roadInfo, lamps, tanks, seaface, ...rest } = area
   const face = Object.entries(seaface)
     .map(([name, line]) => `    ${JSON.stringify(name)}: ${polyline(line as [number, number][])}`)
     .join(',\n')
-  return `{\n${Object.entries(rest).map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)},`).join('\n')}\n  "seaface": {\n${face}\n  },\n  "roadInfo": ${numbers(roadInfo, 15)},\n  "lamps": ${numbers(lamps, 8)},\n  "tiles": ${lines(tiles)},\n  "roads": ${lines(roads)}\n}\n`
+  return `{\n${Object.entries(rest).map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)},`).join('\n')}\n  "seaface": {\n${face}\n  },\n  "roadInfo": ${numbers(roadInfo, 15)},\n  "lamps": ${numbers(lamps, 8)},\n  "tanks": ${numbers(tanks, 8)},\n  "tiles": ${lines(tiles)},\n  "roads": ${lines(roads)}\n}\n`
 }

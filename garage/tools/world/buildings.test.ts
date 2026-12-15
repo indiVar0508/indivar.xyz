@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { buildingHeight, buildingWalls, extrudeBuildings, type Mesh } from './buildings.ts'
+import { buildingHeight, buildingId, buildingWalls, extrudeBuildings, FACADE, TANK_RADIUS, type Mesh } from './buildings.ts'
 import { readOsm, type Osm, type Tags } from './osm.ts'
-import { area, contains, type Point, type Polyline } from './polygon.ts'
+import { area, contains, distanceToSegment, type Point, type Polyline } from './polygon.ts'
 import { AREA, projection } from './project.ts'
 
 const proj = projection(AREA)
@@ -213,5 +213,118 @@ describe('extrudeBuildings', () => {
     expect(sum(triangles(roofs).map((t) => t.area)) / 200).toBeCloseTo(1, 2)
     const [footprint] = buildingWalls(osm, proj, [])
     expect(area(footprint) / 200).toBeCloseTo(1, 2)
+  })
+})
+
+describe('the facade attributes', () => {
+  const facadeOf = (walls: Mesh) => {
+    const count = walls.positions.length / 3
+    expect(walls.facade).toHaveLength(count * 3)
+    expect(walls.building).toHaveLength(count)
+    return { count, facade: walls.facade!, building: walls.building! }
+  }
+
+  it('gives every wall vertex a building id, its u and v, and the roof height', () => {
+    const { osm, way } = extract()
+    way(square(0, 0, 20), { building: 'yes', 'building:levels': '4' }) // 12 m
+    const { walls } = extrudeBuildings(osm, proj, [])
+    const { count, facade, building } = facadeOf(walls)
+    const id = buildingId(1)
+    for (let i = 0; i < count; i++) {
+      const [u, v, roof] = [facade[i * 3]!, facade[i * 3 + 1]!, facade[i * 3 + 2]!]
+      expect(v * FACADE.v).toBeCloseTo(walls.positions[i * 3 + 1]!, 6) // v is the height above the ground
+      expect(roof * FACADE.v).toBeCloseTo(12, 6)
+      expect(building[i]).toBeCloseTo(id, 6)
+      expect(u).toBeGreaterThanOrEqual(0)
+      expect(u).toBeLessThan(1)
+    }
+    // v = 0 on the ground vertices, the roof height on the top ones.
+    for (let i = 0; i < count; i++) expect(facade[i * 3 + 1]! * FACADE.v).toBeCloseTo(walls.positions[i * 3 + 1]!, 6)
+    expect([...new Set(Array.from({ length: count }, (_, i) => facade[i * 3 + 1]! * FACADE.v))].sort((a, b) => a - b)).toEqual([0, 12])
+  })
+
+  it('measures u in metres continuously around the footprint, a corner never restarting it', () => {
+    const { osm, way } = extract()
+    way(square(0, 0, 20), { building: 'yes', 'building:levels': '4' })
+    const { walls } = extrudeBuildings(osm, proj, [])
+    const { count, facade } = facadeOf(walls)
+    const u = (i: number) => facade[i * 3]! * FACADE.u
+    const [starts, lengths] = [[], []] as [number[], number[]]
+    for (let q = 0; q < count / 4; q++) {
+      const [a, b, c, d] = [q * 4, q * 4 + 1, q * 4 + 2, q * 4 + 3]
+      const edge = Math.hypot(walls.positions[b * 3]! - walls.positions[a * 3]!, walls.positions[b * 3 + 2]! - walls.positions[a * 3 + 2]!)
+      // Each wall's two u values are its edge's own length apart, and the top vertices carry the bottom ones' u.
+      expect(u(b) - u(a)).toBeCloseTo(edge, 4)
+      expect(u(c)).toBeCloseTo(u(b), 4)
+      expect(u(d)).toBeCloseTo(u(a), 4)
+      starts.push(u(a))
+      lengths.push(edge)
+    }
+    // The walls add up to the 80 m square, the last ending where the first began.
+    expect(sum(lengths)).toBeCloseTo(80, 4)
+    expect(Math.min(...starts)).toBeCloseTo(0, 4)
+    expect(Math.max(...starts)).toBeCloseTo(60, 4)
+  })
+
+  it('gives each building its own id, and a building its own from bake to bake', () => {
+    const { osm, way } = extract()
+    way(square(0, 0, 20), { building: 'yes' })
+    way(square(100, 0, 20), { building: 'yes' })
+    const first = extrudeBuildings(osm, proj, [])
+    const again = extrudeBuildings(osm, proj, [])
+    const ids = [...new Set(first.walls.building!)]
+    expect(ids).toHaveLength(2)
+    expect(ids[0]).not.toBeCloseTo(ids[1]!, 3)
+    expect([...again.walls.building!]).toEqual([...first.walls.building!])
+  })
+})
+
+describe('rooftop water tanks', () => {
+  // A single square building's roof ring as the bake built it: every wall quad's ground vertex.
+  const footprint = (walls: Mesh): Point[] => {
+    const ring: Point[] = []
+    for (let i = 0; i < walls.positions.length / 3; i += 4) ring.push([walls.positions[i * 3]!, walls.positions[i * 3 + 2]!])
+    return ring
+  }
+  const edgeDistance = (ring: Point[], p: Point) =>
+    Math.min(...ring.map((a, i) => distanceToSegment(p, a, ring[(i + 1) % ring.length]!)))
+
+  it('stands 1 to 4 tanks on a large roof, inside the footprint and clear of its edge', () => {
+    const { osm, way } = extract()
+    way(square(0, 0, 40), { building: 'yes', 'building:levels': '5' }) // 15 m, 1600 m²
+    const { walls, tanks } = extrudeBuildings(osm, proj, [])
+    const ring = footprint(walls)
+    expect(tanks.length).toBeGreaterThanOrEqual(1)
+    expect(tanks.length).toBeLessThanOrEqual(4)
+    for (const tank of tanks) {
+      expect(contains(ring, [tank.x, tank.z])).toBe(true)
+      expect(tank.y).toBe(15) // on the roof
+      expect(tank.tone).toBeGreaterThanOrEqual(0)
+      expect(tank.tone).toBeLessThanOrEqual(1)
+      expect(edgeDistance(ring, [tank.x, tank.z])).toBeGreaterThan(TANK_RADIUS + 0.4)
+    }
+  })
+
+  it('leaves a roof too small for a tank bare', () => {
+    const { osm, way } = extract()
+    way(square(0, 0, 5), { building: 'yes' }) // 25 m²
+    expect(extrudeBuildings(osm, proj, []).tanks).toEqual([])
+  })
+
+  it('puts tanks on most roofs, the same ones on every bake', () => {
+    const { osm, way } = extract()
+    const centres: Point[] = []
+    for (let i = 0; i < 5; i++) {
+      for (let j = 0; j < 4; j++) {
+        const [x, z] = [-150 + i * 60, 150 - j * 60]
+        centres.push([x + 10, z - 10])
+        way(square(x, z, 20), { building: 'yes', 'building:levels': '5' })
+      }
+    }
+    const { tanks } = extrudeBuildings(osm, proj, [])
+    expect(extrudeBuildings(osm, proj, []).tanks).toEqual(tanks)
+    const roofed = centres.filter(([x, z]) => tanks.some((tank) => Math.hypot(tank.x - x, tank.z - z) < 15))
+    expect(roofed.length).toBeGreaterThanOrEqual(14) // most of the 20: a few roofs have none
+    expect(tanks.length).toBeGreaterThanOrEqual(roofed.length)
   })
 })

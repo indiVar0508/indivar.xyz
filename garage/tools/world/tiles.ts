@@ -100,26 +100,34 @@ function area3(polygon: V3[]): number {
 }
 
 export function splitByTile(mesh: Mesh): Map<string, Mesh> {
-  const tiles = new Map<string, { positions: number[]; indices: number[]; remap: Map<number, number> }>()
-  const { positions, indices } = mesh
+  const tiles = new Map<string, { positions: number[]; indices: number[]; facade: number[]; building: number[]; remap: Map<number, number> }>()
+  const { positions, indices, facade, building } = mesh
   for (let t = 0; t < indices.length; t += 3) {
     const corners = [indices[t], indices[t + 1], indices[t + 2]]
     const x = corners.reduce((sum, i) => sum + positions[i * 3], 0) / 3
     const z = corners.reduce((sum, i) => sum + positions[i * 3 + 2], 0) / 3
     const key = tileName(...tileOf(x, z))
     let tile = tiles.get(key)
-    if (!tile) tiles.set(key, (tile = { positions: [], indices: [], remap: new Map() }))
+    if (!tile) tiles.set(key, (tile = { positions: [], indices: [], facade: [], building: [], remap: new Map() }))
     for (const i of corners) {
       let j = tile.remap.get(i)
       if (j === undefined) {
         j = tile.positions.length / 3
         tile.remap.set(i, j)
         tile.positions.push(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2])
+        if (facade) tile.facade.push(facade[i * 3], facade[i * 3 + 1], facade[i * 3 + 2])
+        if (building) tile.building.push(building[i])
       }
       tile.indices.push(j)
     }
   }
-  return new Map([...tiles].map(([key, t]) => [key, { positions: new Float32Array(t.positions), indices: new Uint32Array(t.indices) }]))
+  const meshOf = ({ positions, indices, facade: f, building: b }: { positions: number[]; indices: number[]; facade: number[]; building: number[] }): Mesh => ({
+    positions: new Float32Array(positions),
+    indices: new Uint32Array(indices),
+    ...(f.length ? { facade: new Float32Array(f) } : {}),
+    ...(b.length ? { building: new Float32Array(b) } : {}),
+  })
+  return new Map([...tiles].map(([key, t]) => [key, meshOf(t)]))
 }
 
 // Polygons cut along the tile edges, as simple counter-clockwise pieces by tile.
@@ -180,9 +188,13 @@ export async function tileGlb(meshes: Partial<Record<WorldMesh, Mesh>>): Promise
       .setAttribute('NORMAL', accessor('VEC3', normals(mesh)))
       .setIndices(accessor('SCALAR', indices))
       .setMaterial(material)
+    // The buildings' facade coordinates and ids (buildings.ts): the facade shader's only new inputs, quantized to 16 bits
+    // like the positions, so a metre of u is under 2 cm (see meshopt's quantizeGeneric below).
+    if (mesh.facade) primitive.setAttribute('_FACADE', accessor('VEC3', mesh.facade))
+    if (mesh.building) primitive.setAttribute('_BUILDING', accessor('SCALAR', mesh.building))
     scene.addChild(document.createNode(name).setMesh(document.createMesh(name).addPrimitive(primitive)))
   }
-  await document.transform(meshopt({ encoder: MeshoptEncoder, level: 'medium', quantizationVolume: 'scene', quantizePosition: 16 }))
+  await document.transform(meshopt({ encoder: MeshoptEncoder, level: 'medium', quantizationVolume: 'scene', quantizePosition: 16, quantizeGeneric: 16 }))
   return io.writeBinary(document)
 }
 

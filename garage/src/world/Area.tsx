@@ -6,7 +6,7 @@
 import { RigidBody, TrimeshCollider, useRapier, type RapierRigidBody } from '@react-three/rapier';
 import { useFrame, useThree } from '@react-three/fiber';
 import { use, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
-import type { Material, Mesh, MeshStandardMaterial, Object3D } from 'three';
+import { Color, CylinderGeometry, Float32BufferAttribute, InstancedMesh, MeshLambertMaterial, Object3D, type Material, type Mesh, type MeshStandardMaterial } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { useCutoff } from './Cutoffs';
@@ -18,7 +18,7 @@ import { started } from './startQa';
 import { bucketLamps, StreetLights, type LampState } from './components/StreetLights';
 import type { NightTier } from './night';
 import { lightWindows } from './windows';
-import { AREA_VERSION, LAMPS, checkAreaVersion, decodeCollision, TILE, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
+import { AREA_VERSION, LAMPS, TANKS, checkAreaVersion, decodeCollision, TILE, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
 import { pinWorldView, setWorldViewKey, type WorldView } from './worldView';
 import { decodeLand, standIn } from './land';
 import { loadEvent } from './loadMarks';
@@ -390,7 +390,55 @@ function StandIns({ parts, pending }: { parts: Map<string, ReturnType<typeof sta
   return null;
 }
 
-function TileView({ tile: { scene, surface, walls }, lamps }: { tile: Tile; lamps: number[] | undefined }) {
+/** A rooftop tank's size: about 1.2 m across and 1.3 m tall (the black plastic ones on Marine Drive's roofs). */
+const TANK = { radius: 0.6, height: 1.3, lift: 0.02 } as const;
+
+/**
+ * Every tile's tanks, instanced: one geometry and one material for the whole world. The material is the traffic's own
+ * instanced `MeshLambertMaterial` (vertex colours, instance colour), so the tanks add no shader program; the white vertex
+ * colours are what that program expects, and each instance's own colour is its weathered black.
+ */
+const tankGeometry = new CylinderGeometry(TANK.radius, TANK.radius, TANK.height, 10, 1);
+tankGeometry.setAttribute('color', new Float32BufferAttribute(new Float32Array(tankGeometry.attributes.position.count * 3).fill(1), 3));
+const tankMaterial = new MeshLambertMaterial({ vertexColors: true });
+const TANK_BLACK = new Color(0x1d1d1f);
+const TANK_GREY = new Color(0x55524c);
+
+/** One tile's rooftop tanks, from area.json's `tanks` (x, z, roof, tone each): a few instances, placed once. The
+ *  InstancedMesh itself stands at the tanks' own centre (their instances are relative to it), so the world — culling, the
+ *  haze's bounds — sees them where they are, not at the origin. */
+function Tanks({ tanks }: { tanks: number[] }) {
+  const mesh = useMemo(() => {
+    const count = Math.floor(tanks.length / TANKS);
+    if (!count) return null;
+    const mean = (part: number): number => {
+      let sum = 0;
+      for (let i = part; i < tanks.length; i += TANKS) sum += tanks[i]!;
+      return sum / count;
+    };
+    const [cx, cy, cz] = [mean(0), mean(2), mean(1)]; // x, roof, z
+    const instanced = new InstancedMesh(tankGeometry, tankMaterial, count);
+    instanced.position.set(cx, cy, cz);
+    const place = new Object3D();
+    const color = new Color();
+    for (let k = 0; k < count; k++) {
+      const at = k * TANKS;
+      place.position.set(tanks[at]! - cx, tanks[at + 2]! + TANK.lift + TANK.height / 2 - cy, tanks[at + 1]! - cz);
+      place.updateMatrix();
+      instanced.setMatrixAt(k, place.matrix);
+      instanced.setColorAt(k, color.copy(TANK_BLACK).lerp(TANK_GREY, tanks[at + 3]!));
+    }
+    instanced.instanceMatrix.needsUpdate = true;
+    if (instanced.instanceColor) instanced.instanceColor.needsUpdate = true;
+    instanced.computeBoundingSphere();
+    return instanced;
+  }, [tanks]);
+  // The primitive is not disposed by R3F: release this tile's instance buffers, never the shared geometry or material.
+  useEffect(() => () => mesh?.dispose(), [mesh]);
+  return mesh ? <primitive object={mesh} /> : null;
+}
+
+function TileView({ tile: { scene, surface, walls }, lamps, tanks }: { tile: Tile; lamps: number[] | undefined; tanks: number[] | undefined }) {
   // One fixed cuboid for each lamp post in the tile, made with the tile's own colliders and removed with it: made here and not
   // as JSX, since a tile has tens of them.
   const { world, rapier } = useRapier();
@@ -432,6 +480,7 @@ function TileView({ tile: { scene, surface, walls }, lamps }: { tile: Tile; lamp
   return (
     <group>
       <primitive object={scene} />
+      {tanks && tanks.length > 0 && <Tanks tanks={tanks} />}
       <RigidBody type="fixed" colliders={false}>
         {surface && <TrimeshCollider args={surface} />}
         {walls && <TrimeshCollider args={walls} />}
@@ -526,16 +575,25 @@ export function Area({ streaming, focus, lights }: { streaming: boolean; focus: 
     for (const [name, indices] of bucketLamps(file.lamps)) byTile.set(name, indices.flatMap((index) => file.lamps.slice(index * LAMPS, index * LAMPS + LAMPS)));
     return byTile;
   }, [file]);
+  // Each tile's rooftop tanks, x, z, roof, tone each, from the area's list by where a tank stands.
+  const rooftop = useMemo(() => {
+    const byTile = new Map<string, number[]>();
+    for (let k = 0; k + TANKS <= file.tanks.length; k += TANKS) {
+      const name = tileName(Math.floor(file.tanks[k]! / TILE), Math.floor(file.tanks[k + 1]! / TILE));
+      byTile.set(name, [...(byTile.get(name) ?? []), ...file.tanks.slice(k, k + TANKS)]);
+    }
+    return byTile;
+  }, [file]);
   const names = useMemo(() => [...near, ...streamed].map(({ name }) => name), [near, streamed]);
   return (
     <>
       {lights && <StreetLights lamps={file.lamps} tiles={names} tier={lights.tier} state={lights.state} />}
       <StandIns parts={stand} pending={pendingNames} />
       {near.map((tile) => (
-        <TileView key={tile.name} tile={tile} lamps={posts.get(tile.name)} />
+        <TileView key={tile.name} tile={tile} lamps={posts.get(tile.name)} tanks={rooftop.get(tile.name)} />
       ))}
       {streamed.map((tile) => (
-        <TileView key={tile.name} tile={tile} lamps={posts.get(tile.name)} />
+        <TileView key={tile.name} tile={tile} lamps={posts.get(tile.name)} tanks={rooftop.get(tile.name)} />
       ))}
     </>
   );

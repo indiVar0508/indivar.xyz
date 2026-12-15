@@ -1,6 +1,6 @@
 // The drive world's asset contract (spec 2026-11-28 §5.2): area.json and each tile's GLB and .col, within budget.
 // Shared by the world and tools/check-assets.ts, so it imports only what Node can load directly.
-import { AREA_VERSION, CREDIT, LAMPS, ROAD_INFO, TILE, tileName, type Area } from './format.ts';
+import { AREA_VERSION, CREDIT, LAMPS, ROAD_INFO, TANKS, TILE, tileName, type Area } from './format.ts';
 
 /** The materials a tile's geometry is merged by; each is one mesh (and node) of that name in the tile's GLB. */
 export const WORLD_MESHES = ['road', 'marking', 'pavement', 'ground', 'building', 'roof', 'seawall', 'promenade', 'wall', 'revetment', 'barrier'] as const;
@@ -65,6 +65,9 @@ export function worldAssetErrors({ area, tiles }: WorldAssetFacts): string[] {
   if (!area.roads?.length) errors.push('area.json has no roads');
   else if (area.roadInfo?.length !== area.roads.length * ROAD_INFO) errors.push(`area.json has ${area.roadInfo?.length ?? 0} road info values; ${area.roads.length} roads need ${area.roads.length * ROAD_INFO}`);
   if (area.lamps && area.lamps.length % LAMPS) errors.push(`area.json has ${area.lamps.length} lamp values; they are ${LAMPS} per lamp`);
+  if (!area.tanks || area.tanks.length % TANKS || area.tanks.some((value) => !Number.isFinite(value))) {
+    errors.push(`area.json has ${area.tanks?.length ?? 0} tank values; they are ${TANKS} numbers per tank`);
+  }
   // The sea face's three lines are parallel offsets of the same kerb: one point each, or the cross-section is broken.
   const face = area.seaface;
   const lengths = face ? [face.kerb?.length ?? 0, face.wall?.length ?? 0, face.revetment?.length ?? 0] : [];

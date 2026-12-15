@@ -26,23 +26,41 @@
 import earcut from 'earcut'
 import { clipRing } from './clip.ts'
 import type { Osm, OsmWay, Tags } from './osm.ts'
-import { area as signedArea, checkRing, contains, lengthInside, untangle, type Point, type Polygon, type Polyline } from './polygon.ts'
+import { area as signedArea, checkRing, contains, distanceToSegment, lengthInside, untangle, type Point, type Polygon, type Polyline } from './polygon.ts'
 import { AREA, placeOf, type Area, type Projection } from './project.ts'
 
 export interface Mesh {
   positions: Float32Array // x, y, z per vertex
   indices: Uint32Array // three per triangle
+  /** The facade shader's coordinates, three per vertex and packed into [0, 1]: u metres along the wall / 1024, v metres
+   *  above the ground / 256, and the building's roof height / 256 (facade.shader.ts). */
+  facade?: Float32Array
+  /** Each vertex's building id, [0, 1): a hash of the OSM id, so one building keeps its palette and its window rhythm. */
+  building?: Float32Array
+}
+
+/** A rooftop water tank: its centre in plan, the roof it stands on, and how weathered its black is (0 new, 1 grey). */
+export interface Tank {
+  x: number
+  z: number
+  y: number
+  tone: number
 }
 
 export interface BuildingMeshes {
   walls: Mesh
   roofs: Mesh
+  tanks: Tank[]
 }
+
+/** The scales the facade's u, v and roof height are packed by (metres per unit of the [0, 1) attribute). */
+export const FACADE = { u: 1024, v: 256 } as const
 
 interface Footprint {
   outer: Polygon // counter-clockwise
   holes: Polygon[] // clockwise
   height: number
+  id: number // the OSM way's or relation's id
 }
 
 const LEVEL = 3 // metres per storey
@@ -71,26 +89,52 @@ export function buildingHeight(tags: Tags): number {
 }
 
 export function extrudeBuildings(osm: Osm, proj: Projection, roads: Polyline[], area: Area = AREA): BuildingMeshes {
-  const walls = { positions: [] as number[], indices: [] as number[] }
+  const walls = { positions: [] as number[], indices: [] as number[], facade: [] as number[], building: [] as number[] }
   const roofs = { positions: [] as number[], indices: [] as number[] }
-  for (const { outer, holes, height: h } of footprints(osm, proj, roads, area)) {
+  const tanks: Tank[] = []
+  for (const { outer, holes, height: h, id } of footprints(osm, proj, roads, area)) {
+    const key = buildingId(id)
     for (const ring of [outer, ...holes]) {
+      // u is metres along the wall, accumulated around the whole ring: a corner does not restart the window rhythm.
+      let u = 0
       ring.forEach((a, i) => {
         const b = ring[(i + 1) % ring.length]
+        const length = Math.hypot(b[0] - a[0], b[1] - a[1])
         const base = walls.positions.length / 3
         walls.positions.push(a[0], 0, a[1], b[0], 0, b[1], b[0], h, b[1], a[0], h, a[1])
         walls.indices.push(base, base + 1, base + 2, base, base + 2, base + 3)
+        const [u0, u1] = [(u % FACADE.u) / FACADE.u, ((u + length) % FACADE.u) / FACADE.u]
+        const [v0, v1, vh] = [0, h / FACADE.v, h / FACADE.v]
+        walls.facade.push(u0, v0, vh, u1, v0, vh, u1, v1, vh, u0, v1, vh)
+        for (let k = 0; k < 4; k++) walls.building.push(key)
+        u += length
       })
     }
     const base = roofs.positions.length / 3
     for (const ring of [outer, ...holes]) for (const [x, z] of ring) roofs.positions.push(x, h, z)
     for (const i of triangulate(outer, holes)) roofs.indices.push(base + i)
+    tanks.push(...roofTanks(outer, holes, h, id))
   }
-  const mesh = ({ positions, indices }: { positions: number[]; indices: number[] }) => ({
+  const mesh = ({ positions, indices, facade, building }: { positions: number[]; indices: number[]; facade?: number[]; building?: number[] }) => ({
     positions: new Float32Array(positions),
     indices: new Uint32Array(indices),
+    ...(facade?.length ? { facade: new Float32Array(facade) } : {}),
+    ...(building?.length ? { building: new Float32Array(building) } : {}),
   })
-  return { walls: mesh(walls), roofs: mesh(roofs) }
+  return { walls: mesh(walls), roofs: mesh(roofs), tanks }
+}
+
+/**
+ * A building's identity, from its OSM id: a float in [0, 1) that the facade shader reads as the palette, the window pitch
+ * and the lit windows' pattern. Stable across bakes (and independent of a ring's direction and start point), so one
+ * building is always the same building; two neighbouring ids are not near each other (the multiply and the shifts mix
+ * them), so a row of buildings is not a palette gradient.
+ */
+export function buildingId(id: number): number {
+  let h = Math.imul(id ^ 0x9e3779b9, 0x85ebca6b)
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35)
+  h ^= h >>> 16
+  return (h >>> 0) / 4294967296
 }
 
 // The footprints' outer rings, counter-clockwise: the walls the car meets. Courtyards are left out, since nothing
@@ -105,13 +149,13 @@ const isPart = (tags: Tags) => tags['building:part'] !== undefined && tags['buil
 function footprints(osm: Osm, proj: Projection, roads: Polyline[], area: Area): Footprint[] {
   const ways = new Map(osm.ways.map((w) => [w.id, w]))
   const closed = (way: OsmWay | undefined): way is OsmWay => !!way && way.nodes.length >= 4 && way.nodes[0] === way.nodes[way.nodes.length - 1]
-  const shapes: { outers: OsmWay[]; inners: OsmWay[]; tags: Tags }[] = []
-  for (const way of osm.ways) if ((isBuilding(way.tags) || isPart(way.tags)) && closed(way)) shapes.push({ outers: [way], inners: [], tags: way.tags })
+  const shapes: { outers: OsmWay[]; inners: OsmWay[]; tags: Tags; id: number }[] = []
+  for (const way of osm.ways) if ((isBuilding(way.tags) || isPart(way.tags)) && closed(way)) shapes.push({ outers: [way], inners: [], tags: way.tags, id: way.id })
   for (const relation of osm.relations) {
     if (relation.tags.type !== 'multipolygon' || !(isBuilding(relation.tags) || isPart(relation.tags))) continue
     const members = (role: string) => relation.members.filter((m) => m.type === 'way' && m.role === role).map((m) => ways.get(m.ref)).filter(closed)
     const outers = [...members('outer'), ...members('')].filter((w) => !isBuilding(w.tags) && !isPart(w.tags))
-    shapes.push({ outers, inners: members('inner'), tags: relation.tags })
+    shapes.push({ outers, inners: members('inner'), tags: relation.tags, id: relation.id })
   }
 
   // Each ring cut to the area, projected and untangled into simple pieces: counter-clockwise outlines, and
@@ -128,7 +172,7 @@ function footprints(osm: Osm, proj: Projection, roads: Polyline[], area: Area): 
       return turned
     })
   }
-  const built = shapes.flatMap(({ outers, inners, tags }) => {
+  const built = shapes.flatMap(({ outers, inners, tags, id }) => {
     const holes = inners.flatMap(pieces(true))
     const part = isPart(tags)
     return outers.flatMap(pieces(false)).map((outer) => ({
@@ -136,6 +180,7 @@ function footprints(osm: Osm, proj: Projection, roads: Polyline[], area: Area): 
       holes: holes.filter((h) => contains(outer, inside(h))),
       height: buildingHeight(tags),
       part,
+      id,
     }))
   })
 
@@ -150,7 +195,7 @@ function footprints(osm: Osm, proj: Projection, roads: Polyline[], area: Area): 
       return [level ? { ...f, height: f.height - ROOF_GAP } : f]
     })
     .filter((f) => roadInside(f.outer) - f.holes.reduce((sum, h) => sum + roadInside(h), 0) <= CROSSED)
-    .map(({ outer, holes, height }) => ({ outer, holes, height }))
+    .map(({ outer, holes, height, id }) => ({ outer, holes, height, id }))
 }
 
 // Metres of the roads inside a ring, through a grid of the roads' segments.
@@ -211,4 +256,59 @@ function inside(ring: Polygon): Point {
     if (size > best[0]) best = [size, [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3]]
   }
   return best[1]
+}
+
+/** A tank's radius: about 1.2 m across, as the black plastic ones on Marine Drive's roofs are. */
+export const TANK_RADIUS = 0.6
+/** How far a tank stays clear of the roof's edge, so it reads against the sky and never overhangs. */
+const TANK_EDGE = 0.5
+/** Tanks on one roof keep this many metres apart. */
+const TANK_GAP = 2.2
+
+/**
+ * The water tanks on a roof (1 to 4 on most roofs, on the larger ones), placed on the roof polygon, clear of the parapet
+ * and of any courtyard, from the building's own id: the same roof every bake. Roofs too small for a tank, and a few
+ * roofs that have none, get nothing.
+ */
+export function roofTanks(outer: Polygon, holes: Polygon[], height: number, id: number): Tank[] {
+  const next = seeded(id)
+  const rings = [outer, ...holes]
+  const size = Math.abs(signedArea(outer)) - holes.reduce((sum, hole) => sum + Math.abs(signedArea(hole)), 0)
+  if (size < 30 || next() > 0.86) return []
+  const edgeDistance = (p: Point): number => Math.min(...rings.flatMap((ring) => ring.map((a, i) => distanceToSegment(p, a, ring[(i + 1) % ring.length]))))
+  const clear = (p: Point): boolean => edgeDistance(p) >= TANK_RADIUS + TANK_EDGE && holes.every((hole) => !contains(hole, p))
+  const want = Math.min(1 + Math.floor(next() * 4), Math.max(1, Math.floor(size / 60)))
+  const [xs, zs] = [outer.map((p) => p[0]), outer.map((p) => p[1])]
+  const [x0, x1, z0, z1] = [Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs)]
+  const step = Math.max(2.5, Math.sqrt((x1 - x0) * (z1 - z0) / 24))
+  const candidates: { p: Point; order: number }[] = []
+  for (let x = x0 + step / 2; x < x1; x += step) {
+    for (let z = z0 + step / 2; z < z1; z += step) {
+      const p: Point = [x + (next() - 0.5) * step * 0.6, z + (next() - 0.5) * step * 0.6]
+      if (contains(outer, p) && clear(p)) candidates.push({ p, order: next() })
+    }
+  }
+  candidates.sort((a, b) => a.order - b.order)
+  const placed: Tank[] = []
+  for (const { p } of candidates) {
+    if (placed.length >= want) break
+    if (placed.some((tank) => Math.hypot(tank.x - p[0], tank.z - p[1]) < TANK_GAP)) continue
+    placed.push({ x: p[0], z: p[1], y: height, tone: next() < 0.18 ? 0.35 + 0.45 * next() : 0 })
+  }
+  if (!placed.length) {
+    const p = inside(outer)
+    if (contains(outer, p) && clear(p)) placed.push({ x: p[0], z: p[1], y: height, tone: next() < 0.18 ? 0.35 + 0.45 * next() : 0 })
+  }
+  return placed
+}
+
+/** A deterministic source of numbers in [0, 1) for a building id (xorshift32, seeded from the id). */
+function seeded(id: number): () => number {
+  let state = (Math.imul(id, 0x9e3779b1) ^ 0x85ebca6b) >>> 0 || 1
+  return () => {
+    state = (state ^ (state << 13)) >>> 0
+    state = (state ^ (state >>> 17)) >>> 0
+    state = (state ^ (state << 5)) >>> 0
+    return state / 4294967296
+  }
 }
