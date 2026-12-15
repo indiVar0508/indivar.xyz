@@ -38,7 +38,11 @@ async function openGarage(page: Page, setup?: () => Promise<unknown>): Promise<s
   return errors;
 }
 
-/** Answers every tile request `ms` late, then lets it through: the city comes in while the door is up. */
+/**
+ * Answers every tile request `ms` late, then lets it through: the city comes in while the door is up. Installed from
+ * `openGarage`'s setup, before the navigation: the idle prefetch (L3) asks for the near tiles about 2 s after the
+ * garage is ready, so a route installed after `goto` would miss them.
+ */
 async function slowTiles(page: Page, ms: number): Promise<void> {
   await page.route('**/world/mumbai/tiles/**', async (route) => {
     await new Promise((resolve) => setTimeout(resolve, ms));
@@ -89,8 +93,7 @@ const NECKLACE = 130;
 
 test('shows Marine Drive loading while the city comes in behind the open door, and hides once the world has drawn', async ({ page }) => {
   test.setTimeout(240_000);
-  const errors = await openGarage(page);
-  await slowTiles(page, 4_000);
+  const errors = await openGarage(page, () => slowTiles(page, 4_000));
   await driveOutButton(page).click();
   // The door is up (2 s) and the world is still fetching tiles, so the overlay is up.
   await expect(overlay(page)).toBeVisible({ timeout: 30_000 });
@@ -106,8 +109,7 @@ test('shows Marine Drive loading while the city comes in behind the open door, a
 
 test('cancels from the overlay, by its button and by Esc, back to the garage', async ({ page }) => {
   test.setTimeout(240_000);
-  const errors = await openGarage(page);
-  await slowTiles(page, 4_000);
+  const errors = await openGarage(page, () => slowTiles(page, 4_000));
   for (const how of ['button', 'Escape'] as const) {
     await driveOutButton(page).click();
     await expect(overlay(page)).toBeVisible({ timeout: 30_000 });
@@ -124,10 +126,9 @@ test('cancels from the overlay, by its button and by Esc, back to the garage', a
 
 test('keeps the radio dock uncovered while the overlay shows', async ({ page }) => {
   test.setTimeout(240_000);
-  const errors = await openGarage(page);
+  const errors = await openGarage(page, () => slowTiles(page, 4_000));
   await page.getByRole('button', { name: 'Most Wanted radio' }).click();
   await expect(page.locator('.radio')).toBeVisible();
-  await slowTiles(page, 4_000);
   await driveOutButton(page).click();
   await expect(overlay(page)).toBeVisible({ timeout: 30_000 });
   // Nothing of the overlay is over the dock: the middle of the radio is the radio (its player's iframe, or its head).
@@ -143,17 +144,19 @@ test('keeps the radio dock uncovered while the overlay shows', async ({ page }) 
 
 test('goes back to the garage, not the page, when the world chunk fails after the door is up, and drives out on the next try', async ({ page }) => {
   test.setTimeout(300_000);
-  const errors = await openGarage(page);
+  // Held back until the door is up (2 s) and the loading screen is waiting on the same chunk: the idle prefetch (or a
+  // hover over Drive out) asks for it first, so the request is already in flight. Installed before the navigation so
+  // that the idle prefetch cannot get past it.
+  let blocked = true;
+  const errors = await openGarage(page, async () => {
+    await page.route(WORLD_CHUNK, async (route) => {
+      if (!blocked) return route.continue();
+      await page.waitForTimeout(4_000);
+      await route.abort('failed').catch(() => undefined);
+    });
+  });
   await page.getByRole('button', { name: 'Most Wanted radio' }).click();
   await expect(page.locator('.radio')).toBeVisible();
-  // Held back until the door is up (2 s) and the loading screen is waiting on the same chunk: a hover over Drive
-  // out prefetches it, so the request is already in flight.
-  let blocked = true;
-  await page.route(WORLD_CHUNK, async (route) => {
-    if (!blocked) return route.continue();
-    await page.waitForTimeout(4_000);
-    await route.abort('failed').catch(() => undefined);
-  });
   await driveOutButton(page).click();
   // The world's own failure: the garage, its canvas and the radio, and not the page's error instead of them.
   await expect(page.getByText('Couldn’t load Mumbai')).toBeVisible({ timeout: 60_000 });
@@ -174,7 +177,7 @@ test('goes back to the garage, not the page, when the world chunk fails after th
 
 test('keeps the overlay up, under the curtain, until the drive is black: no flash of the garage', async ({ page }) => {
   test.setTimeout(240_000);
-  const errors = await openGarage(page);
+  const errors = await openGarage(page, () => slowTiles(page, 4_000));
   // One observer, before Drive out: records arrive in mutation order, so walking them in order says whether the curtain
   // was black at the record that took the overlay away.
   await page.evaluate(() => {
@@ -192,7 +195,6 @@ test('keeps the overlay up, under the curtain, until the drive is black: no flas
     });
     observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
   });
-  await slowTiles(page, 4_000);
   await driveOutButton(page).click();
   await expect(overlay(page)).toBeVisible({ timeout: 30_000 });
   await expect(page.locator('body')).toHaveAttribute('data-world-ready', 'true', { timeout: 120_000 });

@@ -186,11 +186,17 @@ test('closing the drive mid-compile and just before ready, then reopening, gives
   await page.getByRole('button', { name: 'Drive out', exact: true }).click();
   await expect(page.locator('.drive-dash')).toBeVisible({ timeout: 120_000 });
   await expect(page.locator('body')).toHaveAttribute('data-world-ready', 'true', { timeout: 150_000 });
-  await expect(page.locator('canvas')).toHaveCount(1);
   expect(await page.evaluate(() => (window as W).garageWorld.programs())).toBeGreaterThan(0);
   await expect.poll(() => page.evaluate(() => (window as W).garageArea.attachedTiles()), { timeout: 30_000 }).toBeGreaterThan(0);
-  // A stale callback would have set `worldReady` for the closed world; there is one stage and one draw.
-  expect(await page.locator('.stage').count()).toBe(1);
+  // A stale callback would have set `worldReady` for the closed world; there is one stage drawing: the world's. (The
+  // garage's canvas is kept, hidden and stopped, L3.) Both stages must be there, the world's first and visible, the
+  // garage's second and hidden: a missing garage (or only the garage) is not this world.
+  const stages = await page.evaluate(() =>
+    [...document.querySelectorAll('canvas')].map((canvas) => ({ stage: canvas.closest('.stage') !== null, visible: getComputedStyle(canvas.closest('.stage') ?? canvas).visibility !== 'hidden' })),
+  );
+  expect(stages).toHaveLength(2);
+  expect(stages.every((stage) => stage.stage)).toBe(true);
+  expect(stages.map((stage) => stage.visible)).toEqual([true, false]);
   expect(errors).toEqual([]);
 });
 

@@ -22,7 +22,7 @@ export function releaseObject(root: Object3D): void {
   for (const texture of textures) texture.dispose();
 }
 
-/** Call with a cached model's scene: its parts are disposed when the component unmounts. */
-export function useReleaseOnUnmount(root: Object3D): void {
-  useEffect(() => () => releaseObject(root), [root]);
+/** Call with a cached model's scene: its parts are disposed when the component unmounts (when `owner`, its own). */
+export function useReleaseOnUnmount(root: Object3D, owner = true): void {
+  useEffect(() => (owner ? () => releaseObject(root) : undefined), [root, owner]);
 }

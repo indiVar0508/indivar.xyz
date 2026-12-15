@@ -532,11 +532,32 @@ test.describe('out of the door and back', () => {
     } as typeof MessagePort.prototype.postMessage;
   }
 
-  async function openGarage(page: Page): Promise<string[]> {
+  /** Each canvas's own draw calls, in DOM order: which canvas is actually rendering, not just visible. */
+  function watchDraws() {
+    const w = window as unknown as { __canvasDraws: () => { visible: boolean; draws: number }[] };
+    const draws = new WeakMap<HTMLCanvasElement, number>();
+    w.__canvasDraws = () => [...document.querySelectorAll('canvas')].map((canvas) => ({ visible: getComputedStyle(canvas.closest('.stage') ?? canvas).visibility !== 'hidden', draws: draws.get(canvas) ?? 0 }));
+    const proto = WebGL2RenderingContext.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+    for (const name of ['drawElements', 'drawArrays', 'drawElementsInstanced', 'drawArraysInstanced']) {
+      const draw = proto[name];
+      if (!draw) continue;
+      proto[name] = function (this: WebGL2RenderingContext, ...args: unknown[]) {
+        const canvas = this.canvas as HTMLCanvasElement;
+        draws.set(canvas, (draws.get(canvas) ?? 0) + 1);
+        return draw.apply(this, args);
+      };
+    }
+  }
+  const canvasDraws = (page: Page) => page.evaluate(() => (window as unknown as { __canvasDraws(): { visible: boolean; draws: number }[] }).__canvasDraws());
+
+  /** The garage. `setup` runs before the navigation: routes for the world's files must be, or the idle prefetch (L3,
+   *  about 2 s after the garage is ready) asks for them through them. */
+  async function openGarage(page: Page, setup?: () => Promise<unknown>): Promise<string[]> {
     const errors: string[] = [];
     page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
     page.on('pageerror', (error) => errors.push(error.message));
     await page.addInitScript(watchAudio);
+    if (setup) await setup();
     await page.goto('./?qa&quality=low');
     await expect(page.locator('body')).toHaveAttribute('data-ready', 'true', { timeout: 150_000 });
     await expect(page.locator('.loader')).toHaveCount(0);
@@ -579,13 +600,25 @@ test.describe('out of the door and back', () => {
       return squares / n - (sum / n) ** 2;
     });
 
-  test('drives out into Mumbai and back twice, on one canvas, with one engine running', async ({ page }) => {
+  test('drives out into Mumbai and back twice, on one rendering canvas, with one engine running', async ({ page }) => {
     test.setTimeout(480_000);
-    const errors = await openGarage(page);
+    const errors = await openGarage(page, async () => page.addInitScript(watchDraws));
     await expect.poll(() => middleVariance(page)).toBeGreaterThan(100);
+    // L3: the garage's canvas is kept while driving, hidden and stopped; the world's is the one visible rendering canvas.
+    const rendering = () => page.evaluate(() => [...document.querySelectorAll('canvas')].filter((canvas) => getComputedStyle(canvas.closest('.stage') ?? canvas).visibility !== 'hidden').length);
     for (let round = 1; round <= 2; round++) {
       await driveOut(page);
-      await expect(page.locator('canvas')).toHaveCount(1);
+      await expect(page.locator('canvas')).toHaveCount(2);
+      expect(await rendering()).toBe(1);
+      // And it is the world's that renders: its draws rise, the hidden garage's do not (the per-canvas counter).
+      const drawsBefore = await canvasDraws(page);
+      await page.waitForTimeout(500);
+      const drawsAfter = await canvasDraws(page);
+      expect(drawsAfter).toHaveLength(2);
+      expect(drawsAfter[0]!.visible).toBe(true);
+      expect(drawsAfter[0]!.draws).toBeGreaterThan(drawsBefore[0]!.draws);
+      expect(drawsAfter[1]!.visible).toBe(false);
+      expect(drawsAfter[1]!.draws).toBe(drawsBefore[1]!.draws);
       // The engine started with Drive out, and the page's car has it running.
       await expect.poll(async () => (await engine(page)).status).toBe('running');
       expect((await drive(page)).rpm).toBeGreaterThan(1000);
@@ -652,9 +685,10 @@ test.describe('out of the door and back', () => {
   const outside = (page: Page) => page.evaluate(() => (window as unknown as { garageOutside(): boolean }).garageOutside());
 
   test('rests with the door shut and nothing showing through its slats; the night outside shows only while it is open', async ({ page }) => {
-    const errors = await openGarage(page);
+    const errors = await openGarage(page, async () => {
+      await page.route('**/world/mumbai/area.json*', () => undefined); // never answers: the world waits
+    });
     expect(await outside(page)).toBe(false);
-    await page.route('**/world/mumbai/area.json*', () => undefined); // never answers: the world waits
     await driveOutButton(page).click();
     await expect.poll(() => outside(page)).toBe(true);
     await page.getByRole('button', { name: /^Cancel/ }).click();
@@ -664,8 +698,9 @@ test.describe('out of the door and back', () => {
   });
 
   test('cancels a Drive out that never finishes, by its button or Esc, back to the garage', async ({ page }) => {
-    const errors = await openGarage(page);
-    await page.route('**/world/mumbai/area.json*', () => undefined); // a stalled download
+    const errors = await openGarage(page, async () => {
+      await page.route('**/world/mumbai/area.json*', () => undefined); // a stalled download
+    });
     for (const how of ['button', 'Escape'] as const) {
       await driveOutButton(page).click();
       const cancel = page.getByRole('button', { name: /^Cancel/ });
@@ -682,8 +717,9 @@ test.describe('out of the door and back', () => {
   });
 
   test('falls back to the garage when the world loses its WebGL context while it loads', async ({ page }) => {
-    const errors = await openGarage(page);
-    await page.route('**/world/mumbai/area.json*', () => undefined);
+    const errors = await openGarage(page, async () => {
+      await page.route('**/world/mumbai/area.json*', () => undefined);
+    });
     await driveOutButton(page).click();
     // three sets data-engine in the WebGLRenderer's constructor: losing the context sooner would be before R3F has its renderer.
     await expect(page.locator('canvas[data-engine]')).toHaveCount(2, { timeout: 60_000 });
@@ -700,7 +736,7 @@ test.describe('out of the door and back', () => {
     // A tile near the spawn: the world is not ready without it.
     const tile = (await tilesOf(page)).near[0]!;
     await page.route(`**/world/mumbai/tiles/${tile}.col`, (route) => route.fulfill({ status: 404, body: 'missing' }));
-    const errors = await openGarage(page);
+    const errors = await openGarage(page, async () => page.addInitScript(watchDraws));
     await driveOutButton(page).click();
     await expect(page.getByText('Couldn’t load Mumbai')).toBeVisible({ timeout: 120_000 });
     await expect(driveOutButton(page)).toBeEnabled();
@@ -710,16 +746,24 @@ test.describe('out of the door and back', () => {
     expect(errors.some((error) => error.includes(`${tile}.col`))).toBe(true);
     await page.unroute(`**/world/mumbai/tiles/${tile}.col`);
     await driveOut(page);
-    await expect(page.locator('canvas')).toHaveCount(1);
+    // The garage's kept canvas and the world's (L3), and the world's is the one actually drawing.
+    await expect(page.locator('canvas')).toHaveCount(2);
+    const drawsBefore = await canvasDraws(page);
+    await page.waitForTimeout(500);
+    const drawsAfter = await canvasDraws(page);
+    expect(drawsAfter.map((canvas) => canvas.visible)).toEqual([true, false]);
+    expect(drawsAfter[0]!.draws).toBeGreaterThan(drawsBefore[0]!.draws);
+    expect(drawsAfter[1]!.draws).toBe(drawsBefore[1]!.draws);
     await expect(page.getByText('Couldn’t load Mumbai')).toHaveCount(0);
   });
   test('streams on while driving out, stops when Garage is pressed mid-stream, and makes no requests the second time', async ({ page }) => {
     test.setTimeout(480_000);
     const { near } = await tilesOf(page);
-    const errors = await openGarage(page);
+    // The slow-tile route is installed before the navigation: the idle prefetch (about 2 s after ready) must go through it.
+    const release = await slowTiles(page, near, 3_000);
     const requests: string[] = [];
     page.on('request', (request) => request.url().includes('/world/mumbai/') && requests.push(request.url()));
-    const release = await slowTiles(page, near, 3_000);
+    const errors = await openGarage(page);
     const ready = async () => {
       const started = Date.now();
       await driveOutButton(page).click();
@@ -757,7 +801,11 @@ test.describe('out of the door and back', () => {
 
   test('prefetches the world and the area’s first files when Drive out is hovered, and the press shares them', async ({ page }) => {
     test.setTimeout(300_000);
-    const errors = await openGarage(page);
+    // A 3G connection leaves the idle prefetch alone (it is the slow-connection rule) while the pointer's own prefetch
+    // still runs: what is measured here is the hover, not the idle traffic.
+    const errors = await openGarage(page, async () => {
+      await page.addInitScript(() => Object.defineProperty(navigator, 'connection', { value: { saveData: false, effectiveType: '3g' }, configurable: true }));
+    });
     const requests: string[] = [];
     page.on('request', (request) => request.url().includes('/world/mumbai/') && requests.push(new URL(request.url()).pathname.split('/world/mumbai/')[1]!));
     await driveOutButton(page).hover();

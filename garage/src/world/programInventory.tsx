@@ -11,6 +11,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { useEffect } from 'react';
 import type { WebGLRenderer } from 'three';
 import { QA } from '../qa';
+import { traceLinks } from '../linkTrace';
 
 /** One distinct program: its real cache key, the material family and source material(s), and its production timing. */
 export type ProgramRow = {
@@ -103,6 +104,7 @@ export function ProgramInventory() {
   const gl = useThree((state) => state.gl);
   useEffect(() => {
     if (!QA) return;
+    traceLinks(gl, 'drive');
     const qa: Qa = {
       list: () => listPrograms(gl),
       links: () => [...records.values()].filter((row) => row.linkMs !== null),

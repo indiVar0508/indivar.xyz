@@ -36,13 +36,21 @@ export interface GarageWorldQa {
   /** The drawn scene and its camera, for a test that measures what the fog hides (the no-pop check, G2). */
   scene: () => Object3D;
   camera: () => Camera;
+  /** The world takes input and sound only once the curtain has lifted (not merely when it paints under it). */
+  live: () => boolean;
+  /** The driving keys are listening: only while `live`, and never while the garage's HUD is still mounted. */
+  keys: () => boolean;
   /** Stands the car at (x, z), turned `yaw` about +y (0 faces +z), at rest. */
   placeCar: (x: number, z: number, yaw: number) => void;
 }
 
 /** Exposes the physics world and the car (its handle in `car`) to tests while mounted inside the world's physics. */
-export function useWorldQa(car: RefObject<CarHandle | null>): void {
+export function useWorldQa(car: RefObject<CarHandle | null>, live = false, keys?: RefObject<unknown | null>): void {
   const { world, rapier } = useRapier();
+  const liveNow = useRef(live);
+  liveNow.current = live;
+  const keyHandler = useRef(keys);
+  keyHandler.current = keys;
   const gl = useThree((state) => state.gl);
   const scene = useThree((state) => state.scene);
   const camera = useThree((state) => state.camera);
@@ -129,6 +137,8 @@ export function useWorldQa(car: RefObject<CarHandle | null>): void {
       },
       scene: () => scene,
       camera: () => camera,
+      live: () => liveNow.current,
+      keys: () => keyHandler.current?.current != null,
       placeCar: (x, z, yaw) => car.current?.body && place(car.current.body, x, z, yaw),
     };
     Object.assign(window, { garageWorld: hooks });

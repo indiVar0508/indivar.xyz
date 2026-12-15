@@ -288,7 +288,8 @@ export function Car({ wasm, spawn, inputs, ref, children }: { wasm: P60Exports; 
   const clock = use(Clock);
   if (!clock) throw new Error('<Car> runs on the fixed step: put it inside <DrivePhysics>');
   const { world, rapier } = useRapier();
-  const rig = useCarRig();
+  // The twin's own parts are released with the world (`releaseCar`); the cached garage model is not ours to dispose.
+  const rig = useCarRig(false);
   const sim = useMemo(() => {
     const { wheelFL, wheelFR, wheelRL, wheelRR } = rig.anchors;
     return createCarSim(wasm, [wheelFL, wheelFR, wheelRL, wheelRR]);

@@ -114,6 +114,8 @@ type DriveWorldProps = {
   onExit: () => void;
   /** Loading behind the garage while its door goes up: hidden, and still once it has drawn, until it's driven into. */
   waiting?: boolean;
+  /** The curtain has lifted for this world: input and sound are allowed (before that it may paint under black). */
+  arrived?: boolean;
   /** Told once the world has drawn its first frame. */
   onReady?: () => void;
   /** Told how far it has loaded, stage by stage, as it loads (loadProgress.ts). */
@@ -127,7 +129,7 @@ type DriveWorldProps = {
  * shaders have compiled off the main thread (R38), and the world is live (driven, heard, drawn each frame) from its
  * first frame unless it is `waiting`, and until Garage.
  */
-export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgress }: DriveWorldProps) {
+export function DriveWorld({ quality, onExit, waiting = false, arrived = true, onReady, onProgress }: DriveWorldProps) {
   useState(retryLoads);
   useAbortLoadsOnClose();
   // Where the car is: streaming goes nearest it first.
@@ -137,7 +139,9 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
   const [failure, setFailure] = useState<unknown>(null);
   const [stage, setStage] = useState<Stage>('loading');
   const [exiting, setExiting] = useState(false);
-  const live = stage === 'drawn' && !waiting && !exiting;
+  // `waiting` is permission to paint the world under the curtain; `arrived` is permission to take keys and sound. The
+  // two frames between them belong to neither the garage's HUD nor the world's (Codex 4).
+  const live = stage === 'drawn' && arrived && !exiting;
   const [settings, setSettings] = useState(remembered);
   useEffect(() => {
     remembered = settings;
@@ -260,7 +264,7 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
           </DrivePhysics>
         </World>
       </Suspense>
-      {!waiting && (
+      {arrived && (
         <>
           <Hud dash={dash} settingsOpen={settingsOpen} onSettings={toggleSettings} onExit={exit} />
           {settingsOpen && <Settings settings={settings} quality={quality} onChange={setSettings} onClose={() => setSettingsOpen(false)} />}
@@ -478,7 +482,7 @@ function Driving({ live, focus, settings, traffic, touch, dash, onCamera, onSett
   const keys = useKeys(live);
   const readPad = useMemo(createPad, []);
   const pad = useRef<PadState | null>(null);
-  useWorldQa(car);
+  useWorldQa(car, live, keys);
   useEngineSound(car, live);
 
   // Before the frame's physics steps.

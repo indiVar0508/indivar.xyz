@@ -7,6 +7,7 @@ import { useThree } from '@react-three/fiber';
 import { useEffect } from 'react';
 import {
   BufferGeometry,
+  InstancedBufferAttribute,
   InstancedMesh,
   Line,
   LineSegments,
@@ -66,9 +67,13 @@ export type Drawable = Object3D & { isMesh?: boolean; isPoints?: boolean; isLine
 export function representative(drawable: Drawable, material: Material): Object3D {
   const geometry = drawable.geometry ?? new BufferGeometry();
   if (drawable.isInstancedMesh) {
+    const source = drawable as InstancedMesh;
     const instance = new InstancedMesh(geometry, material, 1);
     instance.setMatrixAt(0, new Matrix4());
     instance.instanceMatrix.needsUpdate = true;
+    // An instancedColor (traffic's per-vehicle colours) is a program key of its own: a representative without it compiles
+    // a different program than the first draw uses, and that link lands after the scheduler is done (L3 fix 7).
+    if (source.instanceColor) instance.instanceColor = new InstancedBufferAttribute(new Float32Array(source.instanceColor.itemSize), source.instanceColor.itemSize);
     return instance;
   }
   if (drawable.isPoints) return new Points(geometry, material);

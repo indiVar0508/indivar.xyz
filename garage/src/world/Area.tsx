@@ -9,7 +9,6 @@ import { use, useEffect, useMemo, useRef, useState, useSyncExternalStore, type R
 import type { Material, Mesh, MeshStandardMaterial, Object3D } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
-import { cached } from './cached';
 import { useCutoff } from './Cutoffs';
 import { LAMP_GROUPS } from './groups';
 import { awayAt, boundsAt, boundsOf, fogTierFor, frameView, haze, readyReach, type Bounds } from './haze';
@@ -164,11 +163,10 @@ const aspectOf = (): number => (typeof window === 'undefined' ? 16 / 9 : window.
  * the opening view is still streaming in when the world is revealed. Not a hand-picked list: S2 moves the start, and it
  * follows area.json's spawn and heading.
  */
-function readyTiles(file: AreaFile): AreaFile['tiles'] {
+function readyTiles(file: AreaFile, aspect: number, tier: FogTier): AreaFile['tiles'] {
   const near = nearTiles(file);
   const seen = new Set(near.map(({ i, j }) => tileName(i, j)));
-  const [aspect, reach] = [aspectOf(), readyReach(readyTier)];
-  areaQa.readyView = { aspect, reach };
+  const reach = readyReach(tier);
   const opening = openingTiles(file.tiles, startCamera(file.spawn, aspect, CAMERA_NEAR), reach);
   return [...near, ...opening.filter(({ i, j }) => !seen.has(tileName(i, j)))];
 }
@@ -180,11 +178,13 @@ export async function spawnTile(): Promise<Tile> {
   return loadTile(tileName(i!, j!));
 }
 
-/** area.json and the tiles near the spawn. */
-async function load(): Promise<LoadedArea> {
+/** area.json, and the tiles ready for this view: the aspect and fog tier of the moment the world opens. */
+let newest = 0;
+async function load(aspect: number, tier: FogTier): Promise<LoadedArea> {
+  const generation = ++newest;
   const token = counter.begin();
   const area = await counter.count(token, loadAreaJson());
-  const near = readyTiles(area);
+  const near = readyTiles(area, aspect, tier);
   // The loading bar's waterfront stage: the map is in, and these are the tiles it now waits for (L1).
   loadEvent({ kind: 'map', tiles: near.length });
   areaFiles.total += near.length;
@@ -197,22 +197,67 @@ async function load(): Promise<LoadedArea> {
       return tile;
     }),
   );
-  areaQa.near = near.map(({ i, j }) => tileName(i, j));
-  areaQa.total = area.tiles.length;
-  areaQa.loaded = () => decoded.size;
+  // Only the newest view describes the world: a prefetch started from an old aspect (a phone turned landscape before
+  // the click) may finish after the world's own recomputation, and must not put its portrait set back on the hooks.
+  if (generation === newest) {
+    areaQa.readyView = { aspect, reach: readyReach(tier) };
+    areaQa.near = near.map(({ i, j }) => tileName(i, j));
+    areaQa.total = area.tiles.length;
+    areaQa.loaded = () => decoded.size;
+  }
   return { area, near: tiles };
 }
 
-/** The area and its near tiles, loaded once a page and kept for the next drive; a failed load is kept until the next world opens (`retry`). */
-export const area = cached(load);
+type ReadyLoad = { promise: Promise<LoadedArea>; loaded: boolean };
 
-/** Starts loading the area (area.json and the near tiles), as a Drive out about to be pressed: the world's own load shares it. */
-export function prefetchArea(): void {
-  area.get().catch(() => undefined);
+/**
+ * The ready sets, one per view the world has opened on. A finished prefetch keeps the set it computed for the tier and
+ * aspect of its moment; the world asks again on mount, from the real canvas and its own tier, and the tile promises it
+ * shares with the prefetch (`tileLoads`, `areaJson`) make the overlap cost nothing. A failed view is kept until the
+ * next world opening (`retry`), so the error boundary sees the same rejection.
+ */
+const readyViews = new Map<string, ReadyLoad>();
+const viewKey = (aspect: number, tier: FogTier): string => `${tier}:${aspect.toFixed(4)}`;
+
+function readyArea(aspect: number, tier: FogTier): Promise<LoadedArea> {
+  const key = viewKey(aspect, tier);
+  let entry = readyViews.get(key);
+  if (!entry) {
+    const found: ReadyLoad = { promise: load(aspect, tier), loaded: false };
+    entry = found;
+    readyViews.set(key, found);
+    found.promise.then(
+      () => {
+        found.loaded = true;
+      },
+      // A failed view stays cached, as the old single load did: React's `use` must keep seeing the same rejection (a
+      // fresh promise each render would suspend again and hide the failure from the world's error boundary). The next
+      // world opening forgets it (`retry`).
+      () => undefined,
+    );
+  }
+  return entry.promise;
 }
 
-/** The loaded area. Suspends while it loads. */
-export const useArea = (): LoadedArea => use(area.get());
+/** The area's ready sets, kept for the next drive; a failed load is forgotten so the next world opening retries it. */
+export const area = {
+  get: readyArea,
+  retry(): void {
+    for (const [key, entry] of readyViews) if (!entry.loaded) readyViews.delete(key);
+  },
+};
+
+/** Starts loading the area for the view a Drive out is about to be pressed in: the world's own load shares it. */
+export function prefetchArea(): void {
+  readyArea(aspectOf(), readyTier).catch(() => undefined);
+}
+
+/** The loaded area for this canvas's view. Suspends while it loads. */
+export const useArea = (): LoadedArea => {
+  const size = useThree((state) => state.size);
+  const aspect = size.width > 0 && size.height > 0 ? size.width / size.height : aspectOf();
+  return use(readyArea(aspect, readyTier));
+};
 
 /**
  * area.json alone, from the same shared promise the world's own load counts and caches: the loading screen draws its map

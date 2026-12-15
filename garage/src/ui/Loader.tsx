@@ -13,9 +13,11 @@ export function Loader() {
   const [gone, setGone] = useState(false);
 
   useEffect(() => {
+    // Once the loader is gone nothing reads the fact, so the interval stops with it.
+    if (gone) return;
     const timer = setInterval(() => setIndex((i) => (i + 1) % facts.length), FACT_SECONDS * 1000);
     return () => clearInterval(timer);
-  }, [facts.length]);
+  }, [facts.length, gone]);
   useEffect(() => {
     if (!ready) return;
     const timer = setTimeout(() => setGone(true), 700);
