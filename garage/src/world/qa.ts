@@ -2,7 +2,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { useRapier } from '@react-three/rapier';
 import { useWorld } from '@runek/core';
 import { useEffect, useRef, type RefObject } from 'react';
-import { Box3, Vector3, type BufferGeometry, type Material, type Mesh, type Object3D } from 'three';
+import { Box3, Vector3, type BufferGeometry, type Camera, type Material, type Mesh, type Object3D } from 'three';
 import { DRIVE_IO } from '../engine/p60';
 import { QA } from '../qa';
 import type { CarHandle } from './Car';
@@ -33,6 +33,9 @@ export interface GarageWorldQa {
   carShadow: () => { x: number; y: number; z: number; alpha: number } | null;
   /** The tail lamps' and the road just behind the car's screen positions (drawing-buffer pixels), for the pixel probe. */
   lampScreens: () => { tail: [number, number]; tailBox: [number, number, number, number]; road: [number, number] } | null;
+  /** The drawn scene and its camera, for a test that measures what the fog hides (the no-pop check, G2). */
+  scene: () => Object3D;
+  camera: () => Camera;
   /** Stands the car at (x, z), turned `yaw` about +y (0 faces +z), at rest. */
   placeCar: (x: number, z: number, yaw: number) => void;
 }
@@ -41,6 +44,7 @@ export interface GarageWorldQa {
 export function useWorldQa(car: RefObject<CarHandle | null>): void {
   const { world, rapier } = useRapier();
   const gl = useThree((state) => state.gl);
+  const scene = useThree((state) => state.scene);
   const camera = useThree((state) => state.camera);
   const hours = useWorld().time.hours;
   const time = useRef(hours);
@@ -123,13 +127,15 @@ export function useWorldQa(car: RefObject<CarHandle | null>): void {
         };
         return { tail: project(centre.x, centre.y, centre.z), tailBox: [minX, minY, maxX, maxY] as [number, number, number, number], road: roadAt(2.5) };
       },
+      scene: () => scene,
+      camera: () => camera,
       placeCar: (x, z, yaw) => car.current?.body && place(car.current.body, x, z, yaw),
     };
     Object.assign(window, { garageWorld: hooks });
     return () => {
       delete (window as { garageWorld?: GarageWorldQa }).garageWorld;
     };
-  }, [world, rapier, car, gl, camera]);
+  }, [world, rapier, car, gl, scene, camera]);
 }
 
 /**
@@ -145,6 +151,8 @@ export interface GarageAreaQa {
   held: () => number;
   /** The tiles that make the world ready (names). */
   nearTiles: () => string[];
+  /** How the ready set was worked out (G2 fix 2): the start camera's aspect, and the fog depth it looked out to. */
+  readyView: () => { aspect: number; reach: number } | null;
   /** Tiles fetched and decoded (kept for the next drive), of `totalTiles`. */
   loadedTiles: () => number;
   /** Tiles in the scene with their colliders, in the world that is open, or the last that was. */
@@ -167,6 +175,7 @@ export const areaQa = {
   parts: new Set<Part>(),
   disposed: new Set<Part>(),
   near: [] as string[],
+  readyView: null as { aspect: number; reach: number } | null,
   total: 0,
   loaded: () => 0,
   attached: 0,
@@ -192,6 +201,7 @@ export function watchTile(scene: Object3D): void {
     // Each part has this watcher's listener; any other is a renderer's.
     held: () => [...areaQa.parts].filter((part) => (part._listeners?.dispose?.length ?? 0) > 1).length,
     nearTiles: () => areaQa.near,
+    readyView: () => areaQa.readyView,
     loadedTiles: () => areaQa.loaded(),
     attachedTiles: () => areaQa.attached,
     totalTiles: () => areaQa.total,

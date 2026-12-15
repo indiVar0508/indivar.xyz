@@ -10,15 +10,19 @@ import type { Material, Mesh, MeshStandardMaterial, Object3D } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { cached } from './cached';
+import { useCutoff } from './Cutoffs';
 import { LAMP_GROUPS } from './groups';
+import { awayAt, boundsAt, boundsOf, fogTierFor, frameView, haze, readyReach, type Bounds } from './haze';
+import { CAMERA_NEAR, openingTiles, startCamera } from './startView';
 import { bucketLamps, StreetLights, type LampState } from './components/StreetLights';
-import { night, type NightTier } from './night';
+import type { NightTier } from './night';
 import { lightWindows } from './windows';
 import { AREA_VERSION, LAMPS, checkAreaVersion, decodeCollision, TILE, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
 import { decodeLand, standIn } from './land';
 import { loadEvent } from './loadMarks';
 import { areaQa, noFailed, noQueue, watchTile } from './qa';
 import { ahead, createAttacher, createCounter, createStreamer, nearSet, timeoutSignal } from './streaming';
+import type { FogTier } from './sky/presets';
 
 const ROOT = `${import.meta.env.BASE_URL}world/mumbai/`;
 
@@ -29,6 +33,24 @@ export type LoadedArea = { area: AreaFile; near: Tile[] };
 
 /** The tiles within this many metres of the spawn are loaded before the world is ready. */
 export const NEAR_RADIUS = 300;
+
+/**
+ * The tier a prefetch assumes (the area can load before any world exists): a coarse pointer or a short screen is the
+ * phone's shorter fog, as the garage's own first guess has it. The world replaces it with the tier it was given.
+ */
+const guessedTier = (): FogTier => (typeof window === 'undefined' || typeof matchMedia !== 'function' ? 'desktop' : matchMedia('(pointer: coarse)').matches || Math.min(window.innerWidth, window.innerHeight) < 700 ? 'phone' : 'desktop');
+
+/**
+ * The tier the ready set's distance is taken from: the world sets it from its own quality and pointer before the area
+ * loads (G2 fix 2). Until it does (a prefetch, which starts before there is a world), the device's own guess stands, so a
+ * phone's ready set is never the desktop's longer one.
+ */
+let readyTier: FogTier = guessedTier();
+
+/** The fog tier the ready set is sized for (the world's own, once it has opened). */
+export const setReadyTier = (tier: FogTier): void => {
+  readyTier = tier;
+};
 
 /** How many of the files the world is ready for have come in, of how many: area.json, then each near tile. */
 const counter = createCounter();
@@ -129,6 +151,24 @@ function loadAreaJson(): Promise<AreaFile> {
 const tileSpot = ({ i, j }: { i: number; j: number }) => ({ key: tileName(i, j), x: (i + 0.5) * TILE, z: (j + 0.5) * TILE });
 const nearTiles = (file: AreaFile) => nearSet(file.tiles, [file.spawn.position[0], file.spawn.position[2]], NEAR_RADIUS, TILE);
 
+/** The canvas's aspect (the world's stage is the window), for the start camera's frustum; 16:9 before there is a window. */
+const aspectOf = (): number => (typeof window === 'undefined' ? 16 / 9 : window.innerWidth / Math.max(1, window.innerHeight));
+
+/**
+ * The tiles that make the world ready (G2 fix 2): those near the spawn, which the car's own collision and the stand-ins
+ * behind it need, and every tile the START camera sees out to the haze's hiding distance (`readyReach`), so nothing in
+ * the opening view is still streaming in when the world is revealed. Not a hand-picked list: S2 moves the start, and it
+ * follows area.json's spawn and heading.
+ */
+function readyTiles(file: AreaFile): AreaFile['tiles'] {
+  const near = nearTiles(file);
+  const seen = new Set(near.map(({ i, j }) => tileName(i, j)));
+  const [aspect, reach] = [aspectOf(), readyReach(readyTier)];
+  areaQa.readyView = { aspect, reach };
+  const opening = openingTiles(file.tiles, startCamera(file.spawn, aspect, CAMERA_NEAR), reach);
+  return [...near, ...opening.filter(({ i, j }) => !seen.has(tileName(i, j)))];
+}
+
 /** The tile the car starts on, once it has loaded: what the world compiles shaders from before the rest has arrived. */
 export async function spawnTile(): Promise<Tile> {
   const file = await loadAreaJson();
@@ -140,7 +180,7 @@ export async function spawnTile(): Promise<Tile> {
 async function load(): Promise<LoadedArea> {
   const token = counter.begin();
   const area = await counter.count(token, loadAreaJson());
-  const near = nearTiles(area);
+  const near = readyTiles(area);
   // The loading bar's waterfront stage: the map is in, and these are the tiles it now waits for (L1).
   loadEvent({ kind: 'map', tiles: near.length });
   areaFiles.total += near.length;
@@ -233,11 +273,6 @@ export type Focus = RefObject<[number, number, number, number] | null>;
 /** The materials whose meshes a far tile stops drawing: the road's own detail, and roofs, which at a distance, in fog or in
  *  the dark, are the ground's colour. What stays is the ground (it hides the sea under the city), the buildings and the sea wall. */
 const FAR_DETAIL = new Set(['road', 'marking', 'pavement', 'barrier', 'roof']);
-/** How far (m, from the nearest edge of the tile) a tile still draws that detail: by night the city is seen across the bay;
- *  by day the fog (180 m) has swallowed anything farther than this. Hundreds of draw calls a frame depend on it. By night it is 450 m,
- *  not the 900 it first was, also for depth precision: with the camera's near 0.25 and far 5000 the depth steps are 0.05 m at 450 m
- *  and 0.19 m at 900 m, and the road, its markings and the pavement are almost coplanar. */
-const DETAIL_RANGE = { day: 350, night: 450 };
 
 /** A lamp post's collider: a thin box (half-extents, m), as tall as the car is high and then some. */
 const POST_HALF = [0.15, 0.75, 0.15] as const;
@@ -282,7 +317,7 @@ function StandIns({ parts, pending }: { parts: Map<string, ReturnType<typeof sta
   return null;
 }
 
-function TileView({ tile: { name, scene, surface, walls }, lamps }: { tile: Tile; lamps: number[] | undefined }) {
+function TileView({ tile: { scene, surface, walls }, lamps }: { tile: Tile; lamps: number[] | undefined }) {
   // One fixed cuboid for each lamp post in the tile, made with the tile's own colliders and removed with it: made here and not
   // as JSX, since a tile has tens of them.
   const { world, rapier } = useRapier();
@@ -297,24 +332,27 @@ function TileView({ tile: { name, scene, surface, walls }, lamps }: { tile: Tile
     };
   }, [world, rapier, lamps]);
   const detail = useMemo(() => {
-    const meshes: Mesh[] = [];
+    const meshes: { mesh: Mesh; bounds: Bounds }[] = [];
     scene.traverse((object) => {
       const mesh = object as Mesh;
-      if (mesh.isMesh && FAR_DETAIL.has((mesh.material as Material).name)) meshes.push(mesh);
+      if (!mesh.isMesh || !FAR_DETAIL.has((mesh.material as Material).name)) return;
+      // Once, at attach: a tile never moves, so each frame's cutoff is arithmetic on the box (G2 fixes 4 and 6).
+      meshes.push({ mesh, bounds: boundsOf(mesh) });
     });
     return meshes;
   }, [scene]);
-  const [centre] = useState(() => {
-    const [i, j] = name.split('_').map(Number);
-    return { x: (i! + 0.5) * TILE, z: (j! + 0.5) * TILE };
-  });
-  const hidden = useRef(false);
-  useFrame(({ camera }) => {
-    const [dx, dz] = [Math.max(0, Math.abs(camera.position.x - centre.x) - TILE / 2), Math.max(0, Math.abs(camera.position.z - centre.z) - TILE / 2)];
-    const far = Math.hypot(dx, dz) > (night.value > 0.5 ? DETAIL_RANGE.night : DETAIL_RANGE.day);
-    if (far === hidden.current) return;
-    hidden.current = far;
-    for (const mesh of detail) mesh.visible = !far;
+  const hidden = useRef(new Map<Mesh, boolean>());
+  useCutoff((camera) => {
+    // The policy is the target preset's (G2 fix 1), and the measure is its own: the fog's depth along the view axis by
+    // day (three's `vFogDepth`), the distance to the mesh at night. The frame's camera is read by `frameView` whichever
+    // cutoff asks first; each mesh's box is cached, so nothing here updates a matrix per mesh (G2 fix 6).
+    const view = frameView(camera);
+    for (const { mesh, bounds } of detail) {
+      const away = awayAt(boundsAt(bounds, haze, view), hidden.current.get(mesh) ?? false);
+      if (hidden.current.get(mesh) === away) continue;
+      hidden.current.set(mesh, away);
+      mesh.visible = !away;
+    }
   });
   return (
     <group>

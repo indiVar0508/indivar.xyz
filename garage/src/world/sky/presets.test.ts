@@ -4,7 +4,7 @@
 // is grey-green to blue-grey, and the start looks north-north-east (029°), so a 285° sun is behind the driver's left.
 import { describe, expect, it } from 'vitest';
 import { istDate } from './moon';
-import { DAY_SUN, GOLDEN_SUN, envKey, presetFor } from './presets';
+import { DAY_SUN, GOLDEN_SUN, envKey, fogLimit, fogOpacity, presetFor } from './presets';
 
 const DEG = Math.PI / 180;
 const ALTITUDE = (direction: number[]): number => Math.asin(direction[1]!) / DEG;
@@ -43,7 +43,7 @@ describe('golden hour', () => {
     expect(preset.environment).toBeLessThan(presetFor('day').environment);
     expect(preset.moon.visible).toBe(false);
     expect(preset.stars).toBe(false);
-    expect(preset.fog.color).toBe('#d0a888');
+    expect(preset.fog.color).toBe('#c5b1a7');
   });
 
   it('has the lamps just switched on, and a few windows lit', () => {
@@ -92,9 +92,9 @@ describe('day', () => {
     expect(Math.abs(green - blue)).toBeLessThan(20);
   });
 
-  it('fogs farther colours in a cool haze, and sees 600 m', () => {
-    expect(preset.fog).toEqual({ color: '#b9c9d6', near: 40, far: 180 });
-    expect(preset.far).toBe(600);
+  it('fogs farther colours in a cool haze, and sees past it (G2 widened the haze)', () => {
+    expect(preset.fog).toEqual({ color: '#b9c9d6', near: 100, far: 650 });
+    expect(preset.far).toBe(750);
     expect(preset.stars).toBe(false);
   });
 });
@@ -264,5 +264,79 @@ describe('every preset', () => {
     const keys = presets.map((preset) => envKey(preset));
     expect(new Set(keys).size).toBe(keys.length);
     expect(envKey(presetFor('night'))).toBe(envKey(presetFor('night')));
+  });
+});
+
+describe('the haze and its distances (G2)', () => {
+  const TIERS = ['desktop', 'phone'] as const;
+  const TIMES = ['golden', 'day', 'night'] as const;
+
+  it('gives a day preset 100–650 m of fog on a desktop and 75–400 m on a phone, and night 150–3500 m on both', () => {
+    for (const tier of TIERS) {
+      for (const time of ['golden', 'day'] as const) {
+        const { fog } = presetFor(time, istDate('2026-12-14', '12:00'), tier);
+        const [near, far] = tier === 'desktop' ? [100, 650] : [75, 400];
+        expect(fog.near, `${time} ${tier}`).toBe(near);
+        expect(fog.far, `${time} ${tier}`).toBe(far);
+      }
+      const { fog } = presetFor('night', istDate('2026-12-14', '21:00'), tier);
+      expect([fog.near, fog.far], tier).toEqual([150, 3500]);
+    }
+  });
+
+  it('keeps Live inside its tier’s day and night fog, and reaches night’s far fog only once it is dark', () => {
+    for (const tier of TIERS) {
+      const day = tier === 'desktop' ? 650 : 400;
+      const start = istDate('2026-12-14', '00:00').getTime();
+      for (let k = 0; k < 48; k++) {
+        const { fog } = presetFor('live', new Date(start + k * 30 * 60_000), tier);
+        expect(fog.far, `${tier} ${k}`).toBeGreaterThanOrEqual(day);
+        expect(fog.far, `${tier} ${k}`).toBeLessThanOrEqual(3500);
+      }
+      // Midday is the day's fog exactly; the small hours are the night's.
+      expect(presetFor('live', istDate('2026-12-14', '12:37'), tier).fog).toEqual(presetFor('day', undefined, tier).fog);
+      expect(presetFor('live', istDate('2026-12-14', '23:30'), tier).fog.far).toBe(3500);
+    }
+  });
+
+  it('puts the camera’s far plane a margin past the fog on every tier, preset and half hour', () => {
+    const start = istDate('2026-12-14', '00:00').getTime();
+    for (const tier of TIERS) {
+      const presets = [...TIMES.map((time) => presetFor(time, istDate('2026-12-14', '21:00'), tier)), ...Array.from({ length: 48 }, (_, k) => presetFor('live', new Date(start + k * 30 * 60_000), tier))];
+      for (const preset of presets) expect(preset.far, tier).toBeGreaterThanOrEqual(preset.fog.far + 100);
+    }
+  });
+
+  it('has one fog type, so switching the time of day changes the fog’s distances and nothing else', () => {
+    // runek attaches a linear <fog> from `{color, near, far}`: a fog with a `density` would be three's exponential one, and
+    // a different program key. Every preset and tier must give the same shape.
+    const start = istDate('2026-12-14', '00:00').getTime();
+    for (const tier of TIERS) {
+      for (const preset of [
+        ...TIMES.map((time) => presetFor(time, istDate('2026-12-14', '21:00'), tier)),
+        ...Array.from({ length: 48 }, (_, k) => presetFor('live', new Date(start + k * 30 * 60_000), tier)),
+      ]) {
+        expect(Object.keys(preset.fog).sort(), tier).toEqual(['color', 'far', 'near']);
+        expect(Number.isFinite(preset.fog.near) && Number.isFinite(preset.fog.far), tier).toBe(true);
+      }
+      // runek attaches three's linear fog from exactly these three numbers (the scene's own fog type is asserted in
+      // tests/presets.spec.ts, against the renderer that made it): no preset may ask for a second shape.
+    }
+  });
+
+  it('measures the fog’s opacity the way three does, and answers its own 80% distance', () => {
+    const fog = { near: 100, far: 650 };
+    expect(fogOpacity(fog, 0)).toBe(0);
+    expect(fogOpacity(fog, 100)).toBe(0);
+    expect(fogOpacity(fog, 650)).toBe(1);
+    expect(fogOpacity(fog, 900)).toBe(1);
+    // The smoothstep's midpoint at the midpoint.
+    expect(fogOpacity(fog, 375)).toBeCloseTo(0.5, 6);
+    // The 80% distance, and its inverse on either side.
+    const hidden = fogLimit(fog, 0.8);
+    expect(hidden).toBeCloseTo(492.1, 0);
+    expect(fogOpacity(fog, hidden)).toBeCloseTo(0.8, 6);
+    expect(fogOpacity(fog, hidden - 20)).toBeLessThan(0.8);
+    expect(fogOpacity({ near: 75, far: 400 }, fogLimit({ near: 75, far: 400 }))).toBeCloseTo(0.8, 6);
   });
 });

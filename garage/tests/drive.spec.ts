@@ -1,6 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { forward, TILE, tileName, type Area } from '../src/world/format';
 import { decodeLand } from '../src/world/land';
+import { fogTierFor, readyReach } from '../src/world/haze';
+import { CAMERA_NEAR, openingTiles, startCamera } from '../src/world/startView';
 import { nearSet } from '../src/world/streaming';
 
 type Drive = { kmh: number; gear: number; rpm: number };
@@ -11,6 +13,7 @@ type WorldQa = {
     disposed(): number;
     held(): number;
     nearTiles(): string[];
+    readyView(): { aspect: number; reach: number } | null;
     loadedTiles(): number;
     attachedTiles(): number;
     totalTiles(): number;
@@ -43,16 +46,30 @@ const cache = (page: Page) =>
     return { parts: parts(), disposed: disposed(), held: held() };
   });
 
-/** The tiles that make the world ready, and the rest (names), from area.json as the world's own choice (300 m round the spawn). */
+/**
+ * The tiles the world is ready with, and the rest (names), from area.json and the world's own rule (G2 fix 2: the spawn's
+ * 300 m, plus every tile the START camera sees out to the haze). The tests call this before the page opens, so the
+ * camera's aspect is the project's viewport and the fog is the phone's (these tests open at `quality=low`); the ready set
+ * is checked against the world's own answer where it is already open (`readyTiles`).
+ */
 async function tilesOf(page: Page): Promise<{ near: string[]; far: string[] }> {
   const file = await area(page);
+  const view = page.viewportSize();
+  const ready = readyTiles(file, view ? view.width / view.height : 16 / 9, fogTierFor('low', false));
+  return { near: ready, far: file.tiles.map(({ i, j }) => tileName(i, j)).filter((name) => !ready.includes(name)) };
+}
+
+/** The world's ready set, as its own rule gives it: near the spawn, plus what the start camera sees inside the haze. */
+function readyTiles(file: Area, aspect: number, tier: ReturnType<typeof fogTierFor>): string[] {
   const near = nearSet(file.tiles, [file.spawn.position[0], file.spawn.position[2]], 300, TILE).map(({ i, j }) => tileName(i, j));
-  return { near, far: file.tiles.map(({ i, j }) => tileName(i, j)).filter((name) => !near.includes(name)) };
+  const reach = readyReach(tier);
+  const opening = openingTiles(file.tiles, startCamera(file.spawn, aspect, CAMERA_NEAR), reach).map(({ i, j }) => tileName(i, j));
+  return [...new Set([...near, ...opening])];
 }
 const tiles = (page: Page) =>
   page.evaluate(() => {
     const qa = (window as unknown as WorldQa).garageArea;
-    return { loaded: qa.loadedTiles(), attached: qa.attachedTiles(), total: qa.totalTiles(), near: qa.nearTiles(), failed: qa.failedTiles(), queue: qa.queue() };
+    return { loaded: qa.loadedTiles(), attached: qa.attachedTiles(), total: qa.totalTiles(), near: qa.nearTiles(), view: qa.readyView(), failed: qa.failedTiles(), queue: qa.queue() };
   });
 /** Waits for every tile to be in the scene. */
 const allAttached = (page: Page) => expect.poll(async () => { const t = await tiles(page); return t.total > 0 && t.attached === t.total; }, { timeout: 150_000 }).toBe(true);
@@ -299,6 +316,9 @@ test.describe('streaming the city', () => {
     const errors = await open(page);
     const at = await tiles(page);
     expect(at.near.sort()).toEqual([...near].sort());
+    // The world's own rule is the one this test predicts with: the start camera's aspect and the tier's haze reach.
+    expect(at.view!.reach).toBeCloseTo(readyReach(fogTierFor('low', false)), 6);
+    expect(at.view!.aspect).toBeCloseTo(page.viewportSize()!.width / page.viewportSize()!.height, 3);
     expect(at.total).toBeGreaterThan(near.length);
     expect(at.attached).toBeLessThan(at.total);
     expect(at.queue.inFlight).toBeLessThanOrEqual(4);

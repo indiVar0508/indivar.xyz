@@ -20,6 +20,12 @@ import { moonSky, type MoonSky } from './moonSky';
 
 export type Vec3 = [number, number, number];
 
+/** The device class the world's distances are sized for: a phone's haze is shorter, so the bay still reads at the start. */
+export type FogTier = 'desktop' | 'phone';
+
+/** A fog's distances: where it starts, in metres, and where it is fully opaque. */
+export type FogRange = { near: number; far: number };
+
 const DEG = Math.PI / 180;
 const clamp01 = (value: number): number => Math.min(1, Math.max(0, value));
 const mix = (a: number, b: number, t: number): number => a + (b - a) * t;
@@ -102,16 +108,50 @@ const NIGHT_MOON = { azimuth: 357 * DEG, altitude: 11 * DEG };
 /** The sun the Night preset's moon is lit by: below the horizon, down in the west-south-west. */
 const NIGHT_SUN = { azimuth: 240 * DEG, altitude: -40 * DEG };
 
-/** The haze: near and far, as M2 set the day's fog (G2 owns widening it). */
-const FOG_DAY = { near: 40, far: 180 };
-const FOG_NIGHT = { near: 150, far: 3500 };
+/**
+ * The haze (G2). By day it is a bay-fog: it starts just past the near city and swallows the far shore, so the coast's curve
+ * fades out rather than ending at a drawn edge. It reaches much further on a desktop than on a phone, where the view is
+ * smaller and the sea has to stay legible from the start (and where every extra 100 m of city is a frame's budget).
+ * Night keeps M2's fog: far enough to show the Queen's Necklace across the bay, which is the whole point of the night look.
+ */
+/** The day's fog on a tier: the widest the haze is, and the one Live travels from as the sun goes. */
+export const DAY_FOG: Record<FogTier, FogRange> = {
+  desktop: { near: 100, far: 650 },
+  phone: { near: 75, far: 400 },
+};
+const NIGHT_FOG: Record<FogTier, FogRange> = {
+  desktop: { near: 150, far: 3500 },
+  phone: { near: 150, far: 3500 },
+};
+
+/** Golden hour's haze: a warm grey, not an orange (G2 review): an orange stripe at the horizon separated the teal sea from
+ *  the pink-grey sky, and the distant buildings could not be told from the sunlit façades. */
+const GOLDEN_FOG = '#c5b1a7';
+
+/** The fog's opacity at `distance` metres: three's linear fog's own smoothstep, which its shaders mix with. */
+export function fogOpacity(fog: FogRange, distance: number): number {
+  const t = clamp01((distance - fog.near) / (fog.far - fog.near));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * The distance at which the fog is `share` opaque (80% unless asked otherwise): where the world may stop drawing, in the
+ * fog's own terms. The inverse of `fogOpacity`, so a cutoff and the haze it is hiding in can never disagree.
+ */
+export function fogLimit(fog: FogRange, share = 0.8): number {
+  const t = 0.5 - Math.sin(Math.asin(1 - 2 * clamp01(share)) / 3);
+  return fog.near + t * (fog.far - fog.near);
+}
 
 /** The Night preset's moon light: what Live's moon strengths are scaled against. */
 const NIGHT_MOON_LIGHT = moonSky('night').light;
 
-/** The camera's far plane: past the fog (and the moon, drawn at 4,500 m, and the bay at night), never nearer than 600 m. */
-const farOf = (fog: { far: number }, moonVisible: boolean, dark: number): number =>
-  Math.max(fog.far + 100, 600, moonVisible || dark > 0.5 ? 5000 : 0);
+/** How far past the fog's end the camera's far plane sits (m): past the haze, so nothing is clipped while it can be seen. */
+const FAR_MARGIN = 100;
+
+/** The camera's far plane: a margin past the fog (and the moon, drawn at 4,500 m, and the bay at night), never nearer than 600 m. */
+const farOf = (fog: FogRange, moonVisible: boolean, dark: number): number =>
+  Math.max(fog.far + FAR_MARGIN, 600, moonVisible || dark > 0.5 ? 5000 : 0);
 
 /** The sea's palette: a murky grey-green by day, near-black by night, warm under a low sun. */
 const SEA_DAY = { deep: '#1c4350', shallow: '#5b8886' };
@@ -133,9 +173,10 @@ export const linear = (hex: string): Vec3 => {
 /** The golden hour's moon: none in the sky (it is daylight), and it lights nothing. */
 const noMoon = (): MoonSky => ({ visible: false, direction: toward(NIGHT_MOON.azimuth, NIGHT_MOON.altitude), fraction: 0, limb: [1, 0], light: 0 });
 
-const golden = (): SkyPreset => {
+const golden = (tier: FogTier): SkyPreset => {
   const direction = toward(GOLDEN_SUN.azimuth, GOLDEN_SUN.altitude);
   const sun = { direction, azimuth: GOLDEN_SUN.azimuth / DEG, altitude: GOLDEN_SUN.altitude / DEG };
+  const fog = { color: GOLDEN_FOG, ...DAY_FOG[tier] };
   return {
     dark: PRESET_DARK.golden,
     stars: false,
@@ -147,8 +188,8 @@ const golden = (): SkyPreset => {
     key: { direction, color: '#ffbb80', intensity: 3.2 },
     ambient: { color: '#ffd9b8', intensity: 0.08 },
     hemisphere: { sky: '#ffd6b2', ground: '#4a3a2e', intensity: 0.22 },
-    fog: { color: '#d0a888', ...FOG_DAY },
-    far: 600,
+    fog,
+    far: farOf(fog, false, PRESET_DARK.golden),
     lamps: 0.4,
     windows: { share: 0.16, glow: 0.5 },
     sea: {
@@ -173,9 +214,10 @@ const golden = (): SkyPreset => {
   };
 };
 
-const day = (): SkyPreset => {
+const day = (tier: FogTier): SkyPreset => {
   const direction = toward(DAY_SUN.azimuth, DAY_SUN.altitude);
   const sun = { direction, azimuth: DAY_SUN.azimuth / DEG, altitude: DAY_SUN.altitude / DEG };
+  const fog = { color: '#b9c9d6', ...DAY_FOG[tier] };
   return {
     dark: PRESET_DARK.day,
     stars: false,
@@ -187,8 +229,8 @@ const day = (): SkyPreset => {
     key: { direction, color: '#fff4e2', intensity: 3.2 },
     ambient: { color: '#cfe0f5', intensity: 0.14 },
     hemisphere: { sky: '#c8dcf5', ground: '#5a5248', intensity: 0.4 },
-    fog: { color: '#b9c9d6', ...FOG_DAY },
-    far: 600,
+    fog,
+    far: farOf(fog, false, PRESET_DARK.day),
     lamps: 0,
     windows: { share: 0, glow: 0 },
     sea: {
@@ -213,10 +255,11 @@ const day = (): SkyPreset => {
   };
 };
 
-const night = (): SkyPreset => {
+const night = (tier: FogTier): SkyPreset => {
   const moon = moonSky('night');
   // The Night preset's sun is below the horizon: the sky shader is hidden and the moon is the key.
   const direction = toward(NIGHT_SUN.azimuth, NIGHT_SUN.altitude);
+  const fog = { color: '#0a0f1a', ...NIGHT_FOG[tier] };
   return {
     dark: PRESET_DARK.night,
     stars: true,
@@ -228,8 +271,8 @@ const night = (): SkyPreset => {
     key: { direction: moon.direction, color: '#9fb2e6', intensity: 0.35 },
     ambient: { color: '#151d33', intensity: 0.1 },
     hemisphere: { sky: '#1e2b4d', ground: '#0a0a12', intensity: 0.16 },
-    fog: { color: '#0a0f1a', ...FOG_NIGHT },
-    far: 5000,
+    fog,
+    far: farOf(fog, moon.visible, PRESET_DARK.night),
     lamps: 1,
     windows: { share: LIT_SHARE, glow: 1 },
     sea: {
@@ -259,7 +302,7 @@ const night = (): SkyPreset => {
  * passes the golden hour's height the palette warms, and as it sets the fog, the lamps and the windows turn over, so
  * the lamps come on as the sun goes and nothing pops.
  */
-const live = (now: Date): SkyPreset => {
+const live = (now: Date, tier: FogTier): SkyPreset => {
   const dark = nightFactor('live', now);
   const { azimuth, altitude } = sunPosition(now, MUMBAI.lat, MUMBAI.lon);
   const moon = moonSky('live', now);
@@ -285,9 +328,9 @@ const live = (now: Date): SkyPreset => {
     ? { glow: blend('#fff4e0', '#ffd3a2', warm), power: mix(8, 5, warm), strength: mix(0.8, 0.35, dark) }
     : { glow: '#8fa6d8', power: 6, strength: byMoon ? 0.35 * moonStrength : 0 };
   const fog = {
-    color: blend(blend('#b9c9d6', '#d0a888', warm), '#0a0f1a', dark),
-    near: mix(FOG_DAY.near, FOG_NIGHT.near, dark),
-    far: mix(FOG_DAY.far, FOG_NIGHT.far, dark),
+    color: blend(blend('#b9c9d6', GOLDEN_FOG, warm), '#0a0f1a', dark),
+    near: mix(DAY_FOG[tier].near, NIGHT_FOG[tier].near, dark),
+    far: mix(DAY_FOG[tier].far, NIGHT_FOG[tier].far, dark),
   };
   return {
     dark,
@@ -327,12 +370,12 @@ const live = (now: Date): SkyPreset => {
   };
 };
 
-/** The preset for a time of day; `now` is read only by Live. */
-export function presetFor(time: TimeOfDay, now: Date = new Date()): SkyPreset {
-  if (time === 'golden') return golden();
-  if (time === 'day') return day();
-  if (time === 'night') return night();
-  return live(now);
+/** The preset for a time of day on a tier; `now` is read only by Live. */
+export function presetFor(time: TimeOfDay, now: Date = new Date(), tier: FogTier = 'desktop'): SkyPreset {
+  if (time === 'golden') return golden(tier);
+  if (time === 'day') return day(tier);
+  if (time === 'night') return night(tier);
+  return live(now, tier);
 }
 
 /** A signature of what the environment map is made of: it is rebuilt when this changes, and never otherwise. */

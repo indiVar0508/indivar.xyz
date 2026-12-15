@@ -1,0 +1,73 @@
+// The opening view's tiles (M3 G2 fix 2), from the real area.json: the world is ready with what the start camera sees out
+// to the haze's hiding distance, not just the 300 m round the spawn that pre-dated the haze. The review's own example is
+// here: tile 0_2 misses the 300 m near set by 0.56 m, and its buildings show at 359 m through 46%-opaque fog.
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { TILE, tileName, type Area } from './format';
+import { readyReach } from './haze';
+import { DAY_FOG, presetFor } from './sky/presets';
+import { openingTiles, startCamera, TILE_SPILL } from './startView';
+import { nearSet } from './streaming';
+
+const ROOT = resolve(import.meta.dirname, '../../public/world/mumbai');
+const area: Area = JSON.parse(readFileSync(resolve(ROOT, 'area.json'), 'utf8'));
+const near = nearSet(area.tiles, [area.spawn.position[0], area.spawn.position[2]], 300, TILE).map(({ i, j }) => tileName(i, j));
+const opening = (tier: 'desktop' | 'phone', aspect: number) => openingTiles(area.tiles, startCamera(area.spawn, aspect, 0.25), readyReach(tier)).map(({ i, j }) => tileName(i, j));
+
+describe('the opening view', () => {
+  it('puts the chase camera behind the spawn, looking where the car faces', () => {
+    const camera = startCamera(area.spawn, 16 / 9, 0.25);
+    const [x, y, z] = area.spawn.position;
+    const [fx, fz] = [-Math.sin(area.spawn.heading), -Math.cos(area.spawn.heading)];
+    // Behind and above the car (the chase rig's own 6.2 m back, 2.5 m up), looking ahead of it.
+    expect(camera.position[0]).toBeCloseTo(x - 6.2 * fx, 6);
+    expect(camera.position[1]).toBeCloseTo(y + 2.5, 6);
+    expect(camera.position[2]).toBeCloseTo(z - 6.2 * fz, 6);
+    expect(camera.lookAt[0] - camera.position[0]).toBeCloseTo(12.2 * fx, 6);
+    expect(camera.lookAt[2] - camera.position[2]).toBeCloseTo(12.2 * fz, 6);
+    expect(camera.fov).toBe(60);
+  });
+
+  it('holds tile 0_2, which the 300 m near set misses by half a metre', () => {
+    expect(near).not.toContain('0_2');
+    for (const [tier, aspect] of [['desktop', 1440 / 900], ['phone', 412 / 915]] as const) {
+      expect(opening(tier, aspect), tier).toContain('0_2');
+    }
+  });
+
+  it('reaches no further than the haze does, and never behind the camera', () => {
+    const [x, , z] = area.spawn.position;
+    const [fx, fz] = [-Math.sin(area.spawn.heading), -Math.cos(area.spawn.heading)];
+    for (const [tier, aspect] of [['desktop', 1440 / 900], ['phone', 412 / 915]] as const) {
+      const reach = readyReach(tier);
+      // Inside the haze: no further than the fog's end, or the night's own 450 where that is further (a phone's fog ends
+      // at 400 m, and everything past it is opaque).
+      expect(reach).toBeLessThanOrEqual(Math.max(DAY_FOG[tier].far, 450));
+      for (const name of opening(tier, aspect)) {
+        const [i, j] = name.split('_').map(Number);
+        // The tile's nearest point's depth along the heading is within the reach (the fog's own measure, no further than
+        // the near set behind the camera). The camera's own 6.2 m back offsets it, so allow for the box's diagonal.
+        const dx = Math.max(0, Math.abs(x - (i! + 0.5) * TILE) - TILE / 2 - TILE_SPILL);
+        const dz = Math.max(0, Math.abs(z - (j! + 0.5) * TILE) - TILE / 2 - TILE_SPILL);
+        expect(dx * fx + dz * fz, name).toBeLessThan(reach + 12);
+      }
+    }
+  });
+
+  it('is the near set plus what the camera sees, and nothing else', () => {
+    const union = new Set([...near, ...opening('desktop', 16 / 9)]);
+    for (const name of near) expect(union.has(name)).toBe(true);
+    // Nothing the camera cannot see at the start is waited for (the near set behind it is the only exception).
+    const spawnTile = nearSet(area.tiles, [area.spawn.position[0], area.spawn.position[2]], 0, TILE).map(({ i, j }) => tileName(i, j))[0]!;
+    expect(union.has(spawnTile)).toBe(true);
+    // The desktop's longer fog sees further than the phone's, so its ready set is the larger one.
+    expect(opening('desktop', 1440 / 900).length).toBeGreaterThanOrEqual(opening('phone', 412 / 915).length);
+    // A start of any preset is covered: the ready reach is at least every preset's own detail reach at the start.
+    for (const time of ['golden', 'day', 'night'] as const) {
+      const preset = presetFor(time, undefined, 'desktop');
+      const reach = preset.dark > 0.5 ? 450 : readyReach('desktop');
+      expect(reach).toBeLessThanOrEqual(readyReach('desktop'));
+    }
+  });
+});

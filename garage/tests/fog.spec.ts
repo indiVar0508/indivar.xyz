@@ -2,7 +2,11 @@
 // encode, with the fog colour uploaded in the renderer's OUTPUT space. The old ocean mixed a linear fog colour before
 // both chunks, so the far sea was a tone-mapped fog: golden hour ≈ #ccb195 against the background's #d0a888, night
 // #02040b against #0a0f1a. This aims the camera out to sea where the fog is fully opaque and reads the canvas.
+// The page is opened at high quality, so its fog is the desktop tier's (M3 G2: 100–650 m by day); the phone tier's fog ends
+// at 400 m, which would put the row this spec reads inside the sky box's near face (500 m) rather than on the water.
 import { expect, test, type Page } from '@playwright/test';
+import { WATER_LEVEL } from '../src/world/format';
+import { OCEAN_SIZE } from '../src/world/haze';
 import { presetFor } from '../src/world/sky/presets';
 
 type SeaQa = {
@@ -14,6 +18,11 @@ const SPAWN: [number, number] = [42.536, 1068.562];
 const SEAWARD = -Math.PI / 2;
 /** The ocean's far plane: WaterLevel (-0.5), half a metre under the swells, and the default 0.4 m wave height. */
 const FAR_PLANE_Y = -1.4;
+/** How far the near patch (OCEAN_SIZE, following the camera) carries the water: past that, the far plane does. */
+const PATCH_REACH = OCEAN_SIZE.desktop / 2;
+/** The water's own surface at a distance: the patch's, which is half a metre above the far plane (M3 G2 widened the patch so
+ *  its edge is never inside the haze). */
+const surfaceAt = (distance: number): number => (distance <= PATCH_REACH ? WATER_LEVEL : FAR_PLANE_Y);
 /** The chase camera's height above the car, and its pitch (look-at 6 m ahead, 1.5 m lower than it is). */
 const CAMERA_UP = 2.5;
 const PITCH = Math.atan(1.5 / 12.2);
@@ -53,15 +62,14 @@ test('the far sea’s fog is the preset’s own colour, not a tone-mapped one', 
   test.setTimeout(300_000);
   // Tall, so the night's fully-fogged band (between the fog's far plane and the camera's) is more than a pixel.
   await page.setViewportSize({ width: 800, height: 4000 });
-  await page.goto('./?qa&drive&quality=low&traffic=off');
+  await page.goto('./?qa&drive&quality=high&traffic=off');
   await expect(page.locator('body')).toHaveAttribute('data-world-ready', 'true', { timeout: 150_000 });
   await page.waitForTimeout(2500);
   await page.evaluate(({ x, z, yaw }) => (window as unknown as SeaQa).garageWorld.placeCar(x, z, yaw), { x: SPAWN[0], z: SPAWN[1], yaw: SEAWARD });
   await page.waitForTimeout(1500);
   const car = (await page.evaluate(() => (window as unknown as SeaQa).garageWorld.carPosition()))!;
   const { height } = await canvasSize(page);
-  // The camera's height over the far plane, the pixel angle, and the row of the geometric horizon.
-  const above = car[1] + CAMERA_UP - FAR_PLANE_Y;
+  // The pixel angle and the row of the geometric horizon.
   const pixelAngle = FOV / height;
   const horizon = (0.5 - (0.5 * Math.tan(PITCH)) / Math.tan(FOV / 2)) * height;
 
@@ -77,6 +85,8 @@ test('the far sea’s fog is the preset’s own colour, not a tone-mapped one', 
     // A distance halfway between the fog's end and the camera's far plane: the sea there is fully fogged by the preset,
     // and the row is two or more pixels into the water (never the sky).
     const distance = (preset.fog.far + preset.far) / 2;
+    // The row of the sea at that distance: measured from the surface the row lands on (the patch's or the far plane's).
+    const above = car[1] + CAMERA_UP - surfaceAt(distance);
     const y = Math.round(horizon + Math.asin(above / distance) / pixelAngle);
     const fog = [1, 3, 5].map((i) => parseInt(preset.fog.color.slice(i, i + 2), 16));
     for (const [r, g, b] of await rowAt(page, y, [0.08, 0.2, 0.8, 0.92])) {

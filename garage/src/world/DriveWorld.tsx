@@ -8,17 +8,21 @@ import { DRIVE_IO, instantiateP60, P60_CONSTANT, p60Bytes } from '../engine/p60'
 import { FastShaders, ReleaseDfgLut } from '../dfgLut';
 import { QA } from '../qa';
 import type { Quality } from '../state/quality';
-import { abortLoads, Area, area, resetStreamFailures, spawnTile, useArea, useStreamFailures, type Focus } from './Area';
+import { abortLoads, Area, area, resetStreamFailures, setReadyTier, spawnTile, useArea, useStreamFailures, type Focus } from './Area';
 import { cached } from './cached';
 import { Car, DrivePhysics, type CarHandle } from './Car';
 import { WATER_LEVEL } from './format';
+import { detailPolicy, OCEAN_SIZE, fogTierFor, setHaze } from './haze';
+import { CAMERA_NEAR } from './startView';
+import { HazeWatch } from './hazeWatch';
+import { CutoffPass } from './Cutoffs';
 import { LampLights, createLampState, type LampState } from './components/StreetLights';
 import { Moon } from './components/Moon';
 import { mark } from './driveMarks';
 import { compileBatch, compileStarted, loadEvent, startTrip, watchProgress } from './loadMarks';
 import type { LoadProgress } from './loadProgress';
 import { lampLevel, liveHours, night, nightTier } from './night';
-import { envKey, presetFor, type SkyPreset } from './sky/presets';
+import { DAY_FOG, envKey, presetFor, type FogTier, type SkyPreset } from './sky/presets';
 import { envBaker, type EnvBaker } from './sky/environment';
 import { windowLevel } from './windows';
 import { driveIo, STEP } from './carPhysics';
@@ -57,7 +61,6 @@ function clockOf(hours: number): { time: string } {
 // ends inside the ocean patch (400 m, following the camera), so its edge and the world's are never seen; at night it
 // reaches across the bay (3.5 km), so the necklace of lamps shows from afar, and the ocean's far plane, in the same
 // colours, goes on to the horizon. The far plane is past the fog either way.
-const CAMERA_NEAR = 0.25;
 /** The headlights' brightness and reach (m). Their light doesn't fall off with distance inside the reach, so the road
  *  under the bumper camera isn't a glare and the road ahead isn't dark. */
 const HEADLIGHT = { intensity: 3, reach: 70 };
@@ -144,11 +147,25 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
   // Live is read afresh each minute: its clock, its sun and moon, and its palette through dusk.
   const tick = useMinute(settings.time === 'live');
   const clock = useMemo(() => (settings.time === 'live' ? clockOf(liveHours(new Date())) : CLOCKS[settings.time]), [settings.time, tick]);
+  // Fixed for this world: the night's light count sizes the light pool and the lamps' slots, and the haze's own tier sets its
+  // fog, the ocean's patch and every cutoff (G2). The garage's frame monitor can still drop the tier while the world loads
+  // behind the door, so this is read once.
+  const [device] = useState(() => {
+    const coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+    const fog = fogTierFor(quality, coarse);
+    // The ready set's distance is this tier's (G2 fix 2), and the area may already be loading: it is told before anything
+    // below renders (this runs first, and the area's own tile list is worked out after area.json has arrived).
+    setReadyTier(fog);
+    return { tier: nightTier(quality, coarse), fog };
+  });
+  const { tier } = device;
   // Everything light: the sun and moon directions, the colours, the exposure, the fog, the lamps, the windows, the sea.
-  const preset = useMemo(() => presetFor(settings.time, new Date()), [settings.time, tick]);
-  // Fixed for this world: its light count sizes the light pool and the lamps' slots, and the garage's frame monitor can
-  // still drop the tier while the world loads behind the door.
-  const [tier] = useState(() => nightTier(quality, typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches));
+  const preset = useMemo(() => presetFor(settings.time, new Date(), device.fog), [settings.time, tick, device]);
+  // The distances the fog sets for what isn't drawn (a tile's detail, the lamps' blocks), before the first frame draws.
+  // From the preset's OWN darkness and fog, never from the eased `night.value` (G2 fix 1): the fog turns over at once, and
+  // a day rule left running on the night's fog would draw the whole city for as long as the ease takes.
+  const detail = useMemo(() => detailPolicy(preset.dark, preset.fog, DAY_FOG[device.fog]), [preset, device]);
+  useLayoutEffect(() => setHaze(detail), [detail]);
   const [lampState] = useState<LampState>(createLampState);
   const drawn = useCallback(() => {
     // L1: the first frame is drawn, and the load is at its end.
@@ -212,14 +229,20 @@ export function DriveWorld({ quality, onExit, waiting = false, onReady, onProgre
           <Atmosphere preset={preset} />
           <CameraRange far={preset.far} />
           <Moon moon={preset.moon} />
-          <Sea preset={preset} />
+          <Sea preset={preset} tier={device.fog} />
           <LampLights count={tier.lights} state={lampState} />
           <ReleaseDfgLut />
           <EarlyCompile />
           <DrivePhysics>
             <Suspense fallback={null}>
-              <Area streaming={stage === 'drawn' && !exiting} focus={focus} lights={{ state: lampState, tier }} />
+              {/* The camera first, then the city: both subscribe their per-frame work in mount order, and the fog's cutoffs
+                  (a tile's detail, the lamps' blocks) must be measured against THIS frame's camera — one frame behind, and a
+                  cutoff whose camera whipped round reveals geometry the haze has not yet hidden (G2, haze.ts). */}
               <Driving live={live} focus={focus} settings={settings} traffic={trafficTarget(settings.traffic, quality)} touch={touch} dash={dash} onCamera={toggleCamera} onSettings={toggleSettings} />
+              <Area streaming={stage === 'drawn' && !exiting} focus={focus} lights={{ state: lampState, tier }} />
+              {/* The cutoffs run in one pass, after the camera has moved; the recorder after that, so it sees this frame's cutoffs (G2 fix 3). */}
+              <CutoffPass />
+              {QA && <HazeWatch />}
               <WorldReady onCompiled={() => setStage((now) => (now === 'loading' ? 'compiled' : now))} onDrawn={drawn} onFailed={setFailure} />
             </Suspense>
           </DrivePhysics>
@@ -392,12 +415,17 @@ function CameraRange({ far }: { far: number }) {
  * The sea, from the preset: its palette and the sky's tint on it, and the glint's colour, tightness and ripple — the warm
  * sun path by day, the cool moon's path on the bay at night (the moon's path is longer and broken up by `glintRipple`).
  * The Ocean writes these into its own uniforms each frame, so a change of preset never rebuilds its material.
+ * Its patch is sized from the tier's haze (G2): past the day's fog's end, so its edge is never seen inside the haze, and
+ * larger on a desktop, whose fog reaches further.
  */
-function Sea({ preset }: { preset: SkyPreset }) {
+function Sea({ preset, tier }: { preset: SkyPreset; tier: FogTier }) {
   const { sea } = preset;
+  const side = OCEAN_SIZE[tier];
   return (
     <Ocean
       position={[0, WATER_LEVEL, 0]}
+      size={[side, side]}
+      segments={tier === 'phone' ? 160 : 200}
       colorDeep={sea.deep}
       colorShallow={sea.shallow}
       skyColor={sea.tint}

@@ -1,0 +1,65 @@
+// The opening view (M3 G2 fix 2): which tiles must be in the scene before the world is ready. The near set (300 m round
+// the spawn) was sized for the fog the drive had before G2; the haze now shows the city to the fog's 80% — nearly 500 m on
+// a desktop — so the buildings and the road of the tiles between the two distances were still streaming in when the world
+// was revealed, and they appeared inside visibly thin fog. What the ready set holds is now the start camera's own view:
+// the chase camera behind the spawn, facing the spawn's heading, out to the distance the haze hides at.
+//
+// It is a general rule, not a hand-picked list: S2 moves the start, and the ready set follows the spawn (and its heading)
+// from area.json. The area's tiles come from the bake (tools/world/tiles.ts), which cuts a tile's shapes at its square,
+// but a mesh triangle whose centre is in a tile can still reach a little past it, so each tile's box is grown by
+// `TILE_SPILL` before the frustum looks at it: the reveal must not miss a tile whose geometry pokes into the view.
+
+import { Box3, Frustum, Matrix4, PerspectiveCamera, Vector3 } from 'three';
+import { CHASE, CHASE_FOV } from './chaseRig';
+import { forward, TILE } from './format';
+
+/** The world camera's near plane (m): runek's camera, set by the world before anything is compiled (DriveWorld). */
+export const CAMERA_NEAR = 0.25;
+
+/** How far (m) a tile's baked geometry can reach past its own square, so its box is grown by this when the camera looks.
+ *  Triangles go to the tile their centre is in (tools/world/tiles.ts), unsplit, so a road or a wall can reach most of a
+ *  hundred metres into its neighbour (the widest measured in the bake is 92 m of pavement, 118 m of sea wall); the one
+ *  tile the review named, 0_2, misses the 300 m near set by 0.56 m, so a margin of this size is what keeps the rule whole. */
+export const TILE_SPILL = 120;
+
+/** How tall (m) a tile's box is taken to be, so a building in the view counts even when its ground is hidden by the bonnet. */
+export const TILE_TOP = 120;
+
+/** The start camera, as the frustum needs it: the chase camera's pose, runek's 60° lens, and the canvas's aspect. */
+export type StartCamera = { position: [number, number, number]; lookAt: [number, number, number]; fov: number; aspect: number; near: number };
+
+/**
+ * The chase camera at the spawn, at rest: `CHASE.back` behind the car and `CHASE.up` above it, looking `CHASE.ahead` in
+ * front of it (chaseRig's `chase` for a standing car: its yaw is the heading, with no travel to blend toward).
+ */
+export function startCamera(spawn: { position: [number, number, number]; heading: number }, aspect: number, near: number): StartCamera {
+  const [x, y, z] = spawn.position;
+  const [fx, fz] = forward(spawn.heading);
+  return {
+    position: [x - CHASE.back * fx, y + CHASE.up, z - CHASE.back * fz],
+    lookAt: [x + CHASE.ahead * fx, y + CHASE.lift, z + CHASE.ahead * fz],
+    fov: CHASE_FOV.base,
+    aspect,
+    near,
+  };
+}
+
+/**
+ * The tiles the start camera sees, out to `reach` metres of fog depth: the frustum's far plane is that depth, so a tile at
+ * the edge of the screen is judged by the haze there (three measures fog's depth along the camera's axis), and nothing
+ * behind or beside the opening view is waited for.
+ */
+export function openingTiles<T extends { i: number; j: number }>(tiles: T[], camera: StartCamera, reach: number, size = TILE): T[] {
+  const view = new PerspectiveCamera(camera.fov, camera.aspect, camera.near, reach);
+  view.position.set(...camera.position);
+  view.lookAt(new Vector3(...camera.lookAt));
+  view.updateProjectionMatrix();
+  view.updateMatrixWorld();
+  const frustum = new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse));
+  const box = new Box3();
+  return tiles.filter(({ i, j }) => {
+    box.min.set(i * size - TILE_SPILL, -1, j * size - TILE_SPILL);
+    box.max.set((i + 1) * size + TILE_SPILL, TILE_TOP, (j + 1) * size + TILE_SPILL);
+    return frustum.intersectsBox(box);
+  });
+}

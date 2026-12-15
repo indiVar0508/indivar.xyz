@@ -3,6 +3,7 @@ import { lazyModule, useNodeRenderer, useWorld, type Vec3 } from '@runek/core'
 import { useEffect, useMemo, useRef } from 'react'
 import * as THREE from 'three'
 import type { WaterShape } from './nodes/water'
+import { FOG_DEPTH_GLSL } from './fogDepth'
 import { normalGlsl, patchNormalGlsl } from './waveNormal'
 
 // The WebGPU (TSL) twin of the shader below, loaded only under a node renderer.
@@ -183,8 +184,10 @@ const FRAGMENT = /* glsl */ `
 
     // The fog is mixed AFTER both chunks, in the renderer's output space, as three's standard materials do: uFogColor
     // is uploaded already in that space (getRGB with outputColorSpace), so the far sea meets the background exactly
-    // instead of being tone-mapped a second time. The radial distance stays until G2 matches three's own depth.
-    float fogF = smoothstep(uFogNear, uFogFar, distance(cameraPosition, vWorldPos));
+    // instead of being tone-mapped a second time. The distance is three's own (view-space depth, vFogDepth), not the
+    // distance to the camera, so the sea is hazed exactly where the land beside it is (M3 G2: fogDepth.ts).
+    ${FOG_DEPTH_GLSL}
+    float fogF = smoothstep(uFogNear, uFogFar, fogDepth);
     gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogColor, fogF);
     gl_FragColor.a = mix(gl_FragColor.a, 1.0, fogF);
   }

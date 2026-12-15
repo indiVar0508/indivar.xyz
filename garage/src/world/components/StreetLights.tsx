@@ -25,6 +25,7 @@ import {
   Matrix4,
   Mesh,
   MeshStandardMaterial,
+  type Camera,
   type Object3D,
   PlaneGeometry,
   Quaternion,
@@ -34,6 +35,9 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { LAMPS, TILE, tileName } from '../format';
+import { useCutoff } from '../Cutoffs';
+import { awayAt, frameView, haze, sphereDepth, type DetailPolicy } from '../haze';
+import { createGlowFades } from '../glowFade';
 import { createLampGrid, headOf, LAMP, nearestLamps, scaleOf, type LampGrid } from '../lampGrid';
 import { lampLevel, night, type NightTier } from '../night';
 import { nightQa } from '../qa';
@@ -109,8 +113,10 @@ const makeGlowMaterial = () => new ShaderMaterial({
   vertexShader: /* glsl */ `
     attribute vec3 aHead;
     attribute vec2 aSize; // the glow's size in metres, and its least size on the screen in pixels
+    attribute float aFade; // how far its tile's glows have come up (G2 fix 2): 0 just attached, 1 after a second
     uniform float uPixel; // metres per pixel at a distance of 1 m
     varying vec2 vUv;
+    varying float vFade;
     void main() {
       vec4 view = viewMatrix * vec4(aHead, 1.0);
       float dist = max(-view.z, 0.5);
@@ -118,6 +124,7 @@ const makeGlowMaterial = () => new ShaderMaterial({
       view.xy += position.xy * size;
       view.z += min(0.8, dist * 0.5);
       vUv = position.xy * 2.0;
+      vFade = aFade;
       gl_Position = projectionMatrix * view;
     }
   `,
@@ -125,12 +132,13 @@ const makeGlowMaterial = () => new ShaderMaterial({
     uniform float uLamps;
     uniform vec3 uColor;
     varying vec2 vUv;
+    varying float vFade;
     void main() {
       float r = length(vUv);
       float core = pow(max(1.0 - r, 0.0), ${GLOW.corePower.toFixed(1)});
       float halo = ${GLOW.haloGain.toFixed(2)} * pow(max(1.0 - r, 0.0), ${GLOW.haloPower.toFixed(1)});
       float profile = pow(core * ${GLOW.coreGain.toFixed(1)} + halo, ${GLOW.gamma.toFixed(1)});
-      gl_FragColor = vec4(uColor * profile * uLamps, 1.0);
+      gl_FragColor = vec4(uColor * profile * uLamps * vFade, 1.0);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }
@@ -206,7 +214,7 @@ const blockOf = (x: number, z: number): string => `${Math.floor(x / BLOCK)}_${Ma
 class LampField {
   /** The posts' blocks, as one group. */
   posts = new Group();
-  private blocks = new Map<string, { mesh: InstancedMesh; centre: Vector3; radius: number }>();
+  private blocks = new Map<string, { mesh: InstancedMesh; centre: Vector3; radius: number; hidden: boolean }>();
   pools: InstancedMesh;
   glows: Mesh;
   count = 0;
@@ -220,6 +228,8 @@ class LampField {
   poolMaterial = makePoolMaterial();
   private heads: InstancedBufferAttribute;
   private sizes: InstancedBufferAttribute;
+  private faces: InstancedBufferAttribute;
+  private fades = createGlowFades();
 
   private lamps: number[];
   private tier: NightTier;
@@ -244,17 +254,24 @@ class LampField {
       const centre = new Vector3((bi! + 0.5) * BLOCK, 4, (bj! + 0.5) * BLOCK);
       const radius = BLOCK * Math.SQRT1_2 + 12;
       mesh.boundingSphere = new Sphere(centre, radius);
-      this.blocks.set(key, { mesh, centre, radius });
+      mesh.name = `lamp-posts-${key}`;
+      this.blocks.set(key, { mesh, centre, radius, hidden: false });
       this.posts.add(mesh);
     }
     this.glowGeometry.index = QUAD.index;
     this.glowGeometry.setAttribute('position', QUAD.getAttribute('position'));
     this.heads = new InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
     this.sizes = new InstancedBufferAttribute(new Float32Array(capacity * 2), 2);
+    // Zero until its tile has come, and up over a second after (G2 fix 2): an unfogged, additive quad on a tile that
+    // attaches after the reveal must not be on the screen at full brightness in its first frame.
+    this.faces = new InstancedBufferAttribute(new Float32Array(capacity), 1);
     this.glowGeometry.setAttribute('aHead', this.heads);
     this.glowGeometry.setAttribute('aSize', this.sizes);
+    this.glowGeometry.setAttribute('aFade', this.faces);
     this.glowGeometry.instanceCount = 0;
     this.glows = new Mesh(this.glowGeometry, this.glowMaterial);
+    this.glows.name = 'lamp-glows';
+    this.pools.name = 'lamp-pools';
     this.glows.renderOrder = 2;
     this.pools.renderOrder = 1;
     // Glows and pools are one cheap mesh each, and are not culled; the posts (40 triangles each) are, by block.
@@ -281,6 +298,8 @@ class LampField {
         const glow = this.glowCount++;
         this.heads.setXYZ(glow, head.x, head.y - 0.12, head.z);
         this.sizes.setXY(glow, kind === 0 ? 1.9 : 1.4, kind === 0 ? 7 : 5);
+        // Its tile's glows come up over a second (G2 fix 2), not in the frame the tile attached.
+        this.fades.begin(glow);
       }
     }
     this.pools.count = this.count;
@@ -288,12 +307,29 @@ class LampField {
     for (const { mesh } of this.blocks.values()) mesh.instanceMatrix.needsUpdate = true;
     this.pools.instanceMatrix.needsUpdate = true;
     this.heads.needsUpdate = this.sizes.needsUpdate = true;
+    this.faces.needsUpdate = true;
     nightQa.instances = this.count;
   }
 
-  /** Blocks farther than `limit` metres from the camera are not drawn (by day the fog has swallowed them). */
-  cull(camera: Vector3, limit: number): void {
-    for (const { mesh, centre, radius } of this.blocks.values()) mesh.visible = camera.distanceTo(centre) - radius < limit;
+  /** One frame of the glow fades: every tile that has just attached comes up over `GLOW_FADE` seconds. */
+  fade(dt: number): void {
+    if (!this.fades.pending()) return;
+    this.fades.step(dt, (index, share) => this.faces.setX(index, share));
+    this.faces.needsUpdate = true;
+  }
+
+  /**
+   * Blocks whose nearest point is beyond the haze are drawn, and the rest are not: `policy` is the preset's daytime detail
+   * policy (show at the fog's 80%, hide again at 85%, with hysteresis per block), and `null` at night, where there is no
+   * haze to hide them at this range: the necklace's posts are drawn all the way across the bay, as before.
+   */
+  cull(camera: Camera, policy: DetailPolicy | null): void {
+    const view = frameView(camera);
+    for (const block of this.blocks.values()) {
+      const away = policy ? awayAt(sphereDepth(block.centre, block.radius, view), block.hidden, policy) : false;
+      block.hidden = away;
+      block.mesh.visible = !away;
+    }
   }
 
   dispose(): void {
@@ -333,9 +369,13 @@ export function StreetLights({ lamps, tiles, tier, state }: { lamps: number[]; t
   }, [tier, field]);
   // Metres per pixel at a distance of one metre: the glows' least size is in pixels of the screen. And glows and pools
   // are for the night.
-  useFrame(({ camera: view }) => {
-    field.cull(view.position, night.value > 0.5 ? Infinity : 600);
-    field.glowMaterial.uniforms.uPixel!.value = 2 / ((camera as { projectionMatrix: Matrix4 }).projectionMatrix.elements[5]! * size.height);
+  useCutoff((view, dt) => {
+    // The posts are culled to the day's haze with hysteresis (G2 fix 5); at night nothing is hidden at this range, and the
+    // necklace's posts are drawn across the bay as they were. The glows of a tile that has just arrived come up over a
+    // second (G2 fix 2), so they never pop on at full brightness.
+    field.cull(view, night.value > 0.5 ? null : haze);
+    field.fade(dt);
+    field.glowMaterial.uniforms.uPixel!.value = 2 / ((view as { projectionMatrix: Matrix4 }).projectionMatrix.elements[5]! * size.height);
     field.glows.visible = field.pools.visible = lampLevel.value > 0.01;
   });
   return (

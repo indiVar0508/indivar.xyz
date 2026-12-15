@@ -3,11 +3,27 @@
 // renderer's program total — and times the switches on the production build, where `?qa`'s synchronous shader diagnostics
 // are off. The car must keep moving throughout, and no frame may be missing for longer than 150 ms.
 import { expect, test, type Page } from '@playwright/test';
+import { presetFor, type FogTier } from '../src/world/sky/presets';
 
 type PresetQa = {
-  garageWorld: { carDrive(): { kmh: number } | null; worldTime(): number };
+  garageWorld: {
+    carDrive(): { kmh: number } | null;
+    worldTime(): number;
+    /** The drawn scene: its fog is the one runek attached from the preset (G2 fix 7: this, not a constant, is the fog's type). */
+    scene(): { fog: { isFog?: boolean; isFogExp2?: boolean; near: number; far: number; color: { getHexString(): string } } | null };
+  };
   garageArea: { attachedTiles(): number; totalTiles(): number };
 };
+
+/** The preset a button name switches to, and the pinned clock Live reads (18:16 IST, the dusk the review measured). */
+const PRESET_OF: Record<string, { time: 'day' | 'night' | 'golden' | 'live'; now?: Date }> = {
+  Day: { time: 'day' },
+  Night: { time: 'night' },
+  'Golden hour': { time: 'golden' },
+  'Live Mumbai time': { time: 'live', now: new Date('2026-12-14T18:16:00+05:30') },
+};
+/** The fog tier the drive opens with: these tests run at `quality=low`, which is the phone's fog on either project. */
+const TIER: FogTier = 'phone';
 
 /** The four presets, in the order the settings show them, starting from the default. */
 const PRESETS = ['Day', 'Night', 'Live Mumbai time', 'Golden hour'] as const;
@@ -135,6 +151,20 @@ async function pick(page: Page, name: string, hooks = true): Promise<void> {
   await resetGap(page);
   await button.click();
   await expect(button).toHaveAttribute('aria-pressed', 'true');
+  // The scene's own fog, from the renderer that drew it: three's LINEAR fog (not the exponential one, which is another
+  // program key), carrying the preset's colour and distances. This is the check the old FOG_TYPE constant never made.
+  if (hooks) {
+    const fog = await page.evaluate(() => {
+      const drawn = (window as unknown as PresetQa).garageWorld.scene().fog!;
+      return { linear: drawn.isFog === true, exponential: drawn.isFogExp2 === true, near: drawn.near, far: drawn.far, color: drawn.color.getHexString() };
+    });
+    const { time, now } = PRESET_OF[name]!;
+    const preset = presetFor(time, now, TIER);
+    expect(fog.exponential, `${name}: not the exponential fog`).toBe(false);
+    expect(fog.linear, `${name}: three’s linear fog`).toBe(true);
+    expect([fog.near, fog.far], `${name}: the preset’s distances`).toEqual([preset.fog.near, preset.fog.far]);
+    expect(fog.color, `${name}: the preset’s colour`).toBe(preset.fog.color.replace('#', ''));
+  }
   // Live reports no pinned hour, so only the pinned presets can be checked by runek's clock (with `?qa`'s hooks).
   if (hooks) {
     const hours = name === 'Night' ? 21 : name === 'Day' ? 16 : name === 'Golden hour' ? 17.5 : null;
