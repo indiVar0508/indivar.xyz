@@ -6,8 +6,12 @@ import { MeshStandardMaterial, type Mesh, type Object3D } from 'three';
 /** The GLB's materials, as decoded from its textures: the red tail-lamp assembly and the twin headlamp reflectors. */
 export const LAMP_MATERIALS = { tail: 'blinn17', head: 'lambert14' } as const;
 
-/** Their emissive colours: a red lens, and a warm white bulb. */
-export const LAMP_COLOURS = { tail: [1, 0.045, 0.03], head: [1, 0.94, 0.82] } as const;
+/**
+ * Their emissive colours: a red lens, and a warm white bulb. The red is above 1 in its own channel (C1 fix 8): at night
+ * the tail lamps' lens was a dull maroon at the same emissive intensity a brake light uses, so the core of the lamp is
+ * brighter red — the same lens, its own colour, and the brake lights still three times the tail lights.
+ */
+export const LAMP_COLOURS = { tail: [1.55, 0.055, 0.035], head: [1, 0.94, 0.82] } as const;
 
 /** What the car's lamps are: the two materials, if the model has them. */
 export type CarLampMaterials = { tail: MeshStandardMaterial | null; head: MeshStandardMaterial | null };

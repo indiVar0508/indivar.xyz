@@ -95,6 +95,14 @@ export function envDome(): EnvDome {
   };
 }
 
+/**
+ * The environment the world last baked, and how many bakes it has made (C1 fix C round 2): a material that needs the
+ * environment's light as its own `envMap` — the car's paint, whose `envMapIntensity` three overrides with the scene's
+ * whenever its own `envMap` is null — reads it from here, and follows every rebake. The world writes it beside
+ * `scene.environment`, from the same bake.
+ */
+export const bakedEnv: { texture: Texture | null; version: number; intensity: number } = { texture: null, version: 0, intensity: 1 };
+
 /** A renderer-side environment: the dome, the cube camera that captures it, and the PMREM targets it fills. */
 export type EnvBaker = {
   /** (Re)bakes for a preset, returning the texture the scene's environment should be. The two textures alternate: both

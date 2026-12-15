@@ -40,6 +40,7 @@ import { awayAt, frameView, haze, sphereDepth, type DetailPolicy } from '../haze
 import { createGlowFades } from '../glowFade';
 import { createLampGrid, headOf, LAMP, nearestLamps, scaleOf, type LampGrid } from '../lampGrid';
 import { lampLevel, night, type NightTier } from '../night';
+import { POLE_SHADOW, poleAimAt, poleShadowGeometry, poleShadowMaterial, poleSun, type PoleAim } from './poleShadow';
 import { nightQa } from '../qa';
 
 /** What the lamp lights and the posts share: the grid for the nearest lamps, and the tiles whose posts are in the scene. */
@@ -90,10 +91,15 @@ const makePostMaterial = () => {
   const postMaterial = new MeshStandardMaterial({ vertexColors: true, roughness: 0.65, metalness: 0.5, emissive: LAMP_TINT, emissiveIntensity: 2.2 });
   postMaterial.onBeforeCompile = (shader) => {
     shader.uniforms.uLamps = lampLevel;
+    // `night` itself, not a second copy of it: the two are written from the same preset and eased the same way (C1 fix C
+    // round 2), so one uniform's object serves both and nothing can drift between them.
+    shader.uniforms.uLampNight = night;
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uLamps;')
-      // Only the head (bright vertices) glows, and only as brightly as the preset's lamps.
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance *= step(0.5, vColor.r) * uLamps;');
+      .replace('#include <common>', '#include <common>\nuniform float uLamps;\nuniform float uLampNight;')
+      // Only the head (bright vertices) glows, and only as brightly as the preset's lamps — and much less in daylight,
+      // where the same emissive head read as an overexposed white blob (C1 fixes 9 and C round 2: squared, so golden hour
+      // gets about a third of its round-1 brightness and the night is unchanged).
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance *= step(0.5, vColor.r) * uLamps * mix(0.15, 1.0, uLampNight * uLampNight);');
   };
   postMaterial.customProgramCacheKey = () => 'garage-lamp-post';
   return postMaterial;
@@ -109,7 +115,7 @@ export const glowProfile = (r: number): number =>
   Math.pow(GLOW.coreGain * Math.pow(Math.max(1 - r, 0), GLOW.corePower) + GLOW.haloGain * Math.pow(Math.max(1 - r, 0), GLOW.haloPower), GLOW.gamma);
 
 const makeGlowMaterial = () => new ShaderMaterial({
-  uniforms: { uLamps: lampLevel, uColor: { value: LAMP_TINT }, uPixel: { value: 0.002 } },
+  uniforms: { uLamps: lampLevel, uLampNight: night, uColor: { value: LAMP_TINT }, uPixel: { value: 0.002 } },
   vertexShader: /* glsl */ `
     attribute vec3 aHead;
     attribute vec2 aSize; // the glow's size in metres, and its least size on the screen in pixels
@@ -130,6 +136,7 @@ const makeGlowMaterial = () => new ShaderMaterial({
   `,
   fragmentShader: /* glsl */ `
     uniform float uLamps;
+    uniform float uLampNight;
     uniform vec3 uColor;
     varying vec2 vUv;
     varying float vFade;
@@ -138,7 +145,9 @@ const makeGlowMaterial = () => new ShaderMaterial({
       float core = pow(max(1.0 - r, 0.0), ${GLOW.corePower.toFixed(1)});
       float halo = ${GLOW.haloGain.toFixed(2)} * pow(max(1.0 - r, 0.0), ${GLOW.haloPower.toFixed(1)});
       float profile = pow(core * ${GLOW.coreGain.toFixed(1)} + halo, ${GLOW.gamma.toFixed(1)});
-      gl_FragColor = vec4(uColor * profile * uLamps * vFade, 1.0);
+      // C1 fixes 9 and C round 2: at golden hour the sky still lights the street, so the same glow read as a white
+      // flare; it comes up with the night, squared, so golden hour keeps about a third of it and the night is unchanged.
+      gl_FragColor = vec4(uColor * profile * uLamps * mix(0.15, 1.0, uLampNight * uLampNight) * vFade, 1.0);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }
@@ -152,7 +161,7 @@ const makeGlowMaterial = () => new ShaderMaterial({
 // ---- pools: a soft round decal of light on the road under a lamp ----
 
 const makePoolMaterial = () => new ShaderMaterial({
-  uniforms: { uLamps: lampLevel, uColor: { value: LAMP_TINT }, uRange: { value: 250 } },
+  uniforms: { uLamps: lampLevel, uColor: { value: LAMP_TINT }, uRange: { value: 250 }, uGain: { value: 0.155 } },
   vertexShader: /* glsl */ `
     uniform float uRange;
     varying vec2 vUv;
@@ -168,12 +177,15 @@ const makePoolMaterial = () => new ShaderMaterial({
   fragmentShader: /* glsl */ `
     uniform float uLamps;
     uniform vec3 uColor;
+    uniform float uGain;
     varying vec2 vUv;
     varying float vFade;
     void main() {
+      // C1 fix 9: a wider, softer falloff than the old squared one, so the pools are light on the road rather than
+      // evenly spaced circles.
       float r2 = dot(vUv, vUv);
-      float pool = pow(max(1.0 - r2, 0.0), 2.0);
-      gl_FragColor = vec4(uColor * pool * 0.18 * uLamps * vFade, 1.0);
+      float pool = pow(max(1.0 - r2, 0.0), 1.5);
+      gl_FragColor = vec4(uColor * pool * uGain * uLamps * vFade, 1.0);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }
@@ -216,6 +228,8 @@ class LampField {
   posts = new Group();
   private blocks = new Map<string, { mesh: InstancedMesh; centre: Vector3; radius: number; hidden: boolean }>();
   pools: InstancedMesh;
+  /** The post's own shadow on the ground (C1 fix 4): one instanced decal, aimed from the sun's altitude. */
+  shadows: InstancedMesh;
   glows: Mesh;
   count = 0;
   private glowCount = 0;
@@ -226,10 +240,27 @@ class LampField {
   private postMaterial = makePostMaterial();
   glowMaterial = makeGlowMaterial();
   poolMaterial = makePoolMaterial();
+  shadowMaterial = poleShadowMaterial();
+  /** The shadow the field's posts cast now (`null` when the sun is down), and the sun it was aimed from. */
+  aims: PoleAim | null = null;
+  private aimed = { x: NaN, y: NaN, z: NaN };
+  /** The lamp index each drawn instance came from, so its shadow can be aimed from the post's own foot. */
+  private order: number[] = [];
   private heads: InstancedBufferAttribute;
   private sizes: InstancedBufferAttribute;
   private faces: InstancedBufferAttribute;
+  /** Each post's shadow darkness (C1 fix C round 2): a shorter post's shadow is shorter, and so a little less soft. */
+  private darks: InstancedBufferAttribute;
   private fades = createGlowFades();
+  // One set of scratch objects for laying shadows (C1 fix C round 2): neither a tile's attach nor a preset's sun change
+  // allocates anything per lamp.
+  private spot = { yaw: 0, length: 0, width: 0, dark: 0 };
+  private field = { yaw: 0, length: 0, width: 0, dark: 0 };
+  private at = new Vector3();
+  private scale = new Vector3();
+  private turn = new Quaternion();
+  private euler = new Euler();
+  private matrix = new Matrix4();
 
   private lamps: number[];
   private tier: NightTier;
@@ -242,6 +273,11 @@ class LampField {
     const capacity = lamps.length / LAMPS;
     this.pools = new InstancedMesh(this.flat, this.poolMaterial, capacity);
     this.pools.count = 0;
+    this.shadows = new InstancedMesh(poleShadowGeometry(), this.shadowMaterial, capacity);
+    this.shadows.count = 0;
+    // One darkness per instance, in the same program: a post's own shadow, not the tall post's (C1 fix C round 2).
+    this.darks = new InstancedBufferAttribute(new Float32Array(capacity), 1);
+    this.shadows.geometry.setAttribute('aDark', this.darks);
     const sizes = new Map<string, number>();
     for (let index = 0; index < capacity; index++) {
       const key = blockOf(lamps[index * LAMPS]!, lamps[index * LAMPS + 1]!);
@@ -272,10 +308,14 @@ class LampField {
     this.glows = new Mesh(this.glowGeometry, this.glowMaterial);
     this.glows.name = 'lamp-glows';
     this.pools.name = 'lamp-pools';
+    this.shadows.name = 'lamp-shadows';
     this.glows.renderOrder = 2;
     this.pools.renderOrder = 1;
-    // Glows and pools are one cheap mesh each, and are not culled; the posts (40 triangles each) are, by block.
-    this.pools.frustumCulled = this.glows.frustumCulled = false;
+    // The shadows darken the pools they lie on, so they come after them; the glows are light in the air and keep theirs.
+    this.shadows.renderOrder = 2;
+    this.shadows.visible = false;
+    // Glows, pools and shadows are one cheap mesh each, and are not culled; the posts (40 triangles each) are, by block.
+    this.pools.frustumCulled = this.glows.frustumCulled = this.shadows.frustumCulled = false;
   }
 
   /** The lamps of tile `name`, once. */
@@ -284,16 +324,18 @@ class LampField {
     if (!indices || this.added.has(name)) return;
     this.added.add(name);
     const { lamps, tier } = this;
-    const matrix = new Matrix4();
-    const turn = new Quaternion();
     for (const index of indices) {
       const [x, z, yaw, kind] = [lamps[index * LAMPS]!, lamps[index * LAMPS + 1]!, lamps[index * LAMPS + 2]!, lamps[index * LAMPS + 3]!];
       const s = scaleOf(kind);
       const head = headOf(lamps, index);
       const at = this.count++;
+      this.order[at] = index;
       const block = this.blocks.get(blockOf(x, z))!;
-      block.mesh.setMatrixAt(block.mesh.count++, matrix.compose(new Vector3(x, 0, z), turn.setFromEuler(new Euler(0, yaw, 0)), new Vector3(s, s, s)));
-      this.pools.setMatrixAt(at, matrix.compose(new Vector3(head.x, 0.07, head.z), turn.identity(), new Vector3(11, 1, 11)));
+      block.mesh.setMatrixAt(block.mesh.count++, this.matrix.compose(this.at.set(x, 0, z), this.turn.setFromEuler(this.euler.set(0, yaw, 0)), this.scale.set(s, s, s)));
+      // Slightly elongated along the arm, and softer (C1 fix 9): light on the road, not an evenly spaced circle.
+      this.pools.setMatrixAt(at, this.matrix.compose(this.at.set(head.x, 0.07, head.z), this.turn.setFromEuler(this.euler.set(0, yaw, 0)), this.scale.set(9.5, 1, 15)));
+      // Only the new instance's shadow is laid here (C1 fix C round 2): the ones already in the field have not moved.
+      this.lay(at);
       if (tier.glowKinds.includes(kind)) {
         const glow = this.glowCount++;
         this.heads.setXYZ(glow, head.x, head.y - 0.12, head.z);
@@ -303,12 +345,60 @@ class LampField {
       }
     }
     this.pools.count = this.count;
+    this.shadows.count = this.count;
     this.glowGeometry.instanceCount = this.glowCount;
     for (const { mesh } of this.blocks.values()) mesh.instanceMatrix.needsUpdate = true;
     this.pools.instanceMatrix.needsUpdate = true;
     this.heads.needsUpdate = this.sizes.needsUpdate = true;
     this.faces.needsUpdate = true;
+    this.darks.needsUpdate = true;
+    this.shadows.instanceMatrix.needsUpdate = true;
+    this.shadows.visible = this.aims !== null && this.count > 0;
     nightQa.instances = this.count;
+  }
+
+  /**
+   * Lays one drawn instance's shadow from its own post (C1 fix C round 2): its height scales the length and the width and
+   * sets its darkness, and the decal lies on the pavement's / promenade's top, not under it. The scratch objects are the
+   * field's, so a tile's attach allocates nothing per lamp; a sun below the horizon lays nothing at all.
+   */
+  private lay(at: number): void {
+    const index = this.order[at]!;
+    const kind = this.lamps[index * LAMPS + 3]!;
+    const height = LAMP.height * scaleOf(kind);
+    const aim = poleAimAt(poleSun, height, this.spot);
+    if (!aim) return;
+    const x = this.lamps[index * LAMPS]!;
+    const z = this.lamps[index * LAMPS + 1]!;
+    const sin = Math.sin(aim.yaw);
+    const cos = Math.cos(aim.yaw);
+    // The plane's local +z runs away from the sun, so the decal's centre is half its length along it from the post's foot.
+    const half = aim.length * 0.5;
+    this.shadows.setMatrixAt(at, this.matrix.compose(this.at.set(x + sin * half, POLE_SHADOW.seat, z + cos * half), this.turn.setFromEuler(this.euler.set(0, aim.yaw, 0)), this.scale.set(aim.width, 1, aim.length)));
+    this.darks.setX(at, aim.dark);
+  }
+
+  /**
+   * Re-lays every post's shadow when the sun has moved (a preset, or Live's minute) — never on a tile's attach, and never
+   * unless the sun really moved. A sun below the horizon lays none, so the decal is hidden at night.
+   */
+  aim(): void {
+    const sun = poleSun;
+    const same = Math.abs(sun.x - this.aimed.x) < 1e-4 && Math.abs(sun.y - this.aimed.y) < 1e-4 && Math.abs(sun.z - this.aimed.z) < 1e-4;
+    if (same) return;
+    this.aimed.x = sun.x;
+    this.aimed.y = sun.y;
+    this.aimed.z = sun.z;
+    // The tall post's aim says whether any shadow is drawn at all; the instances carry their own lengths and darknesses.
+    this.aims = poleAimAt(sun, LAMP.height, this.field);
+    if (!this.aims) {
+      this.shadows.visible = false;
+      return;
+    }
+    for (let at = 0; at < this.count; at++) this.lay(at);
+    this.shadows.instanceMatrix.needsUpdate = true;
+    this.darks.needsUpdate = true;
+    this.shadows.visible = this.count > 0;
   }
 
   /** One frame of the glow fades: every tile that has just attached comes up over `GLOW_FADE` seconds. */
@@ -335,6 +425,9 @@ class LampField {
   dispose(): void {
     for (const { mesh } of this.blocks.values()) mesh.dispose();
     this.pools.dispose();
+    this.shadows.geometry.dispose();
+    this.shadows.dispose();
+    this.shadowMaterial.dispose();
     this.glowGeometry.dispose();
     this.postGeometry.dispose();
     this.flat.dispose();
@@ -377,12 +470,17 @@ export function StreetLights({ lamps, tiles, tier, state }: { lamps: number[]; t
     field.fade(dt);
     field.glowMaterial.uniforms.uPixel!.value = 2 / ((view as { projectionMatrix: Matrix4 }).projectionMatrix.elements[5]! * size.height);
     field.glows.visible = field.pools.visible = lampLevel.value > 0.01;
+    // The posts' shadows are aimed from the sun: long at golden hour, short by day, none at night (poleShadow.ts). They
+    // are light, not lamps, so they are drawn whatever the lamps are doing: the day has the sharpest ones.
+    field.aim();
+    field.shadows.visible = field.aims !== null && night.value < 0.9;
   });
   return (
     <>
       <primitive object={field.posts} />
       <primitive object={field.glows} />
       <primitive object={field.pools} />
+      <primitive object={field.shadows} />
     </>
   );
 }

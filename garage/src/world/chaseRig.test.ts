@@ -1,6 +1,6 @@
 import { Euler, Object3D, Quaternion, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { BLEND, BUMPER, BUMPER_FOV, CHASE, CHASE_FOV, blendOf, bumper, chase, createBumper, createRig, damp, fovAt, headingOf, shortest, type CarMotion, type ChaseRig } from './chaseRig';
+import { BLEND, BUMPER, BUMPER_FOV, CHASE, CHASE_FOV, CHASE_PORTRAIT, blendOf, bumper, chase, createBumper, createRig, damp, fovAt, headingOf, placedFor, shortest, type CarMotion, type ChaseRig } from './chaseRig';
 
 const FRAME = 1 / 60;
 /** A 20° slide: the car's travel, off its nose. */
@@ -48,6 +48,35 @@ describe('the chase camera', () => {
     // Still behind a car that faces about -z, having turned a little past the seam, not most of the way round.
     expect(rig.position.z).toBeGreaterThan(CHASE.back - 0.1);
     expect(Math.abs(deg(rig.yaw))).toBeGreaterThan(180 - 6);
+  });
+});
+
+describe('a portrait screen (C1 fix 10)', () => {
+  it('puts the camera further back and a little higher, and nothing else', () => {
+    const portrait = placedFor(9 / 16, true);
+    expect(portrait).toBe(CHASE_PORTRAIT);
+    expect(portrait.back).toBeGreaterThan(CHASE.back + 0.5);
+    expect(portrait.back).toBeLessThan(CHASE.back + 0.8);
+    expect(portrait.up).toBeGreaterThan(CHASE.up);
+    // The point it looks at is the landscape one: the car sits a little lower in the frame, not re-aimed.
+    expect(portrait.ahead).toBe(CHASE.ahead);
+    expect(portrait.lift).toBe(CHASE.lift);
+    expect(placedFor(16 / 9, true)).toBe(CHASE);
+    expect(placedFor(1, true)).toBe(CHASE);
+    // A tall desktop window is not a phone: the fog spec's 800x4000 probe keeps the landscape camera.
+    expect(placedFor(0.2, false)).toBe(CHASE);
+    expect(placedFor(9 / 16, false)).toBe(CHASE);
+  });
+
+  it('is the placement the chase camera uses: further behind a car facing +z, higher above it', () => {
+    const rig = chase(createRig(), car([0, 0, 0], 0), FRAME, CHASE_PORTRAIT);
+    about(rig.position, [0, CHASE_PORTRAIT.up, -CHASE_PORTRAIT.back]);
+    about(rig.lookAt, [0, CHASE.lift, CHASE.ahead]);
+  });
+
+  it('leaves the default placement exactly as it was', () => {
+    const rig = chase(createRig(), car([0, 0, 0], 0), FRAME);
+    about(rig.position, [0, CHASE.up, -CHASE.back]);
   });
 });
 

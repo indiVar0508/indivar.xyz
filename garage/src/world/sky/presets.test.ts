@@ -126,9 +126,9 @@ describe('night', () => {
     expect(preset.sea.glintRipple).toBeGreaterThan(0);
   });
 
-  it('has the lamps full on, 40% of the windows lit and stars out', () => {
+  it('has the lamps full on, 25% of the windows lit and stars out', () => {
     expect(preset.lamps).toBe(1);
-    expect(preset.windows.share).toBeCloseTo(0.4, 5);
+    expect(preset.windows.share).toBeCloseTo(0.25, 5);
     expect(preset.dark).toBe(1);
     expect(preset.stars).toBe(true);
     expect(preset.far).toBe(5000);
@@ -137,9 +137,12 @@ describe('night', () => {
 
   it('has a controlled environment: a dark zenith and a warm city glow at the horizon', () => {
     expect(preset.env.zenith).toBe('#05070f');
-    // A lighter horizon, so the car is not nearly black against it (G1 fix 10), and a broader moon path.
-    expect(preset.env.horizon).toBe('#283553');
-    expect(preset.sea.glintPower).toBe(150);
+    // A lighter ground and horizon, so the car's lower half still reflects something at night (C1 fix 8).
+    expect(preset.env.horizon).toBe('#33456b');
+    expect(preset.env.ground).toBe('#0b0e17');
+    // C1 fix 7: a narrower, softer moon path than G1's broad white sheet.
+    expect(preset.sea.glintPower).toBe(190);
+    expect(preset.sea.glint).toEqual([0.34, 0.45, 0.68]);
     expect(preset.env.cityStrength).toBeGreaterThan(0);
     expect(preset.env.glowStrength).toBeLessThan(presetFor('day').env.glowStrength);
   });
@@ -196,7 +199,7 @@ describe('live at dusk (G1 fix 4)', () => {
     expect(dusk.sea.glint).toEqual(night.sea.glint);
     expect(dusk.sea.glintRipple).toBeGreaterThan(0);
     const moonScale = (dusk.moon.light / night.moon.light) * dusk.dark;
-    expect(dusk.sea.glintStrength).toBeCloseTo((1.5 + 1.4 * night.moon.light) * moonScale, 5);
+    expect(dusk.sea.glintStrength).toBeCloseTo((1.3 + 1.2 * night.moon.light) * moonScale, 5);
     expect(dusk.sea.glintStrength).toBeGreaterThan(0);
     expect(dusk.sea.glintStrength).toBeLessThan(1);
   });

@@ -1,6 +1,6 @@
 // The night factor, and the hash that lights the buildings' windows (M2 N2).
 import { describe, expect, it } from 'vitest';
-import { liveHours, nightFactor, nightTier, PRESET_DARK, windowHash, windowLit, LIT_SHARE } from './night';
+import { liveHours, nightFactor, nightTier, PRESET_DARK, starTarget, windowHash, windowLit, LIT_SHARE } from './night';
 import { istDate } from './sky/moon';
 
 describe('the night factor', () => {
@@ -52,11 +52,33 @@ describe('the window hash', () => {
     }
   });
 
-  it('lights 40% of 10,000 windows, give or take 5%', () => {
+  it('lights 25% of 10,000 windows, give or take 5% (C1 fix 9: 40% read as a checkerboard)', () => {
     let lit = 0;
     for (let ix = 0; ix < 100; ix++) for (let iy = 0; iy < 100; iy++) if (windowLit(ix - 50, iy, 7)) lit++;
-    expect(LIT_SHARE).toBe(0.4);
-    expect(Math.abs(lit / 10_000 - 0.4)).toBeLessThan(0.05);
+    expect(LIT_SHARE).toBe(0.25);
+    expect(Math.abs(lit / 10_000 - 0.25)).toBeLessThan(0.05);
+  });
+});
+
+describe('the night sky\'s crossfade (C1 fix 6)', () => {
+  it('has no stars by day, all of them at night, and a smooth band between', () => {
+    expect(starTarget(0)).toBe(0);
+    expect(starTarget(0.6)).toBe(0);
+    expect(starTarget(1)).toBe(1);
+    expect(starTarget(0.82)).toBeGreaterThan(0.2);
+    expect(starTarget(0.82)).toBeLessThan(0.8);
+    let last = -1;
+    for (let dark = 0; dark <= 1.0001; dark += 0.01) {
+      const share = starTarget(dark);
+      expect(share).toBeGreaterThanOrEqual(last);
+      last = share;
+    }
+  });
+
+  it('has the pinned presets at its two ends, so only Live ever crosses it', () => {
+    expect(starTarget(PRESET_DARK.day)).toBe(0);
+    expect(starTarget(PRESET_DARK.golden)).toBe(0);
+    expect(starTarget(PRESET_DARK.night)).toBe(1);
   });
 });
 

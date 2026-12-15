@@ -2,8 +2,8 @@
 import { MUMBAI, sunPosition } from './sky/moon';
 import type { TimeOfDay } from './ui/Settings';
 
-/** The share of windows that are lit at night. */
-export const LIT_SHARE = 0.4;
+/** The share of windows that are lit at night (C1 fix 9: 40% read as a checkerboard; 25% reads as a city). */
+export const LIT_SHARE = 0.25;
 
 const clamp01 = (value: number): number => Math.min(1, Math.max(0, value));
 
@@ -27,6 +27,22 @@ export const night = { value: 1 };
 /** The lamps' brightness, 0 to 1, from the preset (`uLamps`): their heads, glows, pools and real lights, never the fog
  *  or the daylight factor. */
 export const lampLevel = { value: 1 };
+
+
+/**
+ * How far the night's stars have come up, 0 to 1 (`uStars`, C1 fix 6, G1's deferred crossfade): 0 by day, 1 at night.
+ * The sky dome fades out as the stars fade in, around dark 0.8, instead of the two swapping in one frame.
+ */
+export const starLevel = { value: 0 };
+
+/** The band of darkness the sky dome and the stars crossfade over: the dome has gone and the stars are up at `STAR_DARK.to`. */
+export const STAR_DARK = { from: 0.74, to: 0.9 } as const;
+
+/** The stars' share at `dark`: 0 below the band, 1 above it, smooth between (the crossfade's target). */
+export function starTarget(dark: number): number {
+  const t = clamp01((dark - STAR_DARK.from) / (STAR_DARK.to - STAR_DARK.from));
+  return t * t * (3 - 2 * t);
+}
 
 const fract = (value: number): number => value - Math.floor(value);
 

@@ -7,9 +7,12 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { useMemo, type RefObject } from 'react';
 import { PerspectiveCamera, Quaternion, Vector3, type Camera } from 'three';
 import type { CarHandle } from './Car';
-import { bumper, chase, createBumper, createRig, headingOf } from './chaseRig';
+import { bumper, chase, createBumper, createRig, headingOf, placedFor } from './chaseRig';
 
 export type CameraMode = 'chase' | 'bumper';
+
+/** Whether the screen's pointer is coarse (a finger): the one thing that makes a tall canvas a phone rather than a window. */
+export const coarse = typeof matchMedia === 'function' ? matchMedia('(pointer: coarse)').matches : false;
 
 const AT = new Vector3();
 const TURN = new Quaternion(); // the car's world turn, written over each frame
@@ -26,6 +29,9 @@ function setFov(camera: Camera, fov: number): void {
 /** Moves the world's camera after `target`'s car (Car's handle) each frame, once the car has stepped and moved. */
 export function ChaseCamera({ target, mode }: { target: RefObject<CarHandle | null>; mode: CameraMode }) {
   const camera = useThree((state) => state.camera);
+  const size = useThree((state) => state.size);
+  // A phone held upright gets the further, higher chase camera (C1 fix 10); the bumper camera is the same on either shape.
+  const place = placedFor(size.width / Math.max(1, size.height), coarse);
   const rig = useMemo(createRig, []);
   const nose = useMemo(createBumper, []);
   useFrame((_, dt) => {
@@ -40,7 +46,7 @@ export function ChaseCamera({ target, mode }: { target: RefObject<CarHandle | nu
       setFov(camera, nose.fov);
     } else {
       const velocity = car.body.linvel();
-      chase(rig, { at: AT, heading: headingOf(TURN, rig.yaw), velocity: VELOCITY.set(velocity.x, 0, velocity.z) }, dt);
+      chase(rig, { at: AT, heading: headingOf(TURN, rig.yaw), velocity: VELOCITY.set(velocity.x, 0, velocity.z) }, dt, place);
       camera.position.copy(rig.position);
       camera.lookAt(rig.lookAt);
       setFov(camera, rig.fov);

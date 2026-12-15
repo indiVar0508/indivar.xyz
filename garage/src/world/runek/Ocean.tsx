@@ -13,7 +13,8 @@ const WATER: WaterShape = {
   chop: 1.4,
   eps: 1.5,
   world: true,
-  sky: 0.5,
+  sky: 0.35,
+  ripple: 0.6,
   glint: [80, 0.8],
   crest: 0.35,
   alpha: [0.86, 0.14],
@@ -50,6 +51,9 @@ export interface OceanProps {
   glintRipple?: number
   /** Local: the sky's tint on the water at grazing angles (raw RGB). */
   skyColor?: Vec3
+  /** Local: how much fine ripple varies the surface normal across the water (C1 fix 7; default 0). It is worked out per
+   *  pixel from the world position, so it adds no geometry, and it is strongest near the camera. */
+  ripple?: number
   /** Local: a flat plane this wide (default 14000) under the patch, in the same colours, so the sea reaches the horizon
    *  when the fog is far (the patch alone ends at its size). 0 for none. */
   farSize?: number
@@ -122,6 +126,7 @@ const FRAGMENT = /* glsl */ `
   uniform float uGlintPower;
   uniform float uGlintStrength;
   uniform float uGlintRipple;
+  uniform float uRipple;
   uniform vec3 uSkyColor;
   uniform float uTime;
   uniform float uWaveHeight;
@@ -149,15 +154,29 @@ const FRAGMENT = /* glsl */ `
     #endif
     vec3 viewDir = normalize(cameraPosition - vWorldPos);
 
+    // C1 fix 7: a finer ripple than the swells, per pixel, so the surface's normal varies along the water instead of
+    // reading as one sheet of coloured plastic. It fades with distance (the swells carry the far water) and costs no
+    // geometry: the same fragment, inside the same program.
+    vec3 nd = n;
+    if (uRipple > 0.001) {
+      float closeness = 1.0 - smoothstep(35.0, 260.0, distance(cameraPosition, vWorldPos));
+      vec2 q = vWorldPos.xz;
+      float rt = uTime * 0.9;
+      float rx = sin(dot(q, vec2(2.1, 1.4)) + rt) + 0.6 * sin(dot(q, vec2(-1.3, 2.9)) - rt * 0.7);
+      float rz = sin(dot(q, vec2(1.7, -2.2)) + rt * 1.1) + 0.6 * sin(dot(q, vec2(2.6, 1.1)) + rt * 0.6);
+      nd = normalize(n + vec3(rx, 0.0, rz) * uRipple * 0.055 * (0.3 + 0.7 * closeness));
+    }
+
     float m = smoothstep(-1.0, 1.0, vWaveF);
     vec3 col = mix(uColorDeep, uColorShallow, m);
 
-    // sky tint at grazing angles
-    float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);
-    col = mix(col, uSkyColor, fresnel * 0.5);
+    // sky tint at grazing angles: 0.35 rather than 0.5, so the water keeps its blue-green instead of turning into the
+    // sky's own colour at the camera (C1 fix 7).
+    float fresnel = pow(1.0 - max(dot(nd, viewDir), 0.0), 3.0);
+    col = mix(col, uSkyColor, fresnel * 0.35);
 
     // sun glint
-    vec3 gn = n;
+    vec3 gn = nd;
     if (uGlintRipple > 0.0) {
       vec2 q = vWorldPos.xz;
       float ft2 = uTime * 1.3;
@@ -166,7 +185,7 @@ const FRAGMENT = /* glsl */ `
         sin(dot(q, vec2(1.3, 0.8)) + ft2) + 0.7 * sin(dot(q, vec2(-0.7, 1.9)) - ft2 * 0.8) + 0.5 * sin(dot(q, vec2(2.3, -1.1)) + ft2 * 1.4),
         sin(dot(q, vec2(0.9, -1.5)) - ft2) + 0.7 * sin(dot(q, vec2(1.7, 1.2)) + ft2 * 1.2) + 0.5 * sin(dot(q, vec2(-2.1, 0.6)) - ft2 * 0.7)
       );
-      gn = normalize(n + vec3(rp.x, 0.0, rp.y) * uGlintRipple * (1.0 - smoothstep(40.0, 250.0, distance(cameraPosition, vWorldPos))));
+      gn = normalize(nd + vec3(rp.x, 0.0, rp.y) * uGlintRipple * (1.0 - smoothstep(40.0, 250.0, distance(cameraPosition, vWorldPos))));
     }
     vec3 r = reflect(-uSunDir, gn);
     float glint = pow(max(dot(r, viewDir), 0.0), uGlintPower);
@@ -212,6 +231,7 @@ export function Ocean({
   glintPower = 80,
   glintStrength = 0.8,
   glintRipple = 0,
+  ripple = 0,
   skyColor = [0.62, 0.78, 0.9],
   farSize = 14000,
 }: OceanProps) {
@@ -236,6 +256,7 @@ export function Ocean({
       uGlintPower: { value: glintPower },
       uGlintStrength: { value: glintStrength },
       uGlintRipple: { value: glintRipple },
+      uRipple: { value: ripple },
       uSkyColor: { value: new THREE.Vector3(...skyColor) },
       uFogColor: { value: new THREE.Color('#ffffff') },
       uFogNear: { value: 1e6 },
@@ -279,7 +300,7 @@ export function Ocean({
     [uniforms],
   )
   useEffect(() => () => farMaterial.dispose(), [farMaterial])
-  const live = { deep, shallow, sunPosition, glintColor, glintPower, glintStrength, glintRipple, skyColor }
+  const live = { deep, shallow, sunPosition, glintColor, glintPower, glintStrength, glintRipple, ripple, skyColor }
   const latest = useRef(live)
   latest.current = live
 
@@ -293,6 +314,7 @@ export function Ocean({
     uniforms.uGlintPower.value = now.glintPower
     uniforms.uGlintStrength.value = now.glintStrength
     uniforms.uGlintRipple.value = now.glintRipple
+    uniforms.uRipple.value = now.ripple
     uniforms.uSkyColor.value.set(...now.skyColor)
     // Mirror the world's distance fog so the ocean horizon matches everything else.
     const fog = state.scene.fog

@@ -66,6 +66,8 @@ export type SeaLook = {
   glintPower: number;
   glintStrength: number;
   glintRipple: number;
+  /** How much fine ripple varies the surface's normal across the water (C1 fix 7): 0 is the smooth swell alone. */
+  ripple: number;
 };
 
 export type SkyPreset = {
@@ -162,8 +164,9 @@ const SEA_GOLDEN = { deep: '#142b39', shallow: '#4a6a67' };
 const TINT_DAY: Vec3 = [0.34, 0.55, 0.72];
 const TINT_NIGHT: Vec3 = [0.004, 0.01, 0.03];
 const TINT_GOLDEN: Vec3 = [0.24, 0.32, 0.34];
-/** The moonlight's glint, cool and broad. */
-const MOON_GLINT: Vec3 = [0.5, 0.68, 1.0];
+/** The moonlight's glint: cool, and narrower and dimmer than C1's (C1 fix 7) — the broad white sheet on the bay read as a
+ *  floodlight, not a moon path. */
+const MOON_GLINT: Vec3 = [0.34, 0.45, 0.68];
 
 /** A colour as the linear RGB the shaders take. */
 export const linear = (hex: string): Vec3 => {
@@ -200,6 +203,7 @@ const golden = (tier: FogTier): SkyPreset => {
       glintPower: 90,
       glintStrength: 1.0,
       glintRipple: 0,
+      ripple: 0.55,
     },
     env: {
       zenith: '#54759b',
@@ -241,6 +245,7 @@ const day = (tier: FogTier): SkyPreset => {
       glintPower: 80,
       glintStrength: 0.85,
       glintRipple: 0,
+      ripple: 0.6,
     },
     env: {
       zenith: '#4d7fae',
@@ -280,14 +285,18 @@ const night = (tier: FogTier): SkyPreset => {
       ...SEA_NIGHT,
       tint: TINT_NIGHT,
       glint: MOON_GLINT,
-      glintPower: 150,
-      glintStrength: moon.visible ? 1.5 + 1.4 * moon.light : 0,
-      glintRipple: 0.09,
+      // Narrower and softer than C1's 150 at 0.09 (C1 fix 7): the path is a moon's, not a floodlight's.
+      glintPower: 190,
+      glintStrength: moon.visible ? 1.3 + 1.2 * moon.light : 0,
+      glintRipple: 0.075,
+      ripple: 0.22,
     },
     env: {
       zenith: '#05070f',
-      horizon: '#283553',
-      ground: '#05050a',
+      // C1 fix 8: a little more ground and horizon, so the car's lower half is still a body at night rather than a shadow
+      // cut off at the sill. The asphalt stays dark: this is the environment map's dim reflection, not a light.
+      horizon: '#33456b',
+      ground: '#0b0e17',
       glow: '#8fa6d8',
       glowPower: 6,
       glowStrength: 0.35,
@@ -324,7 +333,7 @@ const live = (now: Date, tier: FogTier): SkyPreset => {
     : { direction: moon.direction, color: '#9fb2e6', intensity: byMoon ? 0.35 * moonStrength : 0 };
   const seaGlint = up
     ? { glint: linear(blend('#fff0d8', '#ffd2a0', warm)), power: 80, strength: mix(0.85, 1.0, warm), ripple: 0 }
-    : { glint: MOON_GLINT, power: 150, strength: byMoon ? (1.5 + 1.4 * NIGHT_MOON_LIGHT) * moonStrength : 0, ripple: byMoon ? 0.09 : 0 };
+    : { glint: MOON_GLINT, power: mix(150, 190, dark), strength: byMoon ? (1.3 + 1.2 * NIGHT_MOON_LIGHT) * moonStrength : 0, ripple: byMoon ? 0.075 : 0 };
   const envGlow = up
     ? { glow: blend('#fff4e0', '#ffd3a2', warm), power: mix(8, 5, warm), strength: mix(0.8, 0.35, dark) }
     : { glow: '#8fa6d8', power: 6, strength: byMoon ? 0.35 * moonStrength : 0 };
@@ -356,11 +365,12 @@ const live = (now: Date, tier: FogTier): SkyPreset => {
       glintPower: seaGlint.power,
       glintStrength: seaGlint.strength,
       glintRipple: seaGlint.ripple,
+      ripple: mix(0.6, 0.22, dark),
     },
     env: {
       zenith: blend(blend('#4d7fae', '#54759b', warm), '#05070f', dark),
-      horizon: blend(blend('#c6d7e2', '#efc39d', warm), '#283553', dark),
-      ground: blend('#4a4a44', '#05050a', dark),
+      horizon: blend(blend('#c6d7e2', '#efc39d', warm), '#33456b', dark),
+      ground: blend('#4a4a44', '#0b0e17', dark),
       glow: envGlow.glow,
       glowPower: envGlow.power,
       glowStrength: envGlow.strength,

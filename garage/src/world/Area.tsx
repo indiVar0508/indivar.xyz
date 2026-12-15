@@ -13,6 +13,7 @@ import { useCutoff } from './Cutoffs';
 import { LAMP_GROUPS } from './groups';
 import { awayAt, boundsAt, boundsOf, fogTierFor, frameView, haze, readyReach, type Bounds } from './haze';
 import { CAMERA_NEAR, openingTiles, startCamera } from './startView';
+import { coarse } from './ChaseCamera';
 import { started } from './startQa';
 import { bucketLamps, StreetLights, type LampState } from './components/StreetLights';
 import type { NightTier } from './night';
@@ -167,7 +168,8 @@ function readyTiles(file: AreaFile, aspect: number, tier: FogTier): AreaFile['ti
   const near = nearTiles(file);
   const seen = new Set(near.map(({ i, j }) => tileName(i, j)));
   const reach = readyReach(tier);
-  const opening = openingTiles(file.tiles, startCamera(file.spawn, aspect, CAMERA_NEAR), reach);
+  // The camera that will actually draw the start: a phone held upright is further back and higher (C1 fix 10).
+  const opening = openingTiles(file.tiles, startCamera(file.spawn, aspect, CAMERA_NEAR, coarse), reach);
   return [...near, ...opening.filter(({ i, j }) => !seen.has(tileName(i, j)))];
 }
 
@@ -397,6 +399,8 @@ function TileView({ tile: { scene, surface, walls }, lamps }: { tile: Tile; lamp
     // cutoff asks first; each mesh's box is cached, so nothing here updates a matrix per mesh (G2 fix 6).
     const view = frameView(camera);
     for (const { mesh, bounds } of detail) {
+      // The whole mesh goes at the cutoff: the per-mesh detail dither was removed (C1 fix C round 2), because a uniform
+      // shared by every tile cannot be set per mesh, and it cost a second variant of every tile material.
       const away = awayAt(boundsAt(bounds, haze, view), hidden.current.get(mesh) ?? false);
       if (hidden.current.get(mesh) === away) continue;
       hidden.current.set(mesh, away);

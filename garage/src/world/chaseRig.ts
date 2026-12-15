@@ -13,6 +13,13 @@ import { clamp } from '../math';
  *  origin and `lift` above its wheels. */
 export const CHASE = { back: 6.2, up: 2.5, ahead: 6.0, lift: 1.0 } as const;
 
+/**
+ * The chase camera's placement on a portrait screen (C1 fix 10): 0.7 m further back and 0.35 m higher than the landscape
+ * one, so a car that filled two thirds of the phone's width leaves the touch controls its corners and the sea its horizon.
+ * The look-at point is unchanged, so the car sits a little lower in the frame.
+ */
+export const CHASE_PORTRAIT = { ...CHASE, back: 6.9, up: 2.85 } as const;
+
 /** The field of view: runek's <World> gives the canvas a 60° perspective camera, and the chase camera widens it by `gain`
  *  degrees by the time the car is at `full` m/s (200 km/h). */
 export const CHASE_FOV = { base: 60, gain: 6, full: 200 / 3.6 } as const;
@@ -39,6 +46,17 @@ export const BUMPER_FOV = 60;
 /** The car's motion, as the rig needs it: where its origin is, the way its nose points (radians about +y), and its
  *  velocity (the horizontal part is what the rig reads). */
 export type CarMotion = { at: Vector3; heading: number; velocity: Vector3 };
+
+/** Whether a screen is a phone held upright: a touch screen (a coarse pointer) taller than it is wide. A tall desktop
+ *  window — a QA probe's 800x4000, a browser dragged narrow — keeps the landscape camera: it is not a phone. */
+export const isPortrait = (aspect: number, coarse: boolean): boolean => coarse && aspect < 1;
+
+/**
+ * The placement a screen shape gets: the portrait one for a phone held upright (C1 fix 10), where the car would otherwise
+ * fill two thirds of the width. Everything else keeps the chase camera it always had.
+ */
+export const placedFor = (aspect: number, coarse = false): { back: number; up: number; ahead: number; lift: number } =>
+  isPortrait(aspect, coarse) ? CHASE_PORTRAIT : CHASE;
 
 /** What the chase camera carries between frames: the yaw it has swung round to and the one it was heading for, the same
  *  pair for its field of view, and where the car was. `position` and `lookAt` are the frame's answer.
@@ -120,7 +138,7 @@ export const fovAt = (speed: number): number => CHASE_FOV.base + CHASE_FOV.gain 
  * the blend says; its roll and pitch not at all. A car that jumped (a reset, or the start of the drive) takes the camera
  * with it at once, rather than swinging and sliding across the world after it.
  */
-export function chase(rig: ChaseRig, car: CarMotion, dt: number): ChaseRig {
+export function chase(rig: ChaseRig, car: CarMotion, dt: number, place: { back: number; up: number; ahead: number; lift: number } = CHASE): ChaseRig {
   const speed = Math.hypot(car.velocity.x, car.velocity.z);
   const travel = Math.atan2(car.velocity.x, car.velocity.z);
   const yawTo = car.heading + shortest(car.heading, travel) * blendOf(car);
@@ -138,8 +156,8 @@ export function chase(rig: ChaseRig, car: CarMotion, dt: number): ChaseRig {
   rig.yawTo = target;
   rig.fovTo = fovTo;
   const [sin, cos] = [Math.sin(rig.yaw), Math.cos(rig.yaw)];
-  rig.position.set(car.at.x - CHASE.back * sin, car.at.y + CHASE.up, car.at.z - CHASE.back * cos);
-  rig.lookAt.set(car.at.x + CHASE.ahead * sin, car.at.y + CHASE.lift, car.at.z + CHASE.ahead * cos);
+  rig.position.set(car.at.x - place.back * sin, car.at.y + place.up, car.at.z - place.back * cos);
+  rig.lookAt.set(car.at.x + place.ahead * sin, car.at.y + place.lift, car.at.z + place.ahead * cos);
   (rig.at ??= new Vector3()).copy(car.at);
   return rig;
 }

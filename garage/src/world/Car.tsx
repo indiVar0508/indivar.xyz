@@ -3,7 +3,7 @@
 import { useFrame } from '@react-three/fiber';
 import { CuboidCollider, Physics, RigidBody, useBeforePhysicsStep, useRapier, type RapierRigidBody } from '@react-three/rapier';
 import { Dynamic } from '@runek/core';
-import { createContext, use, useEffect, useImperativeHandle, useMemo, useRef, type ReactNode, type Ref } from 'react';
+import { createContext, use, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, type ReactNode, type Ref } from 'react';
 import {
   Box3,
   BufferGeometry,
@@ -34,7 +34,7 @@ import { CarLights, type LampPose } from './components/CarLights';
 import { lightLamps } from './components/carLamps';
 import { contactShadowMesh, releaseShadowMesh, trackShadow } from './components/ContactShadows';
 import { EXCLUDE_DYNAMIC, sizeOf, writeShadowPose } from './components/contactShadow';
-
+import { bakedEnv } from './sky/environment';
 /** The time the fixed step has not yet run (s). */
 type StepClock = { lag: number };
 const Clock = createContext<StepClock | null>(null);
@@ -164,6 +164,10 @@ const TRIM = new Set([
   'primer',
 ]);
 
+/** How much more of the environment's light the paint takes at night (C1 fixes 8 and C round 2): 1 by day, 1.9 at night
+ *  (and 1.16 at golden hour, from the squared response). */
+const PAINT_ENV_GAIN = 0.9;
+
 /** One white 1×1 base map, shared by every drive material that had no map: it adds USE_MAP, not a second upload. */
 let white: DataTexture | null = null;
 function whiteMap(): DataTexture {
@@ -284,7 +288,7 @@ function hold(poses: Poses, car: RapierRigidBody): void {
  * step owes), with `children` riding along in the model's frame (x its left, y up, z forward), and the handle in `ref`
  * gives the world its body, its page engine and its model, and resets it.
  */
-export function Car({ wasm, spawn, inputs, ref, children }: { wasm: P60Exports; spawn: Area['spawn']; inputs?: (io: Float32Array) => void; ref?: Ref<CarHandle>; children?: ReactNode }) {
+export function Car({ wasm, spawn, inputs, ref, children, dark }: { wasm: P60Exports; spawn: Area['spawn']; inputs?: (io: Float32Array) => void; ref?: Ref<CarHandle>; children?: ReactNode; dark?: number }) {
   const clock = use(Clock);
   if (!clock) throw new Error('<Car> runs on the fixed step: put it inside <DrivePhysics>');
   const { world, rapier } = useRapier();
@@ -299,6 +303,49 @@ export function Car({ wasm, spawn, inputs, ref, children }: { wasm: P60Exports; 
   // The lamps are made emissive on the drive twin only (its own cloned materials), before the first compile.
   const lamps = useMemo(() => lightLamps(model), [model]);
   const wheels = useMemo(() => wheelNodes(model), [model]);
+  // The paint's own reflection (C1 fixes 8 and C round 2): at night the car's lower half had only the dark road to reflect,
+  // so it went black. The clear-coated paint picks more of the environment up as the night comes on — a cool sheen along
+  // the rear quarters — and keeps its daylight value by day. The environment is bound to the paint EXPLICITLY: with a null
+  // `envMap` three throws the material's `envMapIntensity` away and uses `scene.environmentIntensity` instead, which is
+  // why round 1's boost did nothing. The bake is followed (a preset switch swaps the texture), and the values are written
+  // when the preset changes and when the environment is rebaked — never per frame.
+  const paint = useMemo(() => {
+    const found: { material: MeshPhysicalMaterial; base: number }[] = [];
+    model.traverse((object) => {
+      const mesh = object as Mesh;
+      if (!mesh.isMesh) return;
+      for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        if (material instanceof MeshPhysicalMaterial && (PAINT.test(material.name) || COATED.has(material.name))) found.push({ material, base: material.envMapIntensity });
+      }
+    });
+    return found;
+  }, [model]);
+  // Once, before anything compiles (a layout effect), and again on each preset change and rebake: the paint's own envMap,
+  // scaled up at night. `needsUpdate` makes three refresh the material's uniforms against the same program (the key does
+  // not change), so this costs a uniform refresh on a switch and nothing at rest.
+  const applied = useRef({ version: -1, gain: NaN });
+  const applyPaintEnv = (): void => {
+    const texture = bakedEnv.texture;
+    if (!paint.length || !texture) return;
+    const d = Math.min(1, Math.max(0, dark ?? 0));
+    // Squared, so golden hour (0.42) keeps almost its daylight reflection and only the night gets the full boost.
+    const gain = 1 + PAINT_ENV_GAIN * d * d;
+    // With its own `envMap` a material loses `scene.environmentIntensity` (three only applies it to materials that have
+    // none), so the paint reproduces it here: the daylight reflection is unchanged, and the night multiplies it.
+    const intensity = bakedEnv.intensity * gain;
+    applied.current = { version: bakedEnv.version, gain };
+    for (const { material, base } of paint) {
+      material.envMap = texture;
+      material.envMapIntensity = base * intensity;
+      material.needsUpdate = true;
+    }
+  };
+  useLayoutEffect(applyPaintEnv, [paint, dark]);
+  // A preset's switch or Live's minute may rebake the environment without changing the darkness (a re-bake at the same
+  // night): follow that texture too. The check is per frame; the write is not.
+  useFrame(() => {
+    if (bakedEnv.version !== applied.current.version) applyPaintEnv();
+  });
   const body = useRef<RapierRigidBody>(null);
   const view = useRef<Group>(null);
   const pose = useMemo<Poses>(() => ({ from: new Vector3(), fromTurn: new Quaternion(), to: new Vector3(), toTurn: new Quaternion() }), []);

@@ -1,7 +1,7 @@
 // Lit windows on the buildings (M2 N2, M3 G1): a grid of windows on the shared building material, from the world position
 // alone, so there is no new draw call and no new texture. Storeys of 3.3 m, bays of 2.6 m, a window 60% of each. The share
-// that is lit and how brightly are uniform, from the time of day's preset (`windowLevel`): 40% at night, a few at golden
-// hour, none by day. Only uniforms change between presets, so nothing recompiles.
+// that is lit and how brightly are uniform, from the time of day's preset (`windowLevel`): 25% at night (C1 fix 9), a few
+// at golden hour, none by day. Only uniforms change between presets, so nothing recompiles.
 import type { Material, MeshStandardMaterial } from 'three';
 import { LIT_SHARE, night } from './night';
 
@@ -52,12 +52,14 @@ const FRAGMENT_BODY = /* glsl */ `
     vec3 key = vec3(id.x, id.y, plane);
     float lit = step(windowHash(key, 0.0), uLitShare);
     float cool = step(windowHash(key, 1.0), 0.12);
-    float level = 0.55 + 0.45 * windowHash(key, 2.0);
+    // C1 fix 9: a quarter of the windows, but not all of them the same: a long tail from dim to bright, so a block reads
+    // as a city rather than a grid of equal light.
+    float level = 0.28 + 1.08 * pow(windowHash(key, 2.0), 1.7);
     vec3 warm = vec3(1.0, 0.62, 0.30);
     vec3 pale = vec3(0.78, 0.88, 1.0);
     // Glass is a little darker than the wall, more so at night when the lit ones are bright against it.
     diffuseColor.rgb *= 1.0 - pane * mix(0.12, 0.35, uNight);
-    totalEmissiveRadiance += mix(warm, pale, cool) * level * 1.2 * lit * pane * uWinGlow;
+    totalEmissiveRadiance += mix(warm, pale, cool) * level * 1.05 * lit * pane * uWinGlow;
   }
 `;
 

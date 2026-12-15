@@ -44,7 +44,8 @@ export const CAR_LIGHTS = {
   /** The running lights, by day and how much brighter they are at night. */
   running: 0.35,
   runningAtNight: 0.45,
-  /** The tail lights at full lamp level. */
+  /** The tail lights at full lamp level. C1 fix 8 brightens the red core through the lens's own emissive colour
+   *  (`LAMP_COLOURS.tail`), not here: the brake lights are three times the tail lights, and at 0.46 that product clamps. */
   tail: 0.33,
   /** The spill at full brake, and how much of it the daylight washes out. */
   spill: 0.55,

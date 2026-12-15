@@ -10,7 +10,7 @@
 // `TILE_SPILL` before the frustum looks at it: the reveal must not miss a tile whose geometry pokes into the view.
 
 import { Box3, Frustum, Matrix4, PerspectiveCamera, Vector3 } from 'three';
-import { CHASE, CHASE_FOV } from './chaseRig';
+import { CHASE_FOV, placedFor } from './chaseRig';
 import { forward, TILE } from './format';
 
 /** The world camera's near plane (m): runek's camera, set by the world before anything is compiled (DriveWorld). */
@@ -29,15 +29,18 @@ export const TILE_TOP = 120;
 export type StartCamera = { position: [number, number, number]; lookAt: [number, number, number]; fov: number; aspect: number; near: number };
 
 /**
- * The chase camera at the spawn, at rest: `CHASE.back` behind the car and `CHASE.up` above it, looking `CHASE.ahead` in
- * front of it (chaseRig's `chase` for a standing car: its yaw is the heading, with no travel to blend toward).
+ * The chase camera at the spawn, at rest: `back` behind the car and `up` above it, looking `ahead` in front of it
+ * (chaseRig's `chase` for a standing car: its yaw is the heading, with no travel to blend toward). The placement is the
+ * screen's own (`placedFor`): a portrait screen's camera is further back and higher, so the ready set is measured from
+ * the camera that will draw it (C1 fix 10).
  */
-export function startCamera(spawn: { position: [number, number, number]; heading: number }, aspect: number, near: number): StartCamera {
+export function startCamera(spawn: { position: [number, number, number]; heading: number }, aspect: number, near: number, coarse = false): StartCamera {
   const [x, y, z] = spawn.position;
   const [fx, fz] = forward(spawn.heading);
+  const place = placedFor(aspect, coarse);
   return {
-    position: [x - CHASE.back * fx, y + CHASE.up, z - CHASE.back * fz],
-    lookAt: [x + CHASE.ahead * fx, y + CHASE.lift, z + CHASE.ahead * fz],
+    position: [x - place.back * fx, y + place.up, z - place.back * fz],
+    lookAt: [x + place.ahead * fx, y + place.lift, z + place.ahead * fz],
     fov: CHASE_FOV.base,
     aspect,
     near,

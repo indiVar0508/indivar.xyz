@@ -30,6 +30,16 @@ export const CONTACT_SHADOW = {
   least: 0.01,
 } as const;
 
+/**
+ * How much darker a vehicle's contact shadow is than its own, 1 by default (C1 fix 4): a low sun leaves a long shadow
+ * across the ground, so a car at golden hour sits harder on the road. The world writes it from the preset's darkness;
+ * it is the decal's alpha, so nothing recompiles.
+ */
+export const contactDarkness = { value: 1 };
+
+/** The grounding a preset of darkness `dark` asks for: strongest at golden hour (0.42), unchanged by day and at night. */
+export const groundingAt = (dark: number): number => 1 + 0.22 * Math.max(0, 1 - Math.abs(dark - 0.42) / 0.32);
+
 /** Rapier's QueryFilterFlags.EXCLUDE_DYNAMIC: a ground query that passes the vehicles themselves. */
 export const EXCLUDE_DYNAMIC = 4;
 
@@ -101,7 +111,7 @@ function fill(out: Scratch, x: number, y: number, z: number, forwardX: number, f
   // The body's clearance over the ground it stands on, not its absolute height: a raised promenade keeps its shadow.
   const clearance = Math.max(0, y - groundY);
   const drop = clamp01(1 - clearance / CONTACT_SHADOW.fade);
-  let alpha = CONTACT_SHADOW.alpha * drop;
+  let alpha = CONTACT_SHADOW.alpha * drop * contactDarkness.value;
   if (alpha < CONTACT_SHADOW.least) alpha = 0;
   const shrink = 0.7 + 0.3 * drop;
   out.x = x + out.ux * CONTACT_SHADOW.lift;

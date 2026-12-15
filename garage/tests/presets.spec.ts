@@ -3,7 +3,7 @@
 // renderer's program total — and times the switches on the production build, where `?qa`'s synchronous shader diagnostics
 // are off. The car must keep moving throughout, and no frame may be missing for longer than 150 ms.
 import { expect, test, type Page } from '@playwright/test';
-import { presetFor, type FogTier } from '../src/world/sky/presets';
+import { DAY_FOG, presetFor, type FogTier } from '../src/world/sky/presets';
 
 type PresetQa = {
   garageWorld: {
@@ -22,8 +22,8 @@ const PRESET_OF: Record<string, { time: 'day' | 'night' | 'golden' | 'live'; now
   'Golden hour': { time: 'golden' },
   'Live Mumbai time': { time: 'live', now: new Date('2026-12-14T18:16:00+05:30') },
 };
-/** The fog tier the drive opens with: these tests run at `quality=low`, which is the phone's fog on either project. */
-const TIER: FogTier = 'phone';
+/** The fog tier a quality level opens with: `low` is the phone's fog on either project, `high` the desktop's. */
+const tierFor = (quality: 'low' | 'high'): FogTier => (quality === 'high' ? 'desktop' : 'phone');
 
 /** The four presets, in the order the settings show them, starting from the default. */
 const PRESETS = ['Day', 'Night', 'Live Mumbai time', 'Golden hour'] as const;
@@ -67,11 +67,11 @@ const HOOK = () => {
 };
 
 /** Opens the drive's own URL (`?qa&drive`), waits for the world, and for every tile to have streamed in. */
-async function openDrive(page: Page): Promise<string[]> {
+async function openDrive(page: Page, quality: 'low' | 'high' = 'low'): Promise<string[]> {
   const errors: string[] = [];
   page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto('./?qa&drive&quality=low&traffic=off');
+  await page.goto(`./?qa&drive&quality=${quality}&traffic=off`);
   await expect(page.locator('body')).toHaveAttribute('data-world-ready', 'true', { timeout: 150_000 });
   await expect
     .poll(
@@ -142,7 +142,7 @@ const speedZeros = (page: Page) => page.evaluate(() => (window as unknown as { _
  * around the CLICK, not around the panel: the panel's own first paint (a blurred backdrop over the canvas) is the same
  * cost whatever the preset, and is not what the switch costs. The click's frames are timed by the caller.
  */
-async function pick(page: Page, name: string, hooks = true): Promise<void> {
+async function pick(page: Page, name: string, hooks = true, tier: FogTier = 'phone'): Promise<void> {
   await page.keyboard.press('Escape');
   const settings = page.getByRole('region', { name: 'Settings' });
   await expect(settings).toBeVisible();
@@ -159,7 +159,7 @@ async function pick(page: Page, name: string, hooks = true): Promise<void> {
       return { linear: drawn.isFog === true, exponential: drawn.isFogExp2 === true, near: drawn.near, far: drawn.far, color: drawn.color.getHexString() };
     });
     const { time, now } = PRESET_OF[name]!;
-    const preset = presetFor(time, now, TIER);
+    const preset = presetFor(time, now, tier);
     expect(fog.exponential, `${name}: not the exponential fog`).toBe(false);
     expect(fog.linear, `${name}: three’s linear fog`).toBe(true);
     expect([fog.near, fog.far], `${name}: the preset’s distances`).toEqual([preset.fog.near, preset.fog.far]);
@@ -186,12 +186,13 @@ async function warmUpPanel(page: Page): Promise<void> {
   await page.waitForTimeout(400);
 }
 
-test('switches through all four presets mid-drive without linking a program, and the car keeps moving', async ({ page }) => {
-  test.setTimeout(300_000);
-  // Live reads its sun and moon from the clock: pin it so Live is the dusk case (18:16 IST), on every run.
-  await page.clock.setFixedTime(new Date('2026-12-14T18:16:00+05:30'));
-  await page.addInitScript(HOOK);
-  const errors = await openDrive(page);
+/**
+ * The four-preset switch on the `?qa` path, at `quality`: every switch re-bakes the environment and changes uniforms,
+ * and links nothing. The desktop's high tier is the same sequence with the desktop fog expectations (C1 fix C round 2).
+ */
+async function switchesWithHooks(page: Page, quality: 'low' | 'high'): Promise<void> {
+  const tier = tierFor(quality);
+  const errors = await openDrive(page, quality);
   // From here on, every rAF gap is watched.
   await page.evaluate(() => ((window as unknown as { __gl: { watch: boolean } }).__gl.watch = true));
   // The program count is fixed before the switches start: nothing they do may link another.
@@ -210,7 +211,7 @@ test('switches through all four presets mid-drive without linking a program, and
     const at = await links(page);
     // From the click, and for a second of frames with the car still driving: no reset may move it more than 5 m.
     await startCarSampler(page);
-    await pick(page, name);
+    await pick(page, name, true, tier);
     // The environment is re-baked at the switch: let a second of frames go by with the car still driving.
     await page.waitForTimeout(1200);
     expect(await links(page), `${name}: no program linked`).toEqual(at);
@@ -222,18 +223,32 @@ test('switches through all four presets mid-drive without linking a program, and
     await page.keyboard.up('w');
   }
   expect(errors).toEqual([]);
-});
+}
 
-test('switches through all four presets on the production build without a frame gap over 150 ms', async ({ page }) => {
+test('switches through all four presets mid-drive without linking a program, and the car keeps moving', async ({ page }) => {
   test.setTimeout(300_000);
-  // Pin the clock, so Live's real sun and moon are the same on every run: 18:16 IST on 14 December 2026 (dusk).
+  // Live reads its sun and moon from the clock: pin it so Live is the dusk case (18:16 IST), on every run.
   await page.clock.setFixedTime(new Date('2026-12-14T18:16:00+05:30'));
   await page.addInitScript(HOOK);
+  await switchesWithHooks(page, 'low');
+});
+
+test('switches through all four presets mid-drive on desktop high, with the desktop fog, without linking a program', async ({ page }) => {
+  test.setTimeout(400_000);
+  test.skip(test.info().project.name !== 'desktop', 'high quality is the desktop tier');
+  await page.clock.setFixedTime(new Date('2026-12-14T18:16:00+05:30'));
+  await page.addInitScript(HOOK);
+  await switchesWithHooks(page, 'high');
+});
+
+/** The same switch sequence on the production path, with no `?qa` hooks: the frame-gap budget is the whole check there. */
+async function switchesProduction(page: Page, quality: 'low' | 'high'): Promise<void> {
+  const tier = tierFor(quality);
   const errors: string[] = [];
   page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
   page.on('pageerror', (error) => errors.push(error.message));
   // The production path: the garage first, then Drive out, with no `?qa`.
-  await page.goto('./?quality=low');
+  await page.goto(`./?quality=${quality}`);
   await expect(page.locator('body')).toHaveAttribute('data-ready', 'true', { timeout: 150_000 });
   await page.getByRole('button', { name: 'Drive out', exact: true }).click();
   await expect(page.locator('.drive-dash')).toBeVisible({ timeout: 120_000 });
@@ -257,7 +272,7 @@ test('switches through all four presets on the production build without a frame 
     const at = await links(page);
     // Production has no car-position hook: the dash must never read 0 while W is held (a reset or a pause).
     await startSpeedSampler(page);
-    await pick(page, name, false);
+    await pick(page, name, false, tier);
     await page.waitForTimeout(1200);
     expect(await links(page), `${name}: no program linked`).toEqual(at);
     expect(await frames(page), `${name}: at least 30 frames sampled`).toBeGreaterThanOrEqual(30);
@@ -267,6 +282,22 @@ test('switches through all four presets on the production build without a frame 
     await page.keyboard.up('w');
   }
   expect(errors).toEqual([]);
+}
+
+test('switches through all four presets on the production build without a frame gap over 150 ms', async ({ page }) => {
+  test.setTimeout(300_000);
+  // Pin the clock, so Live's real sun and moon are the same on every run: 18:16 IST on 14 December 2026 (dusk).
+  await page.clock.setFixedTime(new Date('2026-12-14T18:16:00+05:30'));
+  await page.addInitScript(HOOK);
+  await switchesProduction(page, 'low');
+});
+
+test('switches through all four presets on desktop high on the production build without a frame gap over 150 ms', async ({ page }) => {
+  test.setTimeout(400_000);
+  test.skip(test.info().project.name !== 'desktop', 'high quality is the desktop tier');
+  await page.clock.setFixedTime(new Date('2026-12-14T18:16:00+05:30'));
+  await page.addInitScript(HOOK);
+  await switchesProduction(page, 'high');
 });
 
 test('a first visit to Night on desktop high links nothing, with streaming settled first', async ({ page }) => {
@@ -313,4 +344,117 @@ test('a first visit to Night on desktop high links nothing, with streaming settl
   expect(await speed(), 'still moving').toBeGreaterThan(8);
   await page.keyboard.up('w');
   expect(errors).toEqual([]);
+});
+
+/**
+ * The clock shifted by `offset` ms for every script in the page (C1 fix 8, G1's deferred note: Live's minute rollover).
+ * Real timers keep running, so the world loads and draws exactly as it does; only what `new Date()` and `Date.now()`
+ * answer moves, which is what Live reads its sun and moon from.
+ */
+const CLOCK_SHIFT = () => {
+  const RealDate = Date;
+  const state = window as unknown as { __clockShift?: number };
+  const offset = () => state.__clockShift ?? 0;
+  class ShiftedDate extends RealDate {
+    constructor(...args: unknown[]) {
+      if (args.length === 0) super(RealDate.now() + offset());
+      else super(...(args as [number]));
+    }
+    static now(): number {
+      return RealDate.now() + offset();
+    }
+  }
+  Object.setPrototypeOf(ShiftedDate, RealDate);
+  (window as unknown as { Date: unknown }).Date = ShiftedDate;
+  // The test sets the shift once the world is up: it needs to know when Live is chosen, which is after the load.
+  state.__clockShift = 0;
+};
+
+/**
+ * Picks Live from the settings without `pick`'s pinned-clock assertion: this test moves the page's own clock, so Live is
+ * at the minute the shifted clock says, not at `PRESET_OF`'s 18:16.
+ */
+async function pickLive(page: Page): Promise<void> {
+  await page.keyboard.press('Escape');
+  const settings = page.getByRole('region', { name: 'Settings' });
+  await expect(settings).toBeVisible();
+  const button = settings.getByRole('button', { name: 'Live Mumbai time', exact: true });
+  await button.click();
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await expect(settings).toHaveCount(0);
+}
+
+/**
+ * The drawn fog, as the renderer has it: three's linear fog's distances and colour (`pick` reads them the same way).
+ */
+const drawnFog = (page: Page) =>
+  page.evaluate(() => {
+    const drawn = (window as unknown as PresetQa).garageWorld.scene().fog!;
+    return { linear: drawn.isFog === true, near: drawn.near, far: drawn.far, color: drawn.color.getHexString() };
+  });
+
+/**
+ * Live's minute rollover, across the sunset the world's own model has, at `quality`: the fog goes from the day's to the
+ * night's, and nothing is linked. The desktop high tier runs it too, with the desktop fog expectations (C1 fix C round 2).
+ */
+async function rollover(page: Page, quality: 'low' | 'high'): Promise<void> {
+  const tier = tierFor(quality);
+  // Live is read once a minute, from the moment it is chosen (`useMinute` in DriveWorld). The page's clock is shifted by
+  // an init script so that Live is chosen on the last daylight minute this world's model has (its sun crosses the horizon
+  // at about 18:03:30 IST on 14 December 2026, `nightFactor('live')` still 0 at 18:03:00) and its first minute ends on
+  // the first one after it — where the preset really changes. The shift is set once the world is up, because that is when
+  // this test knows when Live will be picked.
+  const LAST_DAYLIGHT = new Date('2026-12-14T18:03:00+05:30').getTime();
+  await page.addInitScript(CLOCK_SHIFT);
+  await page.addInitScript(HOOK);
+  const errors = await openDrive(page, quality);
+  await page.evaluate(() => (window as unknown as { __gl: { watch: boolean } }).__gl.watch = true);
+  await warmUpPanel(page);
+  // At the last daylight minute: the minute that starts now ends after the sun has set.
+  await page.evaluate((shift) => ((window as unknown as { __clockShift: number }).__clockShift = shift), LAST_DAYLIGHT - Date.now());
+  // Live, chosen from the settings: the minute's clock starts here.
+  await pickLive(page);
+  const before = await links(page);
+  const day = await drawnFog(page);
+  // Before the sun is down Live is exactly the Day preset's fog, and runek's clock is still in its daylight half.
+  expect(day.linear).toBe(true);
+  expect([day.near, day.far]).toEqual([DAY_FOG[tier].near, DAY_FOG[tier].far]);
+  const hoursBefore = await page.evaluate(() => (window as unknown as PresetQa).garageWorld.worldTime());
+  expect(hoursBefore).toBeLessThan(18);
+  expect(hoursBefore).toBeGreaterThan(17.9);
+
+  // The rollover: a real minute of frames, counted, is more than the world needs to re-read its preset.
+  await resetGap(page);
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as PresetQa).garageWorld.worldTime()), { timeout: 120_000 })
+    .toBeGreaterThanOrEqual(18);
+  const night = await drawnFog(page);
+  const now = await page.evaluate(() => Date.now());
+  // The night half of runek's clock, and the fog reaching for the night's own: the sun has set and the world has read it.
+  const hoursAfter = await page.evaluate(() => (window as unknown as PresetQa).garageWorld.worldTime());
+  expect(hoursAfter).toBeGreaterThanOrEqual(18);
+  expect(hoursAfter).toBeLessThan(19);
+  expect(night.far).toBeGreaterThan(day.far);
+  expect(night.near).toBeGreaterThan(day.near);
+  // What the preset for that very moment says, in the same tier: the rollover read the real clock, not a stale one.
+  const expected = presetFor('live', new Date(now), tier).fog;
+  expect(Math.abs(night.far - expected.far)).toBeLessThan(2);
+  expect(Math.abs(night.near - expected.near)).toBeLessThan(2);
+  // A minute of Live crosses dusk: it re-bakes the environment map, and links nothing.
+  expect(await links(page), 'the rollover linked no program').toEqual(before);
+  expect(await frames(page), 'at least 30 frames sampled').toBeGreaterThanOrEqual(30);
+  expect(await longestGap(page), 'no frame gap over 150 ms').toBeLessThan(150);
+  expect(errors).toEqual([]);
+}
+
+test('Live rolls over on the minute, across its sunset, without linking a program', async ({ page }) => {
+  test.setTimeout(300_000);
+  await rollover(page, 'low');
+});
+
+test('Live rolls over on the minute on desktop high, with the desktop fog, without linking a program', async ({ page }) => {
+  test.setTimeout(400_000);
+  test.skip(test.info().project.name !== 'desktop', 'high quality is the desktop tier');
+  await rollover(page, 'high');
 });

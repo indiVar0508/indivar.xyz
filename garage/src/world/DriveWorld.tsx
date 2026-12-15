@@ -22,9 +22,11 @@ import { Moon } from './components/Moon';
 import { mark } from './driveMarks';
 import { loadEvent, startTrip, watchProgress } from './loadMarks';
 import type { LoadProgress } from './loadProgress';
-import { lampLevel, liveHours, night, nightTier } from './night';
+import { lampLevel, liveHours, night, nightTier, starLevel, starTarget } from './night';
+import { poleSun } from './components/poleShadow';
+import { contactDarkness, groundingAt } from './components/contactShadow';
 import { DAY_FOG, envKey, presetFor, type FogTier, type SkyPreset } from './sky/presets';
-import { envBaker, type EnvBaker } from './sky/environment';
+import { envBaker, bakedEnv, type EnvBaker } from './sky/environment';
 import { ProgramInventory } from './programInventory';
 import { CompileWorld } from './CompileWorld';
 import { createCompileGate, type CompileGate } from './compileGate';
@@ -228,7 +230,7 @@ export function DriveWorld({ quality, onExit, waiting = false, arrived = true, o
           {/* The environment the PBR materials reflect: one PMREM, baked before the first compile and kept. */}
           <SkyEnvironment preset={preset} />
           <AroundCamera>
-            <Sky sunPosition={at100(preset.sun.direction)} turbidity={preset.sky.turbidity} rayleigh={preset.sky.rayleigh} mieCoefficient={preset.sky.mieCoefficient} stars={preset.stars} />
+            <Sky sunPosition={at100(preset.sun.direction)} turbidity={preset.sky.turbidity} rayleigh={preset.sky.rayleigh} mieCoefficient={preset.sky.mieCoefficient} stars={preset.stars} starFade={starLevel} />
           </AroundCamera>
           <LightRig
             shadows={false}
@@ -254,7 +256,7 @@ export function DriveWorld({ quality, onExit, waiting = false, arrived = true, o
               {/* The camera first, then the city: both subscribe their per-frame work in mount order, and the fog's cutoffs
                   (a tile's detail, the lamps' blocks) must be measured against THIS frame's camera — one frame behind, and a
                   cutoff whose camera whipped round reveals geometry the haze has not yet hidden (G2, haze.ts). */}
-              <Driving live={live} focus={focus} settings={settings} traffic={trafficTarget(settings.traffic, quality)} touch={touch} dash={dash} onCamera={toggleCamera} onSettings={toggleSettings} />
+              <Driving live={live} focus={focus} settings={settings} traffic={trafficTarget(settings.traffic, quality)} touch={touch} dash={dash} onCamera={toggleCamera} onSettings={toggleSettings} dark={preset.dark} />
               <Area streaming={stage === 'drawn' && !exiting} focus={focus} lights={{ state: lampState, tier }} />
               {/* The cutoffs run in one pass, after the camera has moved; the recorder after that, so it sees this frame's cutoffs (G2 fix 3). */}
               <CutoffPass />
@@ -290,19 +292,37 @@ function useMinute(on: boolean): number {
 
 /**
  * Writes the preset into the uniforms the world's shaders read: how dark it is (`night`), the lamps' brightness
- * (`lampLevel`, from the preset, never from the fog or the daylight factor) and the lit windows' share and glow
- * (`windowLevel`). The first preset is set at once; after that they follow smoothly, so a change of time of day never
- * pops. Uniforms only: no material is rebuilt and no program is linked.
+ * (`lampLevel`, from the preset, never from the fog or the daylight factor), the lit windows' share and glow
+ * (`windowLevel`) and how far the night's stars have come up (`starLevel`). The first preset is set at once; after that
+ * they follow smoothly, so a change of time of day never pops. Uniforms only: no material is rebuilt and no program is
+ * linked.
+ *
+ * The sun's direction goes to the posts' projected shadows (C1 fix 4) as it is: a shadow belongs to the light that
+ * casts it, and easing it would drag the shadows across the ground behind the key light. It is written when the preset
+ * changes, not every frame (C1 fix C round 2): a render with the same preset did not move the sun.
+ *
+ * The lamps' own share of their light is `night` itself rather than a second copy of it (C1 fix C round 2): both are
+ * written from the same preset, start at the same value and ease the same way, so they could only ever differ by
+ * accident.
  */
 function Atmosphere({ preset }: { preset: SkyPreset }) {
   const first = useRef(true);
+  const aim = (): void => {
+    const [x, y, z] = preset.sun.direction;
+    [poleSun.x, poleSun.y, poleSun.z] = [x, y, z];
+    contactDarkness.value = groundingAt(preset.dark);
+  };
   if (first.current) {
     first.current = false;
     night.value = preset.dark;
     lampLevel.value = preset.lamps;
     windowLevel.share.value = preset.windows.share;
     windowLevel.glow.value = preset.windows.glow;
+    starLevel.value = starTarget(preset.dark);
+    aim();
   }
+  // The sun and the grounding belong to the preset: aimed once when it changes, and never per frame.
+  useLayoutEffect(aim, [preset]);
   useFrame((_, dt) => {
     const k = Math.min(1, dt * 4);
     const ease = (current: number, target: number): number => {
@@ -313,6 +333,7 @@ function Atmosphere({ preset }: { preset: SkyPreset }) {
     lampLevel.value = ease(lampLevel.value, preset.lamps);
     windowLevel.share.value = ease(windowLevel.share.value, preset.windows.share);
     windowLevel.glow.value = ease(windowLevel.glow.value, preset.windows.glow);
+    starLevel.value = ease(starLevel.value, starTarget(preset.dark));
   });
   return null;
 }
@@ -349,9 +370,16 @@ function SkyEnvironment({ preset }: { preset: SkyPreset }) {
     // A layout effect, so the scene has its environment before CompileWorld's first compile starts.
     baker.current ??= envBaker(gl);
     scene.environmentIntensity = preset.environment;
+    // The scene's own strength, for the car's paint (C1 fix C round 2): with an explicit `envMap` three no longer applies
+    // it, so the paint has to reproduce it and then its own night boost on top.
+    bakedEnv.intensity = preset.environment;
     if (baked.current === key) return;
     baked.current = key;
     scene.environment = baker.current.update(env, lightDirection);
+    // Published for the car's paint, which binds it explicitly (C1 fix C round 2): three overrides a material's
+    // `envMapIntensity` with `scene.environmentIntensity` whenever the material has no `envMap` of its own.
+    bakedEnv.texture = scene.environment;
+    bakedEnv.version++;
   }, [gl, scene, key, env, lightDirection, preset.environment]);
   useEffect(
     () => () => {
@@ -359,6 +387,9 @@ function SkyEnvironment({ preset }: { preset: SkyPreset }) {
       baker.current?.dispose();
       baker.current = null;
       baked.current = null;
+      // The car's paint held this texture explicitly: drop it with the world that baked it.
+      bakedEnv.texture = null;
+      bakedEnv.version++;
     },
     [gl, scene],
   );
@@ -398,6 +429,7 @@ function Sea({ preset, tier }: { preset: SkyPreset; tier: FogTier }) {
       glintPower={sea.glintPower}
       glintStrength={sea.glintStrength}
       glintRipple={sea.glintRipple}
+      ripple={sea.ripple}
     />
   );
 }
@@ -464,14 +496,14 @@ function useEngineSound(car: RefObject<CarHandle | null>, live: boolean) {
 
 const firstPad = () => (typeof navigator.getGamepads === 'function' ? (navigator.getGamepads().find((pad) => pad !== null) ?? null) : null);
 
-type DrivingProps = { live: boolean; focus: Focus; settings: DriveSettings; traffic: number; touch: TouchState; dash: Dash; onCamera: () => void; onSettings: () => void };
+type DrivingProps = { live: boolean; focus: Focus; settings: DriveSettings; traffic: number; touch: TouchState; dash: Dash; onCamera: () => void; onSettings: () => void; dark: number };
 
 /**
  * The car at the area's spawn, driven by the keyboard, a gamepad and the touch controls (merged once a physics step),
  * the camera after it, and the keys that aren't driving: C the camera, R back on the road, Esc the settings. Each
  * frame it writes what the HUD shows into `dash`, and while `live` the engine's sound follows it.
  */
-function Driving({ live, focus, settings, traffic, touch, dash, onCamera, onSettings }: DrivingProps) {
+function Driving({ live, focus, settings, traffic, touch, dash, onCamera, onSettings, dark }: DrivingProps) {
   const { area } = useArea();
   const wasm = use(pageEngine.get());
   // L1: p60 is up, and with it the car's rig. It gets a mark of its own rather than a stage count: it can only mount
@@ -532,7 +564,7 @@ function Driving({ live, focus, settings, traffic, touch, dash, onCamera, onSett
 
   return (
     <>
-      <Car ref={car} wasm={wasm} spawn={area.spawn} inputs={inputs}>
+      <Car ref={car} wasm={wasm} spawn={area.spawn} inputs={inputs} dark={dark}>
         <Headlights />
       </Car>
       <Traffic car={car} target={traffic} live={live} />
