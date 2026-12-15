@@ -228,15 +228,24 @@ test('answers at the click, then says what it waits for, stage by stage, moving 
   // The door is up (2 s) and the tiles are held: the loading screen is up, and names the tiles it is waiting for.
   await expect(overlay(page).locator('.loading-progress')).toContainText(/Waterfront 0 of \d+ tiles/, { timeout: 60_000 });
   const before = await said();
-  expect(before).toContain('Waterfront 0 of 7 tiles');
+  // The tiles it waits for: the 7 near the start, plus every tile the start camera sees inside the haze (G2's ready set:
+  // 17 on a desktop, 14 on a phone). The label carries the app's own count; the steps below follow that count.
+  const waiting = before.map((label) => /^Waterfront 0 of (\d+) tiles$/.exec(label)).find((match) => match !== null);
+  expect(waiting).toBeTruthy();
+  const total = Number(waiting![1]);
+  expect(total).toBeGreaterThanOrEqual(7);
   // Nothing past the waterfront while the network is what it waits for: the compile has started (it does, early), but
   // the bar stays where the wait is.
   expect(before.some((label) => label.startsWith('Graphics'))).toBe(false);
 
   held = false;
   // Let through, the label moves with the tiles, one at a time, and then hands over to the compile that has been waiting
-  // on them (it started early, so it is the stage the moment the last tile is in: "7 of 7" is not said on its own).
-  await expect.poll(async () => (await said()).some((label) => /^Waterfront [1-7] of 7 tiles$/.test(label)), { timeout: 120_000 }).toBe(true);
+  // on them (it started early, so it is the stage the moment the last tile is in: "N of N" is not said on its own).
+  const stepped = (label: string): boolean => {
+    const match = /^Waterfront (\d+) of (\d+) tiles$/.exec(label);
+    return match !== null && Number(match[2]) === total && Number(match[1]) >= 1 && Number(match[1]) <= total;
+  };
+  await expect.poll(async () => (await said()).some(stepped), { timeout: 120_000 }).toBe(true);
   await expect.poll(async () => (await said()).some((label) => label.startsWith('Graphics')), { timeout: 120_000 }).toBe(true);
   await expect(page.locator('body')).toHaveAttribute('data-world-ready', 'true', { timeout: 120_000 });
   const after = await said();
