@@ -24,12 +24,16 @@ import { decodeLand, standIn } from './land';
 import { loadEvent } from './loadMarks';
 import { areaQa, noFailed, noQueue, watchTile } from './qa';
 import { ahead, createAttacher, createCounter, createStreamer, nearSet, timeoutSignal } from './streaming';
+import { decodeTetrapods, type Tetrapod } from './tetrapod';
+import { patchSurface, setSurfaceKerb } from './surface';
+import { Tetrapods } from './Tetrapods';
 import type { FogTier } from './sky/presets';
 
 const ROOT = `${import.meta.env.BASE_URL}world/mumbai/`;
 
-/** A tile, ready to draw and to collide with: its meshes, and its ground with kerbs, and walls, each a trimesh or null. */
-export type Tile = { name: string; scene: Object3D; surface: Trimesh | null; walls: Trimesh | null };
+/** A tile, ready to draw and to collide with: its meshes, its ground with kerbs and its walls (each a trimesh or null),
+ *  and its tetrapods (empty if the tile has no revetment). */
+export type Tile = { name: string; scene: Object3D; surface: Trimesh | null; walls: Trimesh | null; tetrapods: Tetrapod[] };
 /** The area, the tiles that make the world ready (those within `NEAR_RADIUS` of the spawn), and the view they were chosen for. */
 export type LoadedArea = { area: AreaFile; near: Tile[]; view: string };
 
@@ -86,7 +90,11 @@ async function fetched(url: string, signal: AbortSignal): Promise<Response> {
 
 const shared = new Map<string, Material>();
 
-/** A tile's meshes drawn with the first tile's material of their name (road, building, …): eight in all. */
+/**
+ * A tile's meshes drawn with the first tile's material of their name (road, building, …): eight in all. The sea face's two
+ * dressed surfaces get their shader patch here, once: the promenade's paving and the sitting wall, one shared program
+ * (src/world/surface.ts).
+ */
 function shareMaterials(scene: Object3D): void {
   scene.traverse((object) => {
     const mesh = object as Mesh;
@@ -96,6 +104,8 @@ function shareMaterials(scene: Object3D): void {
     if (!first) {
       shared.set(material.name, material);
       if (material.name === 'building') lightWindows(material);
+      if (material.name === 'promenade') patchSurface(material, 'paving');
+      if (material.name === 'wall') patchSurface(material, 'wall');
       // The baked asphalt (0x303035) reads almost black in daylight (display luminance 9): a mid-dark grey.
       if (material.name === 'road') (material as MeshStandardMaterial).color.setHex(0x5c5c62);
     } else if (first !== material) {
@@ -116,10 +126,18 @@ function loadTile(name: string): Promise<Tile> {
   let load = tileLoads.get(name);
   if (!load) {
     load = tracked(async (signal) => {
-      const [glb, bytes] = await Promise.all([fetched(`${ROOT}tiles/${name}.glb`, signal).then((r) => r.arrayBuffer()), fetched(`${ROOT}tiles/${name}.col`, signal).then((r) => r.arrayBuffer())]);
+      const [glb, bytes, stones] = await Promise.all([
+        fetched(`${ROOT}tiles/${name}.glb`, signal).then((r) => r.arrayBuffer()),
+        fetched(`${ROOT}tiles/${name}.col`, signal).then((r) => r.arrayBuffer()),
+        // Only a tile the sea face crosses has any. A missing file is no stone at all, not a failure: the preview server
+        // answers an unknown path with the page itself, so the content type, not the status, says which it was.
+        fetched(`${ROOT}tiles/${name}.tet`, signal)
+          .then((r) => ((r.headers.get('content-type') ?? '').includes('html') ? new ArrayBuffer(0) : r.arrayBuffer()))
+          .catch(() => new ArrayBuffer(0)),
+      ]);
       const gltf = await loader.parseAsync(glb, `${ROOT}tiles/`);
       const { ground, kerbs, walls } = decodeCollision(bytes, `${name}.col`);
-      return { name, scene: gltf.scene, surface: trimesh(ground, kerbs), walls: trimesh(walls) };
+      return { name, scene: gltf.scene, surface: trimesh(ground, kerbs), walls: trimesh(walls), tetrapods: stones.byteLength ? decodeTetrapods(stones, `${name}.tet`) : [] };
     }).then(
       (tile) => {
         shareMaterials(tile.scene);
@@ -390,7 +408,7 @@ function StandIns({ parts, pending }: { parts: Map<string, ReturnType<typeof sta
   return null;
 }
 
-function TileView({ tile: { scene, surface, walls }, lamps }: { tile: Tile; lamps: number[] | undefined }) {
+function TileView({ tile: { name, scene, surface, walls, tetrapods }, lamps }: { tile: Tile; lamps: number[] | undefined }) {
   // One fixed cuboid for each lamp post in the tile, made with the tile's own colliders and removed with it: made here and not
   // as JSX, since a tile has tens of them.
   const { world, rapier } = useRapier();
@@ -432,6 +450,7 @@ function TileView({ tile: { scene, surface, walls }, lamps }: { tile: Tile; lamp
   return (
     <group>
       <primitive object={scene} />
+      {tetrapods.length > 0 && <Tetrapods units={tetrapods} name={name} />}
       <RigidBody type="fixed" colliders={false}>
         {surface && <TrimeshCollider args={surface} />}
         {walls && <TrimeshCollider args={walls} />}
@@ -461,6 +480,9 @@ export function Area({ streaming, focus, lights }: { streaming: boolean; focus: 
     areaQa.attached = near.length;
     return () => releaseTiles(decoded.values());
   }, [near]);
+
+  // The paving's road-side strip follows the seaward kerb line (src/world/surface.ts), written when the area's line is in.
+  useEffect(() => setSurfaceKerb(file.seaface.kerb), [file]);
 
   useEffect(() => {
     if (!streaming) return;

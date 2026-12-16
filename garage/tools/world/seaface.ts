@@ -29,6 +29,8 @@
 // offset would fold back through itself, the offending bend is dropped (4 of the drawn 41 points, and the kerb still
 // follows the drawn edge to under 0.2 m), and every offset line is checked to be simple and not doubled back before use.
 
+import { TILE, tileName, WATER_LEVEL } from '../../src/world/format.ts'
+import { encodeTetrapods, randomQuaternion, TETRAPOD_ARM, tetrapodRandom, tetrapodReach, tetrapodTint, type Tetrapod } from '../../src/world/tetrapod.ts'
 import type { Mesh } from './buildings.ts'
 import { SEA_SIDE_WAYS } from './lamps.ts'
 import { builder, face, merge, toMesh, type Builder } from './mesh.ts'
@@ -326,6 +328,8 @@ export interface SeaFace {
   wall: Mesh
   /** Drawn: the sloping rubble bed, mid grey, no collision. */
   revetment: Mesh
+  /** The tetrapods on the bed (tetrapods()): the bake writes them per tile, the world draws them instanced. No collision. */
+  tetrapods: Tetrapod[]
   /** Collision (the tile's `kerbs`): the promenade's top and kerb face; the car climbs it like a pavement. */
   promenadeCollision: Mesh
   /** Collision (the tile's `walls`): the wall as a box (front, top, back, ends) and the two return walls. */
@@ -359,6 +363,7 @@ export function seaface(chain: Chain, kerbs: Polyline[], shore: Polyline[], end 
     promenade: promenadeMesh(lines.kerb, inner),
     wall: merge([wallMesh(inner, lines.wall), wallEnds(inner, lines.wall), returns.render]),
     revetment: band(lines.wall, WALL_TOP, lines.revetment, REVETMENT_EDGE_Y, [0, 1, 0]),
+    tetrapods: tetrapods(lines),
     promenadeCollision: promenadeCollision(lines.kerb, inner),
     wallCollision: merge([wallCollision(inner, lines.wall), returns.collision]),
     boundary,
@@ -373,6 +378,118 @@ export function seaface(chain: Chain, kerbs: Polyline[], shore: Polyline[], end 
       return [line.slice(0, lo + 1), line.slice(hi)].filter((part) => part.length >= 2)
     }),
   }
+}
+
+// --- the tetrapods ---
+
+/** The bake's seed: one number, and the stone is placed the same way at every bake (the acceptance test holds it). */
+export const TETRAPOD_SEED = 20261216
+/** The rows' distances (m) from the wall's seaward face, out over the bed: six parallel rows, 1.9 m apart, so the stone
+ *  covers the bed's whole 12 m and its units overlap each other and the rows beside them (spec §4: 3–4 layers). */
+export const TETRAPOD_ROWS: readonly number[] = [1.2, 3.1, 5.0, 6.9, 8.8, 10.7]
+/** Units per metre of shoreline: 9, about 0.75 a square metre over the band (spec §4). The rows supply it between them, so
+ *  each row is one sixth as dense along the shore as the field is per metre. */
+export const TETRAPODS_PER_METRE = 9
+/** The height (m) of a unit's highest tip, at the wall and at the revetment's outer edge: just below the wall's top where
+ *  the stone leans on the wall, and out of the water at the outer edge, so the water washes the last row. */
+export const TETRAPOD_TOP_AT_WALL = WALL_TOP - 0.05
+export const TETRAPOD_TOP_AT_EDGE = WATER_LEVEL + 0.45
+
+/**
+ * The tetrapods on the revetment bed: six jittered rows parallel to the wall, each unit at its own seeded orientation,
+ * scale (0.85 to 1.15), burial (up to 0.6 m at the wall, less at the water) and tint. Its centre is placed so that the
+ * unit's own highest tip reaches the row's line (TETRAPOD_TOP_AT_WALL down to TETRAPOD_TOP_AT_EDGE), less its burial: the
+ * field's crest runs from just under the wall's top down into the water, and no unit stands on the promenade's side of the
+ * wall. No physics: the wall behind them stays the barrier (bake-world.ts).
+ */
+export function tetrapods(lines: Lines, seed = TETRAPOD_SEED): Tetrapod[] {
+  const random = tetrapodRandom(seed)
+  const units: Tetrapod[] = []
+  const spacing = TETRAPOD_ROWS.length / TETRAPODS_PER_METRE
+  for (const row of TETRAPOD_ROWS) {
+    const line = offset(lines.wall, row)
+    const stations = chainOf(line).stations
+    const length = stations[stations.length - 1] ?? 0
+    for (let at = random() * spacing; at < length; at += spacing * (0.7 + 0.6 * random())) {
+      const { point, dir } = alongLine(line, stations, at)
+      // Seaward is the right of the line's direction (the sea is on the wall's right, as on the kerb's).
+      const seaward: Point = [-dir[1], dir[0]]
+      const side = Math.min(Math.max(row + (random() - 0.5) * 0.9, 0.5), REVETMENT_WIDTH - 0.3)
+      const [x, z] = [point[0] + seaward[0] * (side - row), point[1] + seaward[1] * (side - row)]
+      const scale = 0.85 + 0.3 * random()
+      const [qx, qy, qz, qw] = randomQuaternion(random)
+      // The unit's own top, from its orientation: its highest arm's tip. The tip face's 0.21 m radius is left out; it is
+      // the arm's own end the eye reads.
+      const reach = tetrapodReach({ qx, qy, qz, qw, scale })
+      const top = TETRAPOD_TOP_AT_WALL + ((TETRAPOD_TOP_AT_EDGE - TETRAPOD_TOP_AT_WALL) * side) / REVETMENT_WIDTH
+      // Sunk into the bed, and into the units beside it: deepest at the wall, where the stone is stacked against it.
+      const burial = random() * 0.6 * (1 - (0.7 * side) / REVETMENT_WIDTH)
+      const y = top - reach - burial
+      const [r, g, b] = tetrapodTint(random, top - burial, WATER_LEVEL)
+      units.push({ x, y, z, qx, qy, qz, qw, scale, r, g, b })
+    }
+  }
+  return units
+}
+
+/** The point `at` metres along a line, and the line's direction there. */
+function alongLine(line: Polyline, stations: number[], at: number): { point: Point; dir: Point } {
+  for (let i = 0; i + 1 < line.length; i++) {
+    const length = stations[i + 1] - stations[i]
+    if (length <= 0) continue
+    if (at <= stations[i + 1] || i === line.length - 2) {
+      const t = Math.min(1, Math.max(0, (at - stations[i]) / length))
+      const [a, b] = [line[i], line[i + 1]]
+      return { point: [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], dir: [(b[0] - a[0]) / length, (b[1] - a[1]) / length] }
+    }
+  }
+  const [a, b] = [line[line.length - 2], line[line.length - 1]]
+  const length = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1
+  return { point: b, dir: [(b[0] - a[0]) / length, (b[1] - a[1]) / length] }
+}
+
+/**
+ * A point's signed distance (m) from a line: positive on the line's right — the side the sea face's lines are offset to,
+ * which is the sea — and negative on its left (the land). The bake's tests read where a tetrapod stands with it.
+ */
+export function lateralTo(line: Polyline, [x, z]: Point): number {
+  let best = { distance: Infinity, lateral: 0 }
+  for (let i = 0; i + 1 < line.length; i++) {
+    const [a, b] = [line[i], line[i + 1]]
+    const [dx, dz] = [b[0] - a[0], b[1] - a[1]]
+    const length = Math.hypot(dx, dz)
+    if (length === 0) continue
+    const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (length * length)))
+    const [qx, qz] = [a[0] + dx * t, a[1] + dz * t]
+    const distance = Math.hypot(x - qx, z - qz)
+    // The right of the direction is `offset`'s own normal, (-dz, dx)/length (walls.ts): the seaward side of these lines.
+    if (distance < best.distance) best = { distance, lateral: -((x - qx) * (dz / length) + (z - qz) * (-dx / length)) }
+  }
+  return best.lateral
+}
+
+/** The bed's height (m) at `u` metres from the wall's seaward face: the revetment's straight slope, wall top to -2 m. */
+export function revetmentBed(u: number): number {
+  return WALL_TOP + ((REVETMENT_EDGE_Y - WALL_TOP) * u) / REVETMENT_WIDTH
+}
+
+/** A tile's tetrapods, as the bake writes them: the file's bytes and how many units it holds. */
+export interface TetrapodTile {
+  key: string
+  bytes: Uint8Array
+  count: number
+}
+
+/** The units sorted into their 256 m tiles: a unit belongs to the tile its centre is in (tiles.ts's rule for triangles). */
+export function tetrapodsByTile(units: readonly Tetrapod[]): TetrapodTile[] {
+  const tiles = new Map<string, Tetrapod[]>()
+  for (const unit of units) {
+    const key = tileName(Math.floor(unit.x / TILE), Math.floor(unit.z / TILE))
+    const list = tiles.get(key)
+    if (list) list.push(unit)
+    else tiles.set(key, [unit])
+  }
+  return [...tiles].map(([key, list]) => ({ key, bytes: encodeTetrapods(list), count: list.length }))
 }
 
 // --- the meshes ---
@@ -474,7 +591,7 @@ function wallMesh(inner: Polyline, wall: Polyline): Mesh {
   add(b, facesAlong(inner, PROMENADE_HEIGHT, shoulder))
   // The rolled top: a quarter round from the shoulder to the crest, then flat to the seaward edge.
   // A quarter round of radius WALL_ROLL: its left is the vertical face, its top the flat.
-  const roll: [number, number][] = [0, 30, 60, 90].map((deg) => {
+  const roll: [number, number][] = [0, 18, 36, 54, 72, 90].map((deg) => {
     const angle = (deg * Math.PI) / 180
     return [WALL_ROLL * (1 - Math.cos(angle)), shoulder + WALL_ROLL * Math.sin(angle)]
   })

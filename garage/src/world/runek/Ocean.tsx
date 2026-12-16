@@ -5,6 +5,7 @@ import * as THREE from 'three'
 import type { WaterShape } from './nodes/water'
 import { FOG_DEPTH_GLSL } from './fogDepth'
 import { normalGlsl, patchNormalGlsl } from './waveNormal'
+import { FOAM_GLSL, FOAM_SHORE_MAX } from './foam'
 
 // The WebGPU (TSL) twin of the shader below, loaded only under a node renderer.
 const waterNodes = lazyModule(() => import('./nodes/water'))
@@ -57,6 +58,13 @@ export interface OceanProps {
   /** Local: a flat plane this wide (default 14000) under the patch, in the same colours, so the sea reaches the horizon
    *  when the fog is far (the patch alone ends at its size). 0 for none. */
   farSize?: number
+  /** Local: the shore the white water breaks on, in world [x, z] metres — the revetment's outer edge (area.json's
+   *  `seaface.revetment`). Empty: no foam at all. */
+  shore?: readonly (readonly [number, number])[]
+  /** Local: the foam's colour (raw RGB), and how much of it there is (default 1). The preset gives both: near-white by
+   *  day, a faint grey-blue at night. */
+  foamColor?: Vec3
+  foamStrength?: number
 }
 
 // Long, slow ocean swells (lower frequencies than a Lake's chop), shared by the patch's vertices and the far plane's pixels.
@@ -135,6 +143,8 @@ const FRAGMENT = /* glsl */ `
   varying vec3 vNormal;
   varying float vWave;
 
+  ${FOAM_GLSL}
+
   #ifdef FAR
   ${WAVES}
   #endif
@@ -196,6 +206,21 @@ const FRAGMENT = /* glsl */ `
 
     float alpha = 0.86 + fresnel * 0.14;
 
+    // The white water among the outer tetrapods (foam.ts): a band out from the revetment's edge, broken by the swell's
+    // phase and two octaves of noise, drawn over the water and more opaque than it.
+    float foam = foamAt(vWorldPos.xz, uTime, vWaveF);
+    col = mix(col, uFoamColor, foam * uFoamStrength);
+    alpha = mix(alpha, 1.0, foam * uFoamStrength);
+
+    // The composition pass's class mode (?qa&classes): the very same field, drawn as one exact colour a class, so the foam
+    // the shipped frame shows is the foam that is counted (composition.tsx). No tone mapping, no fog: the pass wants the
+    // palette's bytes.
+    if (uClassMode > 0.5) {
+      gl_FragColor = vec4(foam > 0.5 ? vec3(1.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0), 1.0);
+      #include <colorspace_fragment>
+      return;
+    }
+
     gl_FragColor = vec4(col, alpha);
     // The one tone mapping (G1), applied once: the sea is drawn through the same pipeline as the world.
     #include <tonemapping_fragment>
@@ -234,6 +259,9 @@ export function Ocean({
   ripple = 0,
   skyColor = [0.62, 0.78, 0.9],
   farSize = 14000,
+  shore,
+  foamColor = [0.94, 0.93, 0.88],
+  foamStrength = 1,
 }: OceanProps) {
   const { unit, palette, ground } = useWorld()
   const deep = colorDeep ?? palette.waterDeep
@@ -261,12 +289,31 @@ export function Ocean({
       uFogColor: { value: new THREE.Color('#ffffff') },
       uFogNear: { value: 1e6 },
       uFogFar: { value: 1e7 },
+      // The white water's own uniforms (foam.ts): the shore line up to FOAM_SHORE_MAX points, padded, and the class mode.
+      uShore: { value: Array.from({ length: FOAM_SHORE_MAX }, () => new THREE.Vector2()) },
+      uShoreCount: { value: 0 },
+      uFoamColor: { value: new THREE.Color(...(foamColor as [number, number, number])) },
+      uFoamStrength: { value: foamStrength },
+      uClassMode: { value: 0 },
     }),
     // The colours, the sun and the glint are written each frame (below), so a change of time never rebuilds the
     // material and its program: the dependencies are only what the shader's own constants come from.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [waveHeight, waveSpeed, unit],
   )
+
+  // The shore the foam breaks on: the revetment's outer edge, written when the area's line arrives (not each frame).
+  const shorePoints = shore?.length ?? 0
+  useEffect(() => {
+    const count = Math.min(shorePoints, FOAM_SHORE_MAX)
+    uniforms.uShoreCount.value = count
+    const points = uniforms.uShore.value as THREE.Vector2[]
+    for (let i = 0; i < FOAM_SHORE_MAX; i++) {
+      const point = shore?.[Math.min(i, count - 1)]
+      points[i]!.set(point?.[0] ?? 0, point?.[1] ?? 0)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shore, shorePoints, uniforms])
 
   const nodes = useNodeRenderer() ? waterNodes() : null
   const nodeMaterial = useMemo(
@@ -300,7 +347,7 @@ export function Ocean({
     [uniforms],
   )
   useEffect(() => () => farMaterial.dispose(), [farMaterial])
-  const live = { deep, shallow, sunPosition, glintColor, glintPower, glintStrength, glintRipple, ripple, skyColor }
+  const live = { deep, shallow, sunPosition, glintColor, glintPower, glintStrength, glintRipple, ripple, skyColor, foamColor, foamStrength }
   const latest = useRef(live)
   latest.current = live
 
@@ -316,6 +363,8 @@ export function Ocean({
     uniforms.uGlintRipple.value = now.glintRipple
     uniforms.uRipple.value = now.ripple
     uniforms.uSkyColor.value.set(...now.skyColor)
+    uniforms.uFoamColor.value.setRGB(...(now.foamColor as [number, number, number]))
+    uniforms.uFoamStrength.value = now.foamStrength
     // Mirror the world's distance fog so the ocean horizon matches everything else.
     const fog = state.scene.fog
     if (fog && 'near' in fog) {

@@ -11,8 +11,10 @@ export const TILE_BUDGET = { maxBytes: 1.5 * 1024 * 1024, maxTriangles: 120_000 
 export type WorldTileFacts = {
   /** "<i>_<j>", from the GLB's file name. */
   name: string;
-  /** The GLB and the .col together. */
+  /** The GLB, the .col and the .tet together. */
   bytes: number;
+  /** The units in its `.tet` file, or null if it has none (every tile has a `.col`; a tile need not have stone). */
+  tetrapods: number | null;
   /** Triangles in the GLB, by mesh name. */
   meshes: Record<string, number>;
   /** Ground triangles in the .col, or null if the tile has none. */
@@ -53,6 +55,8 @@ export function worldAssetErrors({ area, tiles }: WorldAssetFacts): string[] {
     for (const name of Object.keys(tile.meshes)) {
       if (!(WORLD_MESHES as readonly string[]).includes(name)) errors.push(`tile ${tile.name} has a mesh named ${name}`);
     }
+    const listedTetrapods = listed.get(tile.name)?.tetrapods ?? 0;
+    if (listedTetrapods !== (tile.tetrapods ?? 0)) errors.push(`area.json says tile ${tile.name} has ${listedTetrapods} tetrapods; its files have ${tile.tetrapods ?? 0}`);
     if (tile.ground === null) errors.push(`tile ${tile.name} has no collision file`);
     else if ((tile.meshes.road ?? 0) > 0 && tile.ground === 0) errors.push(`tile ${tile.name} has roads but no ground triangles`);
   }

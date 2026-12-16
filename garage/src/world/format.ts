@@ -24,8 +24,8 @@ export type RoadInfo = { dir: 0 | 1; lanesForward: number; lanesBackward: number
 /** A street lamp: `yaw` is the direction its arm points, toward the road, as `forward(yaw)`; `kind` is 0 necklace, 1 median, 2 major road, 3 minor road. */
 export type Lamp = { x: number; z: number; yaw: number; kind: number };
 
-/** The version of `area.json` this code reads. The file is asked for by it (`area.json?v=4`), so a cached older file isn't paired with newer code. */
-export const AREA_VERSION = 4;
+/** The version of `area.json` this code reads. The file is asked for by it (`area.json?v=5`), so a cached older file isn't paired with newer code. Version 5 adds each tile's tetrapod count (and its `.tet` file) to version 4's sea face. */
+export const AREA_VERSION = 5;
 
 /** Throws a clear error if the loaded area.json is not the version this code reads. */
 export function checkAreaVersion(file: { version?: unknown }): void {
@@ -36,12 +36,15 @@ export function checkAreaVersion(file: { version?: unknown }): void {
 
 /** `area.json`. */
 export type Area = {
-  version: 4;
+  version: 5;
   tile: typeof TILE;
   /** The bake area's extent. */
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
-  /** The tiles that hold anything (open sea holds nothing). `triangles` are the GLB's; `bytes` are its GLB and .col together; `land` is its land mask, packed (land.ts). */
-  tiles: { i: number; j: number; triangles: number; bytes: number; land: string }[];
+  /**
+   * The tiles that hold anything (open sea holds nothing). `triangles` are the GLB's; `bytes` are its GLB, .col and .tet
+   * together; `land` is its land mask, packed (land.ts); `tetrapods` is how many units its `.tet` file holds (0: none).
+   */
+  tiles: { i: number; j: number; triangles: number; bytes: number; land: string; tetrapods: number }[];
   /**
    * Where the car starts, its body at rest height. `heading` is in radians about +y, anticlockwise seen from above:
    * 0 faces north (-z) and π/2 faces west (-x), so the car faces `forward(heading)`. It is the `rotation.y` of an

@@ -152,8 +152,8 @@ const LOOK: Record<WorldMesh, [r: number, g: number, b: number, roughness: numbe
   building: [0.55, 0.47, 0.36, 0.9],
   roof: [0.22, 0.21, 0.2, 0.95],
   seawall: [0.32, 0.3, 0.27, 0.9],
-  promenade: [0.55, 0.52, 0.47, 0.9], // pale warm grey paving
-  wall: [0.5, 0.5, 0.49, 0.85], // light grey, weathered concrete
+  promenade: [0.485, 0.457, 0.392, 0.9], // pale beige-grey paving: #b9b4a8, linear (src/world/surface.ts dresses it)
+  wall: [0.396, 0.381, 0.343, 0.88], // light grey, weathered concrete: #a9a69e, linear (src/world/surface.ts dresses it)
   revetment: [0.26, 0.26, 0.26, 0.95], // mid grey rubble bed
   barrier: [0.4, 0.39, 0.37, 0.9], // plain concrete
 }

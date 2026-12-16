@@ -3,16 +3,16 @@ import type { Area } from './format';
 import { WORLD_MESHES, worldAssetErrors, type WorldTileFacts } from './manifest';
 
 const tiles: WorldTileFacts[] = [
-  { name: '0_0', bytes: 400_000, meshes: { road: 2_000, marking: 3_000, pavement: 4_000, ground: 50, building: 900, roof: 300 }, ground: 1_200 },
-  { name: '-1_0', bytes: 90_000, meshes: { ground: 20, seawall: 80, promenade: 40, wall: 30, revetment: 12, barrier: 12 }, ground: 20 },
+  { name: '0_0', bytes: 400_000, meshes: { road: 2_000, marking: 3_000, pavement: 4_000, ground: 50, building: 900, roof: 300 }, ground: 1_200, tetrapods: null },
+  { name: '-1_0', bytes: 90_000, meshes: { ground: 20, seawall: 80, promenade: 40, wall: 30, revetment: 12, barrier: 12 }, ground: 20, tetrapods: 240 },
 ];
 const area: Area = {
-  version: 4,
+  version: 5,
   tile: 256,
   bounds: { minX: -1200, maxX: 1200, minZ: -2050, maxZ: 2050 },
   tiles: [
-    { i: 0, j: 0, triangles: 10_250, bytes: 400_000, land: '' },
-    { i: -1, j: 0, triangles: 194, bytes: 90_000, land: '' },
+    { i: 0, j: 0, triangles: 10_250, bytes: 400_000, land: '', tetrapods: 0 },
+    { i: -1, j: 0, triangles: 194, bytes: 90_000, land: '', tetrapods: 240 },
   ],
   spawn: { position: [100, 0.5, 200], heading: 1.5 },
   roads: [[[0, 0], [10, 0]]],
@@ -68,9 +68,10 @@ describe('world asset contract', () => {
   });
 
   it('refuses tiles the area does not list, listed tiles without files, and stale counts', () => {
-    expect(worldAssetErrors({ area: { ...area, tiles: [area.tiles[0], { i: 2, j: 2, triangles: 1, bytes: 1, land: '' }] }, tiles })).toEqual([
+    expect(worldAssetErrors({ area: { ...area, tiles: [area.tiles[0], { i: 2, j: 2, triangles: 1, bytes: 1, land: '', tetrapods: 0 }] }, tiles })).toEqual([
       'area.json lists tile 2_2, which has no files',
       'tile -1_0 is not listed in area.json',
+      'area.json says tile -1_0 has 0 tetrapods; its files have 240',
     ]);
     expect(worldAssetErrors({ area: { ...area, tiles: listed('-1_0', { triangles: 99 }) }, tiles })).toEqual([
       'area.json says tile -1_0 has 99 triangles in 90000 bytes; its files have 194 in 90000',

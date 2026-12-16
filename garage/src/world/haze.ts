@@ -9,7 +9,7 @@
 // precision; the measure there stays the distance to the mesh, as it was, so the city at the screen's edge costs no more
 // than it did before G2.
 // The ocean's patch is sized from the same distances (OCEAN_SIZE), past the fog's end so its edge is never seen.
-import { Box3, Vector3, type Camera, type Mesh } from 'three';
+import { Box3, Matrix4, Vector3, type Camera, type InstancedMesh, type Mesh } from 'three';
 import { DAY_FOG, fogLimit, type FogRange, type FogTier } from './sky/presets';
 import type { Quality } from '../state/quality';
 
@@ -145,6 +145,7 @@ export type Bounds = {
 
 const centre = new Vector3();
 const size = new Vector3();
+const instanceMatrix = new Matrix4();
 
 /**
  * A mesh's box, in world space, once (G2 fix 6): its geometry's box through its world matrix, and its centre and
@@ -155,7 +156,23 @@ export function boundsOf(mesh: Mesh): Bounds {
   const geometry = mesh.geometry;
   if (!geometry.boundingBox) geometry.computeBoundingBox();
   mesh.updateWorldMatrix(true, false);
-  const box = (geometry.boundingBox ?? new Box3()).clone().applyMatrix4(mesh.matrixWorld);
+  const instanced = mesh as InstancedMesh;
+  let box: Box3;
+  if (instanced.isInstancedMesh && instanced.instanceMatrix.count > 0) {
+    // An instanced mesh's geometry is one unit's, drawn at each instance's own place: the box is every instance's, not
+    // the one at the object's origin (the tetrapods, src/world/Tetrapods.tsx, which carry their positions in their
+    // matrices). Taken once, as every other mesh's box is: the stone never moves. The whole instance buffer, not the
+    // drawn `count`: a level of detail that draws fewer instances is still the same stone in the same place.
+    box = new Box3();
+    const unit = new Box3();
+    for (let i = 0; i < instanced.instanceMatrix.count; i++) {
+      instanced.getMatrixAt(i, instanceMatrix);
+      unit.copy(geometry.boundingBox ?? new Box3()).applyMatrix4(instanceMatrix).applyMatrix4(mesh.matrixWorld);
+      box.union(unit);
+    }
+  } else {
+    box = (geometry.boundingBox ?? new Box3()).clone().applyMatrix4(mesh.matrixWorld);
+  }
   return { box, centre: box.getCenter(centre).clone(), half: box.getSize(size).clone().multiplyScalar(0.5) };
 }
 

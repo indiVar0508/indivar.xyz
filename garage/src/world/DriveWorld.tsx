@@ -8,7 +8,7 @@ import { DRIVE_IO, instantiateP60, P60_CONSTANT, p60Bytes } from '../engine/p60'
 import { FastShaders, ReleaseDfgLut } from '../dfgLut';
 import { QA, pointLights } from '../qa';
 import type { Quality } from '../state/quality';
-import { abortLoads, Area, area, resetStreamFailures, setReadyTier, useArea, useStreamFailures, type Focus } from './Area';
+import { abortLoads, Area, area, resetStreamFailures, setReadyTier, useArea, useAreaFile, useStreamFailures, type Focus } from './Area';
 import { unpinWorldView, useWorldView } from './worldView';
 import { shiftPulses } from './qa';
 import { cached } from './cached';
@@ -426,6 +426,10 @@ function CameraRange({ far }: { far: number }) {
 function Sea({ preset, tier }: { preset: SkyPreset; tier: FogTier }) {
   const { sea } = preset;
   const side = OCEAN_SIZE[tier];
+  // The foam breaks on the sea face's outer edge (area.json's third line), so the water shader needs that line. The file is
+  // read without suspending: before it arrives the water is drawn without foam, and the line is written into the shader's
+  // uniforms when it does (Ocean's own effect).
+  const file = useAreaFile();
   return (
     <Ocean
       position={[0, WATER_LEVEL, 0]}
@@ -440,6 +444,9 @@ function Sea({ preset, tier }: { preset: SkyPreset; tier: FogTier }) {
       glintStrength={sea.glintStrength}
       glintRipple={sea.glintRipple}
       ripple={sea.ripple}
+      shore={file?.seaface?.revetment}
+      foamColor={sea.foam}
+      foamStrength={sea.foamStrength}
     />
   );
 }

@@ -48,7 +48,7 @@ test('starts at night with streetlights up and the real lights on lamps beside t
   const car = (await page.evaluate(() => (window as unknown as NightQa).garageWorld.carPosition()))!;
   for (const [x, z] of lights.at) expect(Math.hypot(x - car[0], z - car[2])).toBeLessThan(150);
   await allAttached(page);
-  const file = (await (await page.request.get('world/mumbai/area.json?v=4')).json()) as { lamps: number[] };
+  const file = (await (await page.request.get('world/mumbai/area.json?v=5')).json()) as { lamps: number[] };
   expect((await night(page)).lamps).toBe(file.lamps.length / 4);
   expect(errors).toEqual([]);
 });
@@ -96,7 +96,7 @@ test('draws at most 350 calls and 600k triangles at the night start and at the d
 test('stops at a lamp post: a car driven at one at full throttle does not pass through it, and passes beside it', async ({ page }) => {
   await open(page);
   await allAttached(page);
-  const file = (await (await page.request.get('world/mumbai/area.json?v=4')).json()) as { lamps: number[]; spawn: { position: number[] } };
+  const file = (await (await page.request.get('world/mumbai/area.json?v=5')).json()) as { lamps: number[]; spawn: { position: number[] } };
   /** Puts the car 8 m from (x, z) along the lamp's arm, `side` metres to one side, facing along it, and holds the throttle for 4 s: how far it gets along the line, and how near the post. */
   const run = async (lamp: { x: number; z: number; yaw: number }, side: number) => {
     const [sx, sz] = [Math.sin(lamp.yaw), Math.cos(lamp.yaw)];
