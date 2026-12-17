@@ -2,10 +2,10 @@
 // drawn at and the ground under them; the lamps lit from the GLB's own lamp materials; and a frame budget that holds
 // through a short drive, a brake and a despawn. High traffic on the desktop, Medium on the phone (High isn't offered on
 // the low tier), sampled every frame so the peak — not a lucky poll — is what the budget is checked against.
-import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import type { Area } from '../src/world/format';
+import { areaFromDisk } from './areaJson';
 
 type V1Qa = {
   garageWorld: {
@@ -120,7 +120,7 @@ const pixels = (page: Page, points: { tailBox: [number, number, number, number];
 const redness = ([r, g, b]: [number, number, number]) => r - Math.max(g, b);
 
 /** The sea face in the area file, its nearest point to the spawn, and 5 m of promenade seaward of it (facing along it). */
-const area: Area = JSON.parse(readFileSync(process.env.GARAGE_AREA ?? resolve(import.meta.dirname, '../public/world/mumbai/area.json'), 'utf8'));
+const area: Area = areaFromDisk(process.env.GARAGE_AREA ?? resolve(import.meta.dirname, '../public/world/mumbai/area.json'));
 const promenade = ((): { x: number; z: number; yaw: number } => {
   const [sx, sz] = [area.spawn.position[0], area.spawn.position[2]];
   let best = { d: Infinity, x: 0, z: 0, dx: 0, dz: 1 };

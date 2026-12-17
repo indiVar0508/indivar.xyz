@@ -127,6 +127,7 @@ it('keeps the night lit windows, takes its ground floor from the layout, and add
   // No extra golden-hour warmth: the palette is the wall's own colour at every preset.
   expect(fragment).not.toContain('golden');
   // The real trim's two codes skip the grid and lighten the wall by 8 %.
-  expect(fragment).toContain('vTrim > 0.5');
-  expect(fragment).toContain('vTrim < 1.5 ? 1.08 : 1.0');
+  // LD1: the code is one normalized byte (128 the tint, 255 the plain), so the shader reads 0.502 and 1.0 in 0–1.
+  expect(fragment).toContain('vTrim > 0.25');
+  expect(fragment).toContain('vTrim < 0.75 ? 1.08 : 1.0');
 });

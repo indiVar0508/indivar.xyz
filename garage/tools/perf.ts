@@ -19,6 +19,7 @@
 // Results go to perf-results/<timestamp>-<cmd>.json (gitignored) and a markdown table goes to stdout.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { resolve } from 'node:path';
 import { chromium, devices, type Browser, type BrowserContext, type CDPSession, type Page, type Request } from 'playwright';
 
@@ -640,8 +641,9 @@ function printLoadTable(results: LoadResults): void {
 type Frames = { median: number; p95: number; max: number; n: number };
 type Counts = { calls: number; triangles: number; programs: number; position: number[] | null };
 
-// A tile's URL carries the area's version as a query (`?v=6`), so the query is allowed after the extension.
-const TILE_FILE = /\/world\/mumbai\/tiles\/([^/?]+)\.(glb|col)(?:$|\?)/;
+// A tile's URL carries the area's version as a query (`?v=7`), so the query is allowed after the extension. The stone is
+// one file a tile that has any (LD1): a `.tet` is as much a file the loading bar waits for as the GLB and the collider.
+const TILE_FILE = /\/world\/mumbai\/tiles\/([^/?]+)\.(glb|col|tet)(?:$|\?)/;
 
 /** The tiles in flight and the ones that came in, counted against area.json's own list: the streaming queue is only
  *  readable with `?qa`, and the measured runs have none. */
@@ -672,19 +674,23 @@ function trackTiles(page: Page, expected: number): TileTraffic {
   return traffic;
 }
 
-/** area.json's tile count, from the same address the page reads it from. */
-async function tileCount(target: string): Promise<number> {
+/** The files a tile set needs: its GLB and its collider for every tile, and a `.tet` for each tile whose
+ *  area.json entry has a positive tetrapod count (LD1: 105 tiles are 210 files, and the ten with stone 220). */
+async function tileFiles(target: string): Promise<number> {
   const address = new URL('world/mumbai/area.json', target.endsWith('/') ? target : `${target}/`);
   const response = await fetch(address);
   if (!response.ok) throw new Error(`${address}: HTTP ${response.status}`);
-  const area = (await response.json()) as { tiles: unknown[] };
-  return area.tiles.length;
+  // The world's files are served gzipped (src/world/packed.ts), area.json included: inflate before parsing.
+  const body = new Uint8Array(await response.arrayBuffer());
+  const text = body.length > 2 && body[0] === 0x1f && body[1] === 0x8b ? gunzipSync(body).toString('utf8') : new TextDecoder().decode(body);
+  const area = JSON.parse(text) as { tiles: { tetrapods?: number }[] };
+  return area.tiles.length * 2 + area.tiles.filter((tile) => (tile.tetrapods ?? 0) > 0).length;
 }
 
-/** Waits until every tile's GLB and .col has come in and no tile request has been in flight for 3 s. */
+/** Waits until every tile's GLB, .col and .tet has come in and no tile request has been in flight for 3 s. */
 async function settle(page: Page, traffic: TileTraffic): Promise<string | null> {
   const start = Date.now();
-  const wanted = traffic.expected * 2;
+  const wanted = traffic.expected;
   while (Date.now() - start < 300_000) {
     const quiet = traffic.pending.size === 0 && Date.now() - traffic.last >= SETTLE_QUIET_MS;
     if (traffic.files.size >= wanted && quiet) return null;
@@ -795,10 +801,10 @@ type FramesRun = {
 
 /** One measured run of the reference drive: the start, traffic Low, W 4 s, then coasting. */
 async function framesAttempt(target: string, wantedTrace: boolean, attempt: number): Promise<{ run: FramesRun; loadingTrace: TraceGap; driveTrace: TraceGap }> {
-  const expected = await tileCount(target);
+  const expected = await tileFiles(target);
   const browser = await launch();
   const { page, cdp, failures, close } = await openPage(browser, { throttle: false, script: instrument, arg: { armed: false, throttleMs: THROTTLE_MS, coastMs } });
-  // Every tile the page asks for, from its first request: the count is against area.json's list.
+  // Every file the page asks for, from its first request: the count is against area.json's list.
   const traffic = trackTiles(page, expected);
   let loadingTrace: TraceGap = null;
   let driveTrace: TraceGap = null;
@@ -883,7 +889,7 @@ async function framesAttempt(target: string, wantedTrace: boolean, attempt: numb
     if (raw.distance < MIN_DISTANCE_M) reasons.push(`the car moved ${show(raw.distance, 1)} m, under ${MIN_DISTANCE_M} m`);
     if (traffic.failed.length > 0) reasons.push(`${traffic.failed.length} tile file(s) failed: ${traffic.failed.slice(0, 3).join(' · ')}`);
     if (failures.length > 0) reasons.push(`${failures.length} failed request(s): ${failures.slice(0, 3).join(' · ')}`);
-    if (traffic.files.size < expected * 2) reasons.push(`only ${traffic.files.size} of ${expected * 2} tile files arrived`);
+    if (traffic.files.size < expected) reasons.push(`only ${traffic.files.size} of ${expected} tile files arrived`);
     if (!steady) reasons.push('the world was not quiet before the drive (a compile was still running)');
     if (settleNote) reasons.push(`streaming did not settle: ${settleNote}`);
     const run: FramesRun = {
@@ -907,7 +913,7 @@ async function framesAttempt(target: string, wantedTrace: boolean, attempt: numb
 
 /** The `?qa` run at the same place and drive: draw calls, triangles, programs, and the car's own distance. */
 async function framesQaOnce(target: string): Promise<{ counts: { spawn: Counts; end: Counts }; distance: number | null; settle: string | null; renderer: string; failures: string[] }> {
-  const expected = await tileCount(target);
+  const expected = await tileFiles(target);
   const browser = await launch();
   const { page, failures, close } = await openPage(browser, { throttle: false, script: instrument, arg: { armed: false, throttleMs: THROTTLE_MS, coastMs } });
   const traffic = trackTiles(page, expected);

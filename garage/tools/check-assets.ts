@@ -14,6 +14,7 @@ import { ENGINE_PARTS, engineAssetErrors, INTERNALS_NODES, internalsAssetErrors,
 import type { Vec3 } from '../src/math.ts';
 import { decodeCollision, type Area } from '../src/world/format.ts';
 import { decodeTetrapods } from '../src/world/tetrapod.ts';
+import { decodeShoreField, SHORE_FILE } from '../src/world/shoreField.ts';
 import { worldAssetErrors, type WorldTileFacts } from '../src/world/manifest.ts';
 import { readPacked, readPackedBuffer, readPackedJson } from './world/packed.ts';
 
@@ -134,12 +135,18 @@ async function checkWorld(): Promise<boolean> {
     if (existsSync(tet)) tetrapods = decodeTetrapods(readPackedBuffer(tet), `${name}.tet`).length;
     tiles.push({ name, bytes: statSync(glb).size + (data ?? 0) + (existsSync(tet) ? statSync(tet).size : 0), meshes, ground, tetrapods });
   }
+  // The coast's baked distance field (LD1, review item 1): a missing or malformed file would make every trip pay the
+  // 1.5–2.2 s scan on the main thread again, with nothing in the picture to show for it.
+  const shoreFile = join(dir, SHORE_FILE);
+  const field = existsSync(shoreFile) ? decodeShoreField(readPackedBuffer(shoreFile)) : null;
   const errors = worldAssetErrors({ area, tiles });
+  if (!field) errors.unshift(`${SHORE_FILE} is missing; the coast's field would be rebuilt on the page`);
+  else if (field.data.length !== field.frame.width * field.frame.height) errors.unshift(`${SHORE_FILE} does not hold ${field.frame.width}x${field.frame.height} texels`);
   if (errors.length > 0) {
     console.error(`world/mumbai breaks its asset contract:\n${errors.join('\n')}`);
     return false;
   }
-  const megabytes = (tiles.reduce((sum, tile) => sum + tile.bytes, 0) + statSync(join(dir, 'area.json')).size) / 1048576;
+  const megabytes = (tiles.reduce((sum, tile) => sum + tile.bytes, 0) + statSync(join(dir, 'area.json')).size + statSync(shoreFile).size) / 1048576;
   const triangles = tiles.reduce((sum, tile) => sum + Object.values(tile.meshes).reduce((a, b) => a + b, 0), 0);
   console.log(`world/mumbai OK: ${tiles.length} tiles, ${megabytes.toFixed(1)} MB, ${triangles} triangles.`);
   return true;

@@ -41,6 +41,7 @@ import { TETRAPOD_ARM } from '../src/world/tetrapod.ts'
 import { areaJson } from './world/areaJson.ts'
 import { measured } from './world/measure.ts'
 import { packed } from './world/packed.ts'
+import { buildShoreField, encodeShoreField, SHORE_FILE, type Point2 } from '../src/world/shoreField.ts'
 import { clipByTile, clipToTiles, splitByTile, tileGlb } from './world/tiles.ts'
 import { BARRIER_THICKNESS, faces, offset, portalWalls, SEA_WALL_THICKNESS, slab, WALL_HEIGHT } from './world/walls.ts'
 
@@ -170,13 +171,14 @@ for (const [key, part] of clipByTile(face.wallCollision)) tile(key).walls.push(p
 rmSync(join(OUT, 'tiles'), { recursive: true, force: true })
 mkdirSync(join(OUT, 'tiles'), { recursive: true })
 // The tetrapods: one file a tile, the units whose centres are in it, and the count in area.json's tile entry.
-// The tetrapods: one file a tile, the units whose centres are in it, and the count in area.json's tile entry. Every file
-// below is written gzipped (LD1, src/world/packed.ts): the bytes in area.json's tile entries are the SERVED ones.
+// LD1: only a tile's GLB is written gzipped. The GLB is the one world file the host serves uncompressed (its type,
+// model/gltf-binary, is not in the preview host's compress list), so it is the one the bake must compress; the JSON, the
+// colliders and the stone are compressed by the host on the wire already, and gzipping them here would make the page
+// inflate them twice. src/world/packed.ts reads either form by gzip's magic, so a host that compresses the GLB too is fine.
 const tetrapods = tetrapodsByTile(face.tetrapods)
-const tetrapodFiles = new Map(tetrapods.map(({ key, bytes }) => [key, packed(bytes)]))
-const tetrapodBytes = new Map([...tetrapodFiles].map(([key, bytes]) => [key, bytes.byteLength]))
+const tetrapodBytes = new Map(tetrapods.map(({ key, bytes }) => [key, bytes.byteLength]))
 const tetrapodCounts = new Map(tetrapods.map(({ key, count }) => [key, count]))
-for (const [key, bytes] of tetrapodFiles) writeFileSync(join(OUT, 'tiles', `${key}.tet`), bytes)
+for (const { key, bytes } of tetrapods) writeFileSync(join(OUT, 'tiles', `${key}.tet`), bytes)
 const entries: Omit<Area['tiles'][number], 'land'>[] = []
 let collisionTriangles = 0
 const byMaterial: Partial<Record<WorldMesh, number>> = {}
@@ -186,10 +188,10 @@ for (const [i, j] of keys) {
   const merged = Object.fromEntries(Object.entries(meshes).map(([name, parts]) => [name, merge(parts)])) as Partial<Record<WorldMesh, Mesh>>
   const glb = await tileGlb(merged)
   const collision = { ground: triangleList(merge(ground)), kerbs: triangleList(merge(kerbs)), walls: triangleList(merge(sides)) }
-  const col = packed(new Uint8Array(encodeCollision(collision)))
+  const col = encodeCollision(collision)
   const glbFile = packed(glb)
   writeFileSync(join(OUT, 'tiles', `${i}_${j}.glb`), glbFile)
-  writeFileSync(join(OUT, 'tiles', `${i}_${j}.col`), col)
+  writeFileSync(join(OUT, 'tiles', `${i}_${j}.col`), new Uint8Array(col))
   for (const [name, mesh] of Object.entries(merged) as [WorldMesh, Mesh][]) byMaterial[name] = (byMaterial[name] ?? 0) + mesh.indices.length / 3
   const triangles = Object.values(merged).reduce((sum, mesh) => sum + mesh.indices.length / 3, 0)
   const name = `${i}_${j}`
@@ -239,16 +241,22 @@ for (const d of [-HALF_CAR, 0, HALF_CAR]) {
 }
 areaFile.spawn = { position: [round(sx, 3), spawn.position[1], round(sz, 3)], heading: round(spawn.heading, 4) }
 const json = areaJson(areaFile)
-const areaFileBytes = packed(json)
-writeFileSync(join(OUT, 'area.json'), areaFileBytes)
+writeFileSync(join(OUT, 'area.json'), json)
+// The coast's distance field, baked once here instead of on the page (LD1, review item 1): the 1 066 x 169 texel scan
+// was 1.5–2.2 s of the main thread on every trip. It travels next to area.json, served gzipped like the tiles, and the
+// page keeps its bytes across world openings. The lines are the ROUNDED ones area.json carries, so the field and the
+// area it belongs to can never disagree by a rounding step.
+const field = buildShoreField(areaFile.seaface.revetment as Point2[], areaFile.seaface.kerb as Point2[])
+const fieldBytes = packed(encodeShoreField(field))
+writeFileSync(join(OUT, SHORE_FILE), fieldBytes)
 
 const MB = 1024 * 1024
-const total = entries.reduce((sum, t) => sum + t.bytes, 0) + areaFileBytes.byteLength
+const total = entries.reduce((sum, t) => sum + t.bytes, 0) + Buffer.byteLength(json) + fieldBytes.byteLength
 const triangles = entries.reduce((sum, t) => sum + t.triangles, 0)
 const biggest = entries.reduce((a, b) => (b.bytes > a.bytes ? b : a))
 const densest = entries.reduce((a, b) => (b.triangles > a.triangles ? b : a))
 const [lat, lon] = proj.toLatLon(sx, sz)
-console.log(`${entries.length} tiles, ${(total / MB).toFixed(2)} MB in all, gzipped as served (area.json ${(areaFileBytes.byteLength / 1024).toFixed(0)} KB)`)
+console.log(`${entries.length} tiles, ${(total / MB).toFixed(2)} MB on disk (${entries.length} GLBs gzipped, the rest as the host compresses them; area.json ${(Buffer.byteLength(json) / 1024).toFixed(0)} KB, shore field ${field.frame.width}x${field.frame.height} ${(fieldBytes.byteLength / 1024).toFixed(0)} KB)`)
 console.log(`${triangles} triangles drawn, ${collisionTriangles} for collision`)
 console.log(`drawn by material: ${Object.entries(byMaterial).map(([name, n]) => `${name} ${n}`).join(', ')}`)
 console.log(`largest tile ${biggest.i}_${biggest.j}: ${(biggest.bytes / MB).toFixed(2)} MB; most triangles ${densest.i}_${densest.j}: ${densest.triangles}`)

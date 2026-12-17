@@ -4,6 +4,7 @@ import { decodeLand } from '../src/world/land';
 import { fogTierFor, readyReach } from '../src/world/haze';
 import { CAMERA_NEAR, openingTiles, startCamera } from '../src/world/startView';
 import { nearSet } from '../src/world/streaming';
+import { areaFromResponse } from './areaJson';
 
 type Drive = { kmh: number; gear: number; rpm: number };
 type WorldQa = {
@@ -59,7 +60,7 @@ const bodies = (page: Page) => page.evaluate(() => (window as unknown as WorldQa
 const position = async (page: Page) => (await page.evaluate(() => (window as unknown as WorldQa).garageWorld.carPosition()))!;
 const drive = async (page: Page) => (await page.evaluate(() => (window as unknown as WorldQa).garageWorld.carDrive()))!;
 const worldTime = (page: Page) => page.evaluate(() => (window as unknown as WorldQa).garageWorld.worldTime());
-const area = async (page: Page): Promise<Area> => (await page.request.get('world/mumbai/area.json')).json();
+const area = async (page: Page): Promise<Area> => areaFromResponse(await page.request.get('world/mumbai/area.json'));
 /** The area's cached geometries and materials: how many, how many disposed, how many a renderer still holds. */
 const cache = (page: Page) =>
   page.evaluate(() => {
@@ -99,7 +100,8 @@ async function slowTiles(page: Page, near: string[], ms: number) {
   const slow = new Set<() => void>();
   let released = false;
   await page.route('**/world/mumbai/tiles/*', async (route) => {
-    const name = new URL(route.request().url()).pathname.split('/').at(-1)!.replace(/\.(glb|col)$/, '');
+    // The tile's name, from any of its three files: a near tile's stone is served at once too (LD1).
+    const name = new URL(route.request().url()).pathname.split('/').at(-1)!.replace(/\.(glb|col|tet)$/, '');
     if (!near.includes(name) && !released) await new Promise<void>((resolve) => { const done = () => resolve(); slow.add(done); setTimeout(done, ms); });
     await route.continue().catch(() => undefined);
   });

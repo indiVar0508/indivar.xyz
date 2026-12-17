@@ -3,6 +3,7 @@ import { TILE, tileName, type Area } from '../src/world/format';
 import { fogTierFor, readyReach } from '../src/world/haze';
 import { CAMERA_NEAR, openingTiles, startCamera } from '../src/world/startView';
 import { nearSet } from '../src/world/streaming';
+import { areaFromResponse } from './areaJson';
 
 // The idle prefetch (plan M3 L3): with the garage ready and nothing touched, the drive's own files start loading about
 // 2 s later — the world's chunk, area.json, the near tiles — so a quick click no longer waits for the network. On Data
@@ -59,7 +60,7 @@ const watchFrames = () => {
 const driveOutButton = (page: Page) => page.getByRole('button', { name: 'Drive out', exact: true });
 const nearTileRequests = (page: Page) => {
   const asked: string[] = [];
-  page.on('request', (request) => /\/world\/mumbai\/tiles\/[^/]+\.(glb|col)(\?|$)/.test(request.url()) && asked.push(new URL(request.url()).pathname));
+  page.on('request', (request) => /\/world\/mumbai\/tiles\/[^/]+\.(glb|col|tet)(\?|$)/.test(request.url()) && asked.push(new URL(request.url()).pathname));
   return asked;
 };
 
@@ -74,7 +75,7 @@ async function openGarage(page: Page, setup?: () => Promise<unknown>): Promise<v
 
 /** Every tile the world is ready with at this viewport (quality low is the phone fog tier, as the world sets it). */
 async function expectedReady(page: Page): Promise<string[]> {
-  const file: Area = await (await page.request.get('world/mumbai/area.json')).json();
+  const file: Area = await areaFromResponse(await page.request.get('world/mumbai/area.json'));
   const view = page.viewportSize() ?? { width: 1440, height: 900 };
   const tier = fogTierFor('low', false);
   const near = nearSet(file.tiles, [file.spawn.position[0], file.spawn.position[2]], 300, TILE).map(({ i, j }) => tileName(i, j));
@@ -216,6 +217,9 @@ test.describe('the idle prefetch', () => {
     const twice = [...counts].filter(([, count]) => count > 1);
     expect(twice).toEqual([]);
     // And the prefetch had them all before the click.
-    expect(before.filter((url) => url.includes('/world/mumbai/tiles/')).length).toBeGreaterThanOrEqual(expected.length * 2);
+    // Two files a tile, and a .tet for each ready tile that has stone (LD1).
+    const file = await areaFromResponse(await page.request.get('world/mumbai/area.json'));
+    const wants = file.tiles.filter((tile) => (tile.tetrapods ?? 0) > 0 && expected.includes(tileName(tile.i, tile.j))).length;
+    expect(before.filter((url) => url.includes('/world/mumbai/tiles/')).length).toBeGreaterThanOrEqual(expected.length * 2 + wants);
   });
 });

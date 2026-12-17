@@ -1,7 +1,7 @@
-// The Node side of LD1's packing (src/world/packed.ts): the bake writes the world's files gzipped, and every tool and
-// test that reads them back unpacks them here, by the same rule — gzip's magic in the first two bytes, else the file is
-// read as it is. `bytes` in area.json and in tools/check-assets.ts are the SERVED (gzipped) sizes, which is what the
-// budgets and the loading time are about.
+// The Node side of LD1's packing (src/world/packed.ts): the bake writes a tile's GLB and the coast's field gzipped (the
+// two types the host serves raw), and every tool and test that reads any world file unpacks it here by the same rule —
+// gzip's magic in the first two bytes, else the file is read as it is. `bytes` in area.json and in tools/check-assets.ts
+// are the sizes on disk.
 import { readFileSync } from 'node:fs'
 import { gunzipSync, gzipSync } from 'node:zlib'
 

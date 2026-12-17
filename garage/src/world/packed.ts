@@ -1,11 +1,12 @@
-// The world's files travel gzipped (LD1): `area.json`, each tile's GLB, its `.col` collision and its `.tet` stone are
-// written with gzip by tools/bake-world.ts and inflated here before they are parsed. The bytes the parser sees are the
-// bake's own, so nothing about the picture, the collision or the numbers changes — the opening set is 3.2 MB on the
-// wire, 1.34 MB served.
+// A world file may be gzipped (LD1): the bake writes each tile's GLB and the coast's field that way, because the host
+// serves those uncompressed (a GLB's model/gltf-binary, the field's application/octet-stream, are not in the preview
+// host's compress list), and they are the two big types. area.json and the `.col`/`.tet` files are left as they are: the
+// host gzips them on the wire, so gzipping them here would only make the page inflate them twice. The loader inflates
+// whatever is gzipped and passes the rest through — the same rule for every file.
 //
 // A file's first two bytes say whether it is gzipped (gzip's magic), so an unpacked file is read as it always was: the
-// loader has one path, and a stale file (a browser's cache, an older checkout) never needs a matching code change. The
-// same rule is in tools/world/packed.ts for Node.
+// loader has one path, and a stale file (a browser's cache, an older checkout) or a host that compresses the GLB too
+// never needs a matching code change. The same rule is in tools/world/packed.ts for Node.
 
 /** Gzip's magic: a member starts with 0x1f 0x8b. */
 export function isPacked(bytes: Uint8Array | ArrayBuffer): boolean {

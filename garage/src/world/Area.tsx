@@ -31,6 +31,7 @@ import { ahead, createAttacher, createCounter, createStreamer, nearSet, timeoutS
 import { tileTetrapods, type Tetrapod } from './tetrapod';
 import { patchSurface } from './surface';
 import { releaseShoreField, setShoreField } from './shoreTexture';
+import { SHORE_FILE } from './shoreField';
 import { releaseStoneModels, Tetrapods } from './Tetrapods';
 import type { FogTier } from './sky/presets';
 
@@ -180,8 +181,21 @@ function loadTile(name: string, stones: number): Promise<Tile> {
 }
 
 let areaJson: Promise<AreaFile> | null = null;
+/**
+ * The coast's distance field as it is served (`shore.bin`, tools/bake-world.ts), kept for the page once fetched: the
+ * field is a property of the area, and computing it on the main thread was 1.5–2.2 s of every trip (LD1, review item
+ * 1). It is fetched with area.json — in the same round trip, but NOT awaited with it: its 20 KB gzip pays the page's
+ * first DecompressionStream, which cost 400–600 ms of the area phase when the area's mark waited for it. A world opened
+ * again reuses these bytes.
+ */
+let shoreBytes: Promise<ArrayBuffer | null> | null = null;
 function loadAreaJson(): Promise<AreaFile> {
   areaJson ??= tracked(async (signal) => {
+    // Started now so it overlaps the area's own fetch and parse; the map waits for it when the area mounts, seconds later.
+    shoreBytes = fetched(`${ROOT}${SHORE_FILE}?v=${AREA_VERSION}`, signal)
+      .then((r) => r.arrayBuffer())
+      .then((body) => inflate(body, SHORE_FILE))
+      .catch(() => null);
     const response = await fetched(`${ROOT}area.json?v=${AREA_VERSION}`, signal);
     const file = JSON.parse(await inflateText(await response.arrayBuffer(), 'area.json')) as AreaFile;
     checkAreaVersion(file);
@@ -567,8 +581,19 @@ export function Area({ streaming, focus, lights }: { streaming: boolean; focus: 
   // The coast's distance field — the foam's, the near-shore water's and the paving's road-side strip — is baked from the
   // area's two lines when they arrive (src/world/shoreTexture.ts): one texture, one fetch a fragment.
   useEffect(() => {
-    setShoreField(file.seaface.revetment, file.seaface.kerb);
-    return releaseShoreField;
+    // The field's bytes are already on their way (loadAreaJson); hand them over when they land. Until then the shaders
+    // read no field (open water), which is over a second before the reveal. `alive` keeps a late load from uploading a
+    // texture into a world that has closed.
+    let alive = true;
+    const apply = (bytes: ArrayBuffer | null) => {
+      if (alive) setShoreField(file.seaface.revetment, file.seaface.kerb, bytes);
+    };
+    if (shoreBytes) void shoreBytes.then(apply);
+    else apply(null);
+    return () => {
+      alive = false;
+      releaseShoreField();
+    };
   }, [file]);
 
   // The parts every tile shares and the page keeps — the tanks' model and material, the stone's models and material — are
