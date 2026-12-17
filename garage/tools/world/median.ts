@@ -30,14 +30,20 @@ export const BED_INSET = 0.5
 export const PLANT_WIDTH = [1.4, 2.0] as const
 /** The kerb blocks' length: one a metre, so a strip reads black and yellow the length of it. */
 const KERB_BLOCK = 1.02
-/** A cluster of foliage every 0.7-1.0 m (2-3 per 2 m), overlapping; a taller shrub every 3-11 m. */
+/** A cluster of foliage every 0.7-1.0 m (2-3 per 2 m), overlapping; a taller shrub every 3-11 m; and, among the clusters,
+ *  a bougainvillea shrub every so often (BOUGAINVILLEA.in of them, medianLook.ts) and a tall palm or ashoka every 30-60 m. */
 const CLUSTER = [0.7, 1.0] as const
 const SHRUB = [3, 11] as const
+const TREE = [30, 60] as const
+/** A bougainvillea's share of the bed's clusters (1 in this many): a green shrub with magenta flower lobes on it. */
+const BOUGAINVILLEA_IN = 9
+/** A tree's trunk's width (m), which is the piece's own footprint: the crown overhangs it, as a real crown does. */
+const TRUNK = 0.5
 
 /** One instanced piece: where it stands, which way it runs, what it is, and how wide and long it is (m). */
 export type MedianPiece = { x: number; z: number; yaw: number; kind: number; width: number; length: number }
 /** The kinds `median` in area.json carries, in the order the world builds them. */
-export const MEDIAN_KINDS = ['kerb', 'cluster', 'shrub'] as const
+export const MEDIAN_KINDS = ['kerb', 'cluster', 'shrub', 'bougainvillea', 'palm', 'ashoka'] as const
 
 /** A median's centre line along the chain, with its half-width where it was measured and the direction it was measured
  *  across (landward, the walk's own): pieces are laid out on that line, so none of them can slide off the kerbs. */
@@ -154,7 +160,8 @@ export function piecesOf(strip: MedianStrip): MedianPiece[] {
   // The planted bed: 1.4-2.0 m wide where the strip leaves it that much room, and half a metre inside both kerbs.
   const bedOf = (half: number): number => Math.min(PLANT_WIDTH[1], Math.max(0.6, 2 * (half - BED_INSET)))
 
-  // Foliage clusters, 2-3 per 2 m, overlapping and jittered across the bed.
+  // Foliage clusters, 2-3 per 2 m, overlapping and jittered across the bed. One in nine is a bougainvillea: the same
+  // cluster, but the world draws it as a green shrub with magenta flower lobes on its top and one side (kind 3).
   let cluster = 0
   for (let d = 0.35; d < length; d += between(cluster * 3.7 + strip.s0, CLUSTER[0], CLUSTER[1]), cluster++) {
     const { across, half, i } = at(d)
@@ -164,10 +171,11 @@ export function piecesOf(strip: MedianStrip): MedianPiece[] {
     const offset = (hash(cluster * 2.9 + i) - 0.5) * Math.max(0, bed - width)
     const [x, z] = place(d, across, offset)
     const yaw = Math.atan2(-across[1], across[0]) + (hash(cluster * 4.4 + i) - 0.5) * 0.5
-    pieces.push({ x, z, yaw: round(yaw, 3), kind: 1, width: round(width, 2), length: round(along, 2) })
+    const kind = hash(cluster * 6.7 + i) * BOUGAINVILLEA_IN < 1 ? 3 : 1
+    pieces.push({ x, z, yaw: round(yaw, 3), kind, width: round(width, 2), length: round(along, 2) })
   }
 
-  // A taller shrub every 3-11 m: the same blobs, a size up, so the bed's top is uneven.
+  // A taller shrub every 3-11 m: the same lobes, a size up, so the bed's top is uneven.
   let shrub = 0
   for (let d = 1.5; d < length; d += between(shrub * 6.1 + strip.s0, SHRUB[0], SHRUB[1]), shrub++) {
     const { across, half, i } = at(d)
@@ -178,6 +186,16 @@ export function piecesOf(strip: MedianStrip): MedianPiece[] {
     const [x, z] = place(d, across, offset)
     const yaw = Math.atan2(-across[1], across[0]) + (hash(shrub * 9.1 + i) - 0.5) * 0.6
     pieces.push({ x, z, yaw: round(yaw, 3), kind: 2, width: round(width, 2), length: round(along, 2) })
+  }
+
+  // A palm or an ashoka every 30-60 m, alternating: a trunk on the bed's centre line, its crown above the carriageways. The
+  // piece's own footprint is the trunk (0.5 m), so the corner check still finds it well inside the bed.
+  let tree = 0
+  for (let d = 18; d < length; d += between(tree * 4.9 + strip.s0, TREE[0], TREE[1]), tree++) {
+    const { across, i } = at(d)
+    const [x, z] = place(d, across, (hash(tree * 3.3 + i) - 0.5) * 0.3)
+    const yaw = Math.atan2(-across[1], across[0]) + (hash(tree * 7.1 + i) - 0.5) * 1.2
+    pieces.push({ x, z, yaw: round(yaw, 3), kind: tree % 2 === 0 ? 4 : 5, width: TRUNK, length: TRUNK })
   }
   return pieces
 }

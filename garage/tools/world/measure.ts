@@ -20,5 +20,5 @@ export function measured(area: Base, dir: string, stride: number): Area {
   })
   const widths = halfWidths(area.roads, surfaceOf(rasters))
   const roadInfo = widths.flatMap((w, road) => [...area.roadInfo.slice(road * stride, road * stride + 4), w])
-  return { ...area, version: 6, tile: TILE, tiles, roadInfo }
+  return { ...area, version: 7, tile: TILE, tiles, roadInfo }
 }

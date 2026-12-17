@@ -10,7 +10,7 @@ import { MEDIAN, type Area } from '../../src/world/format.ts'
 import { LANE_WIDTH } from '../../src/world/lane.ts'
 import { CONCRETE_LOOK, kerbDistanceOf } from '../../src/world/surfaceMaterial.ts'
 import { buildingWalls } from './buildings.ts'
-import { MEDIAN_MAX, MEDIAN_MIN, medians, medianPieces } from './median.ts'
+import { MEDIAN_KINDS, MEDIAN_MAX, MEDIAN_MIN, medians, medianPieces } from './median.ts'
 import { readOsm, type Osm } from './osm.ts'
 import { AREA, projection, type Projection } from './project.ts'
 import { coverage, distanceToSegment, type Point } from './polygon.ts'
@@ -233,8 +233,17 @@ describe('the planted median', () => {
     const kerbs = pieces.filter((piece) => piece.kind === 0)
     expect(clusters.length).toBeGreaterThan(400)
     expect(shrubs.length).toBeGreaterThan(50)
-    // Three kinds, not four: the round-1 hedge's pale crest pieces (the "rocks") are gone.
-    expect(pieces.every((piece) => [0, 1, 2].includes(piece.kind))).toBe(true)
+    // Only the kinds the bake declares: the round-1 hedge's pale crest pieces (the "rocks") are gone, and PE1's bougainvillea
+    // and trees are the bed's own pieces (a green shrub, a trunk), never a fourth kind of pale blob.
+    expect(MEDIAN_KINDS).toEqual(['kerb', 'cluster', 'shrub', 'bougainvillea', 'palm', 'ashoka'])
+    expect(pieces.every((piece) => piece.kind >= 0 && piece.kind < MEDIAN_KINDS.length)).toBe(true)
+    // PE1: the bed carries its bougainvillea as its own pieces and a tree every 30-60 m of it.
+    const boughs = pieces.filter((piece) => piece.kind === 3)
+    const trees = pieces.filter((piece) => piece.kind === 4 || piece.kind === 5)
+    expect(boughs.length).toBeGreaterThan(20)
+    expect(trees.length).toBeGreaterThan(5)
+    // A tree's piece is its trunk (0.5 m), so the crown above the carriageways is the render's, not the footprint's.
+    for (const tree of trees) expect(tree.width).toBeLessThanOrEqual(0.6)
     // A kerb block a metre on each edge, so there are more of them than there are clusters.
     expect(kerbs.length).toBeGreaterThan(clusters.length)
     for (const piece of clusters) {
@@ -289,7 +298,8 @@ describe('the committed area file', () => {
     for (let i = 0; i < baked.median.length; i += MEDIAN) {
       const [x, z, yaw, kind, width, length] = baked.median.slice(i, i + MEDIAN)
       expect([x, z, yaw, kind, width, length].every(Number.isFinite)).toBe(true)
-      expect([0, 1, 2, 3]).toContain(kind)
+      expect(kind).toBeGreaterThanOrEqual(0)
+      expect(kind).toBeLessThan(MEDIAN_KINDS.length)
       expect(width).toBeGreaterThan(0.1)
       expect(length).toBeGreaterThan(0.1)
     }

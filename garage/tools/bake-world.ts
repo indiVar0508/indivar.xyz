@@ -34,6 +34,7 @@ import { REVETMENT_EDGE_Y, seaface, seaSideChain, tetrapodsByTile } from './worl
 import { contains, coverage, type Point, type Polygon, type Polyline } from './world/polygon.ts'
 import { AREA, placeOf, projection } from './world/project.ts'
 import { medianPieces, medians } from './world/median.ts'
+import { people, peopleRows, promenadeOf, streetFurniture, streetRows } from './world/people.ts'
 import { roadCoords } from './world/roadFrame.ts'
 import { buildRoads } from './world/roads.ts'
 import { DEFAULT_START, findSpawn } from './world/spawn.ts'
@@ -89,6 +90,10 @@ const lamps = streetLamps(osm, proj, roads, footprints, land)
 // The planted median between the sea-side and land-side carriageways, found by walking landward from the sea-side line
 // across each gap in the carriageway (median.ts).
 const planted = medianPieces(medians(seaSideChain(osm, proj), onRoad), onRoad)
+// The promenade's own people and furniture (people.ts), placed along the sea face's kerb line the meshes stand on: the car's
+// start is where the crowd is thickest, and every one of them is on the promenade or seated on the wall, never on the road.
+const promenade = promenadeOf(face.lines.kerb)
+const crowd = people(promenade, [center.position[0], center.position[2]], promenade.length)
 
 // Every ring is checked to be simple and to turn its way before it is triangulated: buildings.ts checks the
 // buildings' outlines and courtyards as it makes them, and flat() the roads, markings and land.
@@ -199,7 +204,7 @@ const edge = Array.from({ length: 101 }, (_, k) => k / 100).flatMap((t) => {
 })
 const lines = (line: [number, number][]) => line.map(([x, z]): [number, number] => [round(x, 1), round(z, 1)])
 const baked = {
-  version: 6 as const,
+  version: 7 as const,
   tile: TILE,
   bounds: {
     minX: round(Math.min(...edge.map((p) => p[0]))),
@@ -213,6 +218,8 @@ const baked = {
   roadInfo: roads.graph.edges.flatMap((edge) => [edge.dir, edge.lanesForward, edge.lanesBackward, edge.cls]),
   lamps: lamps.flatMap((lamp) => [round(lamp.x, 1), round(lamp.z, 1), round(lamp.yaw), lamp.kind]),
   median: planted.flatMap((piece) => [round(piece.x, 1), round(piece.z, 1), round(piece.yaw, 3), piece.kind, round(piece.width, 2), round(piece.length, 2)]),
+  people: peopleRows(crowd),
+  street: streetRows(streetFurniture(promenade, promenade.length)),
   tanks: buildings.tanks.flatMap((tank) => {
     const [i, j] = tank.tile.split('_').map(Number)
     return [round(tank.x, 1), round(tank.z, 1), round(tank.y, 2), round(tank.tone, 2), i!, j!]
@@ -250,6 +257,7 @@ console.log(`sea face: ${face.length.toFixed(0)} m from Nariman Point (ways ${fa
 const onBed = face.tetrapods.filter((unit) => unit.y > REVETMENT_EDGE_Y - TETRAPOD_ARM)
 console.log(`tetrapods: ${face.tetrapods.length} on the revetment (${(face.tetrapods.length / face.length).toFixed(1)} a metre of shoreline), ${onBed.length} whose centre is over the bed, in ${tetrapods.length} tiles, ${[...tetrapodBytes.values()].reduce((a, b) => a + b, 0) / 1024} KB`)
 console.log(`${roads.graph.edges.length} roads, ${portals.length} tunnel portals walled off, ${planted.length} median pieces`)
+console.log(`people: ${crowd.length} on the promenade (${crowd.filter((p) => p.pose === 0).length} seated on the wall, ${crowd.filter((p) => p.pose === 2).length} walking, ${crowd.filter((p) => p.pose === 3).length} jogging, ${crowd.filter((p) => p.pose === 1).length} standing), ${streetFurniture(promenade, promenade.length).length} pieces of furniture`)
 console.log(`spawn: way ${spawn.way} (${spawn.length.toFixed(0)} m), at x ${sx.toFixed(2)}, z ${sz.toFixed(2)} (${lat.toFixed(6)}, ${lon.toFixed(6)}), heading ${((spawn.heading * 180) / Math.PI).toFixed(1)}° anticlockwise from north`)
 const lampCounts = [0, 0, 0, 0]
 for (const lamp of lamps) lampCounts[lamp.kind]++
