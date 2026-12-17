@@ -30,8 +30,8 @@ import { areaQa, noFailed, noQueue, watchTile } from './qa';
 import { ahead, createAttacher, createCounter, createStreamer, nearSet, timeoutSignal } from './streaming';
 import { tileTetrapods, type Tetrapod } from './tetrapod';
 import { patchSurface } from './surface';
-import { setShoreField } from './shoreTexture';
-import { Tetrapods } from './Tetrapods';
+import { releaseShoreField, setShoreField } from './shoreTexture';
+import { releaseStoneModels, Tetrapods } from './Tetrapods';
 import type { FogTier } from './sky/presets';
 
 const ROOT = `${import.meta.env.BASE_URL}world/mumbai/`;
@@ -568,7 +568,20 @@ export function Area({ streaming, focus, lights }: { streaming: boolean; focus: 
   // area's two lines when they arrive (src/world/shoreTexture.ts): one texture, one fetch a fragment.
   useEffect(() => {
     setShoreField(file.seaface.revetment, file.seaface.kerb);
+    return releaseShoreField;
   }, [file]);
+
+  // The parts every tile shares and the page keeps — the tanks' model and material, the stone's models and material — are
+  // no tile's: freed when the area closes, or three's 'dispose' listeners on them keep every closed world's renderer, and
+  // its WebGL context, alive (leak.spec). Their arrays stay, for the next world to upload.
+  useEffect(
+    () => () => {
+      tankGeometry.dispose();
+      tankMaterial.dispose();
+      releaseStoneModels();
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!streaming) return;

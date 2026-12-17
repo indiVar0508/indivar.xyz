@@ -3,7 +3,7 @@
 // level of detail out of the group for good on a React effect replay.
 import { BufferGeometry, Color, Group, InstancedMesh, MeshLambertMaterial } from 'three'
 import { describe, expect, it, vi } from 'vitest'
-import { disposeStones } from './Tetrapods'
+import { disposeStones, releaseStoneModels, tetrapodGeometries, tetrapodMaterial } from './Tetrapods'
 
 /** Two cells' worth of meshes: a near and a far level each, as Tetrapods.tsx builds them. */
 function stoneGroup(): { group: Group; meshes: InstancedMesh[] } {
@@ -38,5 +38,22 @@ describe('disposeStones', () => {
     // same buffers again and still leaves the group whole.
     disposeStones(group)
     expect(group.children).toEqual(meshes)
+  })
+})
+
+describe('releaseStoneModels', () => {
+  // The three models and the stone's material are made once for the page and shared by every tile: a renderer that drew
+  // them hangs a 'dispose' listener on each, so without this every closed world's renderer stays alive (leak.spec).
+  it("frees the shared models and the stone's material when a world closes, and keeps them for the next world", () => {
+    const parts = [...Object.values(tetrapodGeometries()), tetrapodMaterial()]
+    const freed = parts.map((part) => {
+      const listener = vi.fn()
+      part.addEventListener('dispose', listener)
+      return listener
+    })
+    releaseStoneModels()
+    for (const listener of freed) expect(listener).toHaveBeenCalledTimes(1)
+    // Nothing is lost: the next world's renderer uploads the same arrays again.
+    expect(tetrapodGeometries().near.getAttribute('position').count).toBeGreaterThan(0)
   })
 })

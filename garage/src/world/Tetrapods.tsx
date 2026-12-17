@@ -26,7 +26,7 @@ let geometries: Record<TetrapodLod, BufferGeometry> | null = null
 let stone: MeshLambertMaterial | null = null
 
 /** The three models, made once for the page: a unit's mesh never changes, only where it is drawn. */
-function tetrapodGeometries(): Record<TetrapodLod, BufferGeometry> {
+export function tetrapodGeometries(): Record<TetrapodLod, BufferGeometry> {
   if (!geometries) {
     const build = (lod: TetrapodLod): BufferGeometry => {
       const { positions, normals, indices } = tetrapodMesh(lod)
@@ -45,7 +45,7 @@ function tetrapodGeometries(): Record<TetrapodLod, BufferGeometry> {
 }
 
 /** The stone's one material: named for the composition pass (which counts its pixels), and the traffic's program. */
-function tetrapodMaterial(): MeshLambertMaterial {
+export function tetrapodMaterial(): MeshLambertMaterial {
   stone ??= new MeshLambertMaterial({ name: 'tetrapod', vertexColors: true })
   return stone
 }
@@ -79,6 +79,14 @@ export function stoneLevel(distance: number): TetrapodLod {
  *  never draws again. `InstancedMesh.dispose` needs no unparenting: it frees the buffers the renderer uploaded. */
 export function disposeStones(group: Group): void {
   for (const child of group.children) (child as InstancedMesh).dispose()
+}
+
+/** Frees what a renderer made of the shared models and the stone's material when a world closes (Area.tsx): three hangs a
+ *  'dispose' listener on each part it uploads, so parts that live for the page would keep every closed world's renderer,
+ *  and its WebGL context, alive (leak.spec). The arrays stay: the next world's renderer uploads them again. */
+export function releaseStoneModels(): void {
+  if (geometries) for (const geometry of Object.values(geometries)) geometry.dispose()
+  stone?.dispose()
 }
 
 /** One tile's tetrapods: its cells as instanced pairs, switched by distance each frame. */

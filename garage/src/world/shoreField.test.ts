@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { buildShoreField, decodeShore, distanceToLine, encodeShore, sampleShoreField, SHORE_FIELD_MAX, shoreFieldFrame, type Point2 } from './shoreField'
+import { buildShoreField, decodeShore, distanceToLine, encodeShore, sampleShoreField, SHORE_FIELD_GLSL, SHORE_FIELD_MAX, shoreFieldFrame, type Point2 } from './shoreField'
 import type { Area } from './format'
 import { readPackedBuffer, readPackedJson } from '../../tools/world/packed.ts'
 
@@ -92,5 +92,47 @@ describe('the baked field against the scan it replaces', () => {
     expect(Math.hypot(...frame.across)).toBeCloseTo(1, 9)
     expect(frame.along[0] * frame.across[0] + frame.along[1] * frame.across[1]).toBeCloseTo(0, 9)
     expect(SHORE_FIELD_MAX).toBeGreaterThan(25)
+  })
+})
+
+describe('the shader’s one fetch', () => {
+  // The GPU's bilinear fetch puts texel i's centre at (i + 0.5) / width (clamped at the edges): the shader must hand it the
+  // point's position in texels over the size, nothing added, or the foam and the near-shore water sit half a texel
+  // (0.7 m) off the field the CPU sampler — held to the truth above — reads. Found by review: it added 0.5.
+  it('reads the field where the CPU sampler does, by the hardware’s texel-centre convention', () => {
+    const fetch = /texture2D\(uFieldMap, (.+?)\)\.r/.exec(SHORE_FIELD_GLSL)?.[1]
+    expect(fetch).toBeDefined()
+    const offset = /^\(uv \+ ([0-9.]+)\) \/ uFieldSize$/.exec(fetch!)?.[1]
+    expect(fetch === 'uv / uFieldSize' || offset !== undefined, `an expression this test can read: ${fetch}`).toBe(true)
+    const add = offset === undefined ? 0 : Number(offset)
+    const field = buildShoreField(shore, kerb)
+    const { frame, data } = field
+    const texel = (i: number, j: number): number => data[Math.min(frame.height - 1, Math.max(0, j)) * frame.width + Math.min(frame.width - 1, Math.max(0, i))]!
+    /** texture2D with linear filtering and clamp-to-edge, at normalised (s, t). */
+    const hardware = (s: number, t: number): number => {
+      const [fx, fy] = [s * frame.width - 0.5, t * frame.height - 0.5]
+      const [i, j] = [Math.floor(fx), Math.floor(fy)]
+      const [a, b] = [fx - i, fy - j]
+      const row = (y: number): number => texel(i, y) + (texel(i + 1, y) - texel(i, y)) * a
+      return row(j) + (row(j + 1) - row(j)) * b
+    }
+    let compared = 0
+    for (let k = 0; k < shore.length - 1; k += Math.max(1, Math.floor(shore.length / 12))) {
+      const [p, q] = [shore[k]!, shore[k + 1]!]
+      const [dx, dz] = [q[0] - p[0], q[1] - p[1]]
+      const length = Math.hypot(dx, dz)
+      for (const out of [-4, 1.5, 6, 15]) {
+        // A point off the segment's middle, `out` metres to one side (either side may be the sea's: both are measured).
+        const [x, z] = [(p[0] + q[0]) / 2 - (dz / length) * out, (p[1] + q[1]) / 2 + (dx / length) * out]
+        const d = [x - frame.origin[0], z - frame.origin[1]]
+        const uv = [(d[0]! * frame.along[0] + d[1]! * frame.along[1]) / frame.texel, (d[0]! * -frame.along[1] + d[1]! * frame.along[0]) / frame.texel]
+        if (uv[0]! < 1 || uv[1]! < 1 || uv[0]! > frame.width - 1 || uv[1]! > frame.height - 1) continue
+        const gpu = decodeShore(hardware((uv[0]! + add) / frame.width, (uv[1]! + add) / frame.height))
+        const cpu = sampleShoreField(field, x, z).shore
+        expect(Math.abs(gpu - cpu), `at ${x.toFixed(2)}, ${z.toFixed(2)}: shader ${gpu.toFixed(2)} m, CPU ${cpu.toFixed(2)} m`).toBeLessThan(0.05)
+        compared++
+      }
+    }
+    expect(compared).toBeGreaterThan(10)
   })
 })
