@@ -16,6 +16,20 @@ describe('splitByTile', () => {
     expect([...tiles.get('0_0')!.indices]).toEqual([0, 1, 2])
     expect([...tiles.get('-1_2')!.positions]).toEqual([10, 0, 590, -30, 0, 600, -40, 0, 610])
   })
+
+  it('carries a building\'s facade coordinates and id with its vertices', () => {
+    // One triangle with the bake's own facade and building attributes (buildings.ts).
+    const walls = {
+      ...mesh([0, 0, 0, 30, 0, 0, 0, 12, 30], [0, 1, 2]),
+      facade: new Float32Array([0, 0, 12 / 256, 30 / 1024, 0, 12 / 256, 0, 12 / 256, 12 / 256]),
+      building: new Float32Array([0.4, 0.4, 0.4]),
+    }
+    for (const part of splitByTile(walls).values()) {
+      expect(part.facade).toHaveLength(part.positions.length)
+      expect(part.building).toHaveLength(part.positions.length / 3)
+      for (const id of part.building!) expect(id).toBeCloseTo(0.4, 7)
+    }
+  })
 })
 
 describe('clipByTile', () => {
@@ -92,6 +106,82 @@ describe('tileGlb', () => {
     // position comes back within a millimetre or two of where it went in.
     expect(y).toBeCloseTo(0.02, 2)
     expect(root.listMeshes()[0].listPrimitives()[0].getAttribute('NORMAL')).not.toBeNull()
+  })
+
+  it("writes a building's facade coordinates and id, quantized with the tile", async () => {
+    // 3 m of wall east, 12 m up: u 0 to 3, v 0 to 12, and a building id.
+    const walls = {
+      ...mesh([0, 0, 0, 3, 0, 0, 3, 12, 0, 0, 12, 0], [0, 1, 2, 0, 2, 3]),
+      facade: new Float32Array([0, 0, 12 / 256, 3 / 1024, 0, 12 / 256, 3 / 1024, 12 / 256, 12 / 256, 0, 12 / 256, 12 / 256]),
+      building: new Float32Array([0.375, 0.375, 0.375, 0.375]),
+    }
+    const glb = await tileGlb({ building: walls })
+    await MeshoptDecoder.ready
+    const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.decoder': MeshoptDecoder })
+    const document = await io.readBinary(glb)
+    const prim = document.getRoot().listNodes()[0].getMesh()!.listPrimitives()[0]
+    const facade = prim.getAttribute('_FACADE')!
+    const building = prim.getAttribute('_BUILDING')!
+    expect(facade).not.toBeNull()
+    expect(building).not.toBeNull()
+    // The quantized values are normalized integers: the shader reads them back as the [0, 1) numbers baked in.
+    expect(facade.getNormalized()).toBe(true)
+    expect(building.getNormalized()).toBe(true)
+    const value = (accessor: typeof facade) => Array.from({ length: accessor.getCount() }, (_, i) => accessor.getElement(i, []))
+    // `getElement` reads a normalized accessor back as the float it encodes.
+    const decoded = value(facade)
+    expect(decoded[1]![0]! * 1024).toBeCloseTo(3, 2) // u in metres (2 cm of quantization)
+    expect(decoded[2]![1]! * 256).toBeCloseTo(12, 2) // v in metres
+    expect(decoded[0]![2]! * 256).toBeCloseTo(12, 2) // the roof height
+    for (const [id] of value(building)) expect(id).toBeCloseTo(0.375, 3)
+  })
+
+  it("writes the layout and the trim code, so the shader draws the grid the trim is built on", async () => {
+    // One wall vertex with a layout (pitch, bays, cadence, palette + style) and one trim vertex (a 0.5 slab code).
+    const walls = {
+      ...mesh([0, 0, 0, 3, 0, 0, 0, 0, 3], [0, 1, 2]),
+      facade: new Float32Array([0, 0, 12 / 256, 3 / 1024, 0, 12 / 256, 0, 12 / 256, 12 / 256]),
+      building: new Float32Array([0.375, 0.375, 0.375]),
+      layout: new Float32Array([0.5, 0, 0.5, (3 + 0.25) / 8, 0.5, 0, 0.5, (3 + 0.25) / 8, 0.5, 0, 0.5, (3 + 0.25) / 8]),
+      trim: new Float32Array([0, 0.5, 1]),
+    }
+    const glb = await tileGlb({ building: walls })
+    await MeshoptDecoder.ready
+    const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.decoder': MeshoptDecoder })
+    const document = await io.readBinary(glb)
+    const prim = document.getRoot().listNodes()[0].getMesh()!.listPrimitives()[0]
+    const layout = prim.getAttribute('_LAYOUT')!
+    const trim = prim.getAttribute('_TRIM')!
+    expect(layout).not.toBeNull()
+    expect(trim).not.toBeNull()
+    expect(layout.getNormalized()).toBe(true)
+    expect(trim.getNormalized()).toBe(true)
+    const values = Array.from({ length: layout.getCount() }, (_, i) => layout.getElement(i, []))
+    for (const four of values) {
+      expect(four[0]!).toBeCloseTo(0.5, 3)
+      expect(four[1]!).toBeCloseTo(0, 3)
+      expect(four[2]!).toBeCloseTo(0.5, 3)
+      expect(four[3]!).toBeCloseTo((3 + 0.25) / 8, 3)
+    }
+    const codes = Array.from({ length: trim.getCount() }, (_, i) => trim.getElement(i, [])[0]!)
+    expect(codes[0]!).toBeCloseTo(0, 3)
+    expect(codes[1]!).toBeCloseTo(0.5, 3)
+    expect(codes[2]!).toBeCloseTo(1, 3)
+  })
+
+  it('carries the layout and the trim code through splitByTile', () => {
+    const walls = {
+      ...mesh([0, 0, 0, 30, 0, 0, 0, 12, 30], [0, 1, 2]),
+      facade: new Float32Array([0, 0, 12 / 256, 30 / 1024, 0, 12 / 256, 0, 12 / 256, 12 / 256]),
+      building: new Float32Array([0.4, 0.4, 0.4]),
+      layout: new Float32Array([0.5, 1, 1, 0.5, 0.5, 1, 1, 0.5, 0.5, 1, 1, 0.5]),
+      trim: new Float32Array([0.5, 1, 1]),
+    }
+    for (const part of splitByTile(walls).values()) {
+      expect(part.layout).toHaveLength(part.positions.length / 3 * 4)
+      expect(part.trim).toHaveLength(part.positions.length / 3)
+      expect(new Set(part.layout!.filter((_, k) => k % 4 === 2))).toEqual(new Set([1]))
+    }
   })
 
   it('snaps all of a tile\'s meshes to one grid, so meshes that share an edge leave no crack', async () => {

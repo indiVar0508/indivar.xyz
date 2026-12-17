@@ -195,6 +195,7 @@ describe('placing the car', () => {
     roadInfo: [0, 1, 1, 4, 40],
     lamps: [],
     median: [],
+    tanks: [],
     seaface: { kerb: [], wall: [], revetment: [] },
     credit: '© OpenStreetMap contributors',
   };

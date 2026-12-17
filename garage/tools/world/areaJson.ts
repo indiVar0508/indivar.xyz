@@ -1,4 +1,5 @@
-// area.json's text: one tile and one road per line, so a re-bake diffs readably; the flat arrays wrap at a readable width too,
+// area.json's text: one tile and one road per line, so a re-bake diffs readably; the flat arrays wrap at a readable width too
+// (six tank numbers — x, z, roof, tone, i, j — to a row),
 // and so do the sea face's three polylines.
 import type { Area } from '../../src/world/format.ts'
 
@@ -11,10 +12,10 @@ const numbers = (list: number[], perLine: number) => {
 }
 
 export function areaJson(area: Area): string {
-  const { tiles, roads, roadInfo, lamps, median, seaface, ...rest } = area
+  const { tiles, roads, roadInfo, lamps, median, tanks, seaface, ...rest } = area
   const face = Object.entries(seaface)
     .map(([name, line]) => `    ${JSON.stringify(name)}: ${polyline(line as [number, number][])}`)
     .join(',\n')
   return `{\n${Object.entries(rest).map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)},`).join('\n')}\n  "seaface": {\n${face}\n  },\n  "roadInfo": ${numbers(roadInfo, 15)},\n  "lamps": ${numbers(lamps, 8)},
-  "median": ${numbers(median, 6)},\n  "tiles": ${lines(tiles)},\n  "roads": ${lines(roads)}\n}\n`
+  "median": ${numbers(median, 6)},\n  "tanks": ${numbers(tanks, 6)},\n  "tiles": ${lines(tiles)},\n  "roads": ${lines(roads)}\n}\n`
 }

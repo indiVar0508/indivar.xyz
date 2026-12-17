@@ -1,5 +1,6 @@
 // Reads the baked tiles' collision back for what area.json adds: each tile's land mask and each road's carriageway
-// half-width. Its version is the area's own (v6 at M3 RD1 fix 1: `_ST`'s third number is the carriageway's half-width).
+// half-width. Its version is the area's own (v6 at M3 checkpoint 2: `_ST`'s third number is the carriageway's half-width
+// (RD1 fix 1), the buildings' trim attributes and the tanks' tiles (FA1 fix)).
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { decodeCollision, TILE, tileName, type Area } from '../../src/world/format.ts'

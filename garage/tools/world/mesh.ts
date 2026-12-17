@@ -52,7 +52,40 @@ export function merge(meshes: Mesh[]): Mesh {
     for (const k of mesh.indices) indices[i++] = p / 3 + k
     p += mesh.positions.length
   }
-  return { positions, indices, ...(uvs ? { uvs } : {}) }
+  // The buildings' own attributes ride along with their vertices (a tile merges one material's parts).
+  const attrs = (['facade', 'building', 'layout', 'trim'] as const).map((name) => (meshes.some((m) => m[name]) ? new Float32Array(meshes.reduce((n, m) => n + (m[name]?.length ?? 0), 0)) : undefined))
+  const [facade, building, layout, trim] = attrs
+  let [f, b, l, t] = [0, 0, 0, 0]
+  for (const mesh of meshes) {
+    for (const [attribute, value] of [['facade', facade], ['building', building], ['layout', layout], ['trim', trim]] as const) {
+      if (value && !mesh[attribute]) throw new Error(`merge: a mesh has no ${attribute} attributes while another does`)
+    }
+    if (facade && mesh.facade) {
+      facade.set(mesh.facade, f)
+      f += mesh.facade.length
+    }
+    if (building && mesh.building) {
+      building.set(mesh.building, b)
+      b += mesh.building.length
+    }
+    if (layout && mesh.layout) {
+      layout.set(mesh.layout, l)
+      l += mesh.layout.length
+    }
+    if (trim && mesh.trim) {
+      trim.set(mesh.trim, t)
+      t += mesh.trim.length
+    }
+  }
+  return {
+    positions,
+    indices,
+    ...(uvs ? { uvs } : {}),
+    ...(facade ? { facade } : {}),
+    ...(building ? { building } : {}),
+    ...(layout ? { layout } : {}),
+    ...(trim ? { trim } : {}),
+  }
 }
 
 // Flat polygons at height y, facing up. Each must be simple and counter-clockwise; anything else fails the bake,
@@ -108,4 +141,11 @@ export function projectSt(mesh: Mesh, line: Polyline): Mesh {
 }
 
 // The same mesh at another height, for one that is flat.
-export const level = (mesh: Mesh, y: number): Mesh => ({ positions: mesh.positions.map((v, k) => (k % 3 === 1 ? y : v)), indices: mesh.indices })
+export const level = (mesh: Mesh, y: number): Mesh => ({
+  positions: mesh.positions.map((v, k) => (k % 3 === 1 ? y : v)),
+  indices: mesh.indices,
+  facade: mesh.facade,
+  building: mesh.building,
+  layout: mesh.layout,
+  trim: mesh.trim,
+})

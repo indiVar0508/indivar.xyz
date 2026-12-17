@@ -107,15 +107,15 @@ function area3(polygon: number[][]): number {
 }
 
 export function splitByTile(mesh: Mesh): Map<string, Mesh> {
-  const tiles = new Map<string, { positions: number[]; indices: number[]; remap: Map<number, number>; uvs?: number[] }>()
-  const { positions, indices } = mesh
+  const tiles = new Map<string, { positions: number[]; indices: number[]; remap: Map<number, number>; uvs?: number[]; facade: number[]; building: number[]; layout: number[]; trim: number[] }>()
+  const { positions, indices, facade, building, layout, trim } = mesh
   for (let t = 0; t < indices.length; t += 3) {
     const corners = [indices[t], indices[t + 1], indices[t + 2]]
     const x = corners.reduce((sum, i) => sum + positions[i * 3], 0) / 3
     const z = corners.reduce((sum, i) => sum + positions[i * 3 + 2], 0) / 3
     const key = tileName(...tileOf(x, z))
     let tile = tiles.get(key)
-    if (!tile) tiles.set(key, (tile = { positions: [], indices: [], remap: new Map(), ...(mesh.uvs ? { uvs: [] } : {}) }))
+    if (!tile) tiles.set(key, (tile = { positions: [], indices: [], remap: new Map(), ...(mesh.uvs ? { uvs: [] } : {}), facade: [], building: [], layout: [], trim: [] }))
     for (const i of corners) {
       let j = tile.remap.get(i)
       if (j === undefined) {
@@ -123,11 +123,40 @@ export function splitByTile(mesh: Mesh): Map<string, Mesh> {
         tile.remap.set(i, j)
         tile.positions.push(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2])
         if (tile.uvs) tile.uvs.push(mesh.uvs![i * 3], mesh.uvs![i * 3 + 1], mesh.uvs![i * 3 + 2])
+        if (facade) tile.facade.push(facade[i * 3], facade[i * 3 + 1], facade[i * 3 + 2])
+        if (building) tile.building.push(building[i])
+        if (layout) tile.layout.push(layout[i * 4], layout[i * 4 + 1], layout[i * 4 + 2], layout[i * 4 + 3])
+        if (trim) tile.trim.push(trim[i])
       }
       tile.indices.push(j)
     }
   }
-  return new Map([...tiles].map(([key, t]) => [key, { positions: new Float32Array(t.positions), indices: new Uint32Array(t.indices), ...(t.uvs ? { uvs: new Float32Array(t.uvs) } : {}) }]))
+  const meshOf = ({
+    positions,
+    indices,
+    facade: f,
+    building: b,
+    layout: l,
+    trim: t,
+    uvs: u,
+  }: {
+    positions: number[]
+    indices: number[]
+    facade: number[]
+    building: number[]
+    layout: number[]
+    trim: number[]
+    uvs?: number[]
+  }): Mesh => ({
+    positions: new Float32Array(positions),
+    indices: new Uint32Array(indices),
+    ...(u ? { uvs: new Float32Array(u) } : {}),
+    ...(f.length ? { facade: new Float32Array(f) } : {}),
+    ...(b.length ? { building: new Float32Array(b) } : {}),
+    ...(l.length ? { layout: new Float32Array(l) } : {}),
+    ...(t.length ? { trim: new Float32Array(t) } : {}),
+  })
+  return new Map([...tiles].map(([key, t]) => [key, meshOf(t)]))
 }
 
 // Polygons cut along the tile edges, as simple counter-clockwise pieces by tile.
@@ -180,7 +209,7 @@ export async function tileGlb(meshes: Partial<Record<WorldMesh, Mesh>>): Promise
     if (!mesh?.indices.length) continue
     const [r, g, b, roughness] = LOOK[name]
     const material = document.createMaterial(name).setBaseColorFactor([r, g, b, 1]).setRoughnessFactor(roughness).setMetallicFactor(0)
-    const accessor = (type: 'VEC3' | 'SCALAR', array: Float32Array | Uint16Array | Uint32Array) => document.createAccessor().setType(type).setArray(array as TypedArray).setBuffer(buffer)
+    const accessor = (type: 'VEC3' | 'VEC4' | 'SCALAR', array: Float32Array | Uint16Array | Uint32Array) => document.createAccessor().setType(type).setArray(array as TypedArray).setBuffer(buffer)
     const indices = mesh.positions.length / 3 <= 0xffff ? new Uint16Array(mesh.indices) : mesh.indices
     const primitive = document
       .createPrimitive()
@@ -191,9 +220,15 @@ export async function tileGlb(meshes: Partial<Record<WorldMesh, Mesh>>): Promise
     // The surface shader's own coordinates (roadFrame.ts): an application attribute, so meshopt's texture-coordinate
     // quantisation never rounds a joint's metres away (`_ST` reads back as geometry.attributes._st).
     if (mesh.uvs) primitive.setAttribute('_ST', accessor('VEC3', mesh.uvs))
+    // The buildings' facade coordinates, ids, layout and trim codes (buildings.ts, facade.ts): the facade shader's only
+    // inputs, quantized to 16 bits like the positions, so a metre of u is under 2 cm (see meshopt's quantizeGeneric
+    // below). They stay inside [0, 1] because meshopt skips an attribute out of that range.
+    if (mesh.facade) primitive.setAttribute('_FACADE', accessor('VEC3', mesh.facade))
+    if (mesh.building) primitive.setAttribute('_BUILDING', accessor('SCALAR', mesh.building))
+    if (mesh.layout) primitive.setAttribute('_LAYOUT', accessor('VEC4', mesh.layout))
+    if (mesh.trim) primitive.setAttribute('_TRIM', accessor('SCALAR', mesh.trim))
     scene.addChild(document.createNode(name).setMesh(document.createMesh(name).addPrimitive(primitive)))
   }
-  // `_ST` is a generic attribute: 16 bits of it keep a joint's metres to 4 mm across a tile (12 would be 6 cm).
   await document.transform(meshopt({ encoder: MeshoptEncoder, level: 'medium', quantizationVolume: 'scene', quantizePosition: 16, quantizeGeneric: 16 }))
   return io.writeBinary(document)
 }

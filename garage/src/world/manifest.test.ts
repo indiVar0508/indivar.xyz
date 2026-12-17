@@ -19,6 +19,7 @@ const area: Area = {
   roadInfo: [1, 1, 0, 5, 40],
   lamps: [0, 0, 0, 0],
   median: [],
+  tanks: [0, 0, 12, 0, 0, 0],
   seaface: {
     kerb: [
       [0, 0],

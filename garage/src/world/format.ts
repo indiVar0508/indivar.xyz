@@ -20,6 +20,9 @@ export const ROAD_INFO = 5;
 export const LAMPS = 4;
 /** `median` has this many numbers per planted piece: x, z, yaw, kind, width, length (tools/world/median.ts). */
 export const MEDIAN = 6;
+/** `tanks` has this many numbers per rooftop water tank: x, z, the roof it stands on, how weathered its black is (0 to 1),
+ *  and the tile its roof is in (i, j) — so it streams in with the roof under it and never floats on its own. */
+export const TANKS = 6;
 
 /** One road's traffic metadata: `dir` is 1 one-way along its points, 0 two-way; `cls` indexes ROAD_CLASSES; `halfWidth` is the baked carriageway's half-width in decimetres (kerb to kerb, the narrower side, 0 if unknown). */
 export type RoadInfo = { dir: 0 | 1; lanesForward: number; lanesBackward: number; cls: number; halfWidth: number };
@@ -30,7 +33,8 @@ export type Median = { x: number; z: number; yaw: number; kind: number; width: n
 /** The median pieces' kinds, in the order tools/world/median.ts places them. */
 export const MEDIAN_KINDS = ['kerb', 'cluster', 'shrub'] as const;
 
-/** The version of `area.json` this code reads. The file is asked for by it (`area.json?v=6`), so a cached older file isn't paired with newer code. */
+/** The version of `area.json` this code reads. The file is asked for by it (`area.json?v=6`), and so are the tiles
+ *  (`tiles/<name>.glb?v=6`): a cached older file is never paired with newer code. */
 export const AREA_VERSION = 6;
 
 /** Throws a clear error if the loaded area.json is not the version this code reads. */
@@ -62,6 +66,9 @@ export type Area = {
   lamps: number[];
   /** The planted medians' pieces, MEDIAN numbers each: x, z, yaw, kind, width, length. */
   median: number[];
+  /** Rooftop water tanks, TANKS numbers each: x, z, the roof height it stands on, its weather (0 black, 1 grey), and the
+   *  tile (i, j) its roof is in. */
+  tanks: number[];
   /**
    * The classic sea face's cross-section, from Nariman Point north, as [x, z] polylines (tools/world/seaface.ts): the
    * seaward kerb the promenade starts at, the wall's seaward face where the revetment starts and the land ends, and the
@@ -87,6 +94,16 @@ export function lampAt(area: Pick<Area, 'lamps'>, index: number): Lamp {
 export function medianAt(area: Pick<Area, 'median'>, index: number): Median {
   const at = index * MEDIAN;
   return { x: area.median[at], z: area.median[at + 1], yaw: area.median[at + 2], kind: area.median[at + 3], width: area.median[at + 4], length: area.median[at + 5] };
+}
+
+/** A rooftop water tank: its centre in plan, the roof it stands on, how weathered its black is (0 new, 1 grey) and the
+ *  tile (i, j) of the roof triangle under it. */
+export type Tank = { x: number; z: number; y: number; tone: number; tile: [number, number] };
+
+/** One tank from `tanks`. */
+export function tankAt(area: Pick<Area, 'tanks'>, index: number): Tank {
+  const at = index * TANKS;
+  return { x: area.tanks[at], z: area.tanks[at + 1], y: area.tanks[at + 2], tone: area.tanks[at + 3], tile: [area.tanks[at + 4], area.tanks[at + 5]] };
 }
 
 export const tileName = (i: number, j: number): string => `${i}_${j}`;
