@@ -49,9 +49,9 @@ describe('the traffic runner (what the worker runs)', () => {
     for (let i = 0; i < 60; i++) snap = runner.advance(STEP_MS) ?? snap;
     const near = decode(snap).filter((v) => Math.hypot(v.x - sx, v.z - sz) <= 450);
     expect(near.length).toBeGreaterThanOrEqual(10);
-    // Two seconds on, the seeded kaali-peeli has come up alongside by design (sim.test's opening test): a vehicle may
-    // pass the start, but none may sit on it.
-    for (const v of decode(snap)) expect(Math.hypot(v.x - sx, v.z - sz)).toBeGreaterThan(2);
+    // Two seconds on, the seeded kaali-peeli has come up alongside by design (sim.test's opening test): it is still
+    // twenty metres off at this point (TR1fix restores the assertion TR1 relaxed to 2 m; measured 23.976 m here).
+    for (const v of decode(snap)) expect(Math.hypot(v.x - sx, v.z - sz)).toBeGreaterThan(20);
     runner.setTarget(0);
     snap = runner.advance(STEP_MS)!;
     // Thinned out of sight: only what is within 150 m in front of the car may stay, and drives on.

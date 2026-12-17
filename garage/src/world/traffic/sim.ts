@@ -4,9 +4,9 @@
 // the connectors, and vehicles merging into one lane see each other ordered by distance to the merge. One step is
 // O(N) after a per-lane ordering.
 import { forward, ROAD_CLASSES } from '../format';
-import { pointAt, type Lane, type LaneGraph } from './lanes';
+import { CURVE_DECEL, pointAt, type Lane, type LaneGraph } from './lanes';
 import { mulberry32 } from './random';
-import { SIZE } from './sizes';
+import { MODEL_SIZE, modelOf, SIZE } from './sizes';
 
 /** The kinds of traffic vehicle. */
 export type VehicleKind = 'taxi' | 'bus' | 'car';
@@ -65,6 +65,12 @@ const CAR_T = 1.4;
 const BUS_A = 0.8;
 const BUS_T = 1.8;
 const LOOKAHEAD = 30;
+/** The braking deceleration (m/s^2) the speed plan assumes for a limit ahead: gentler than IDM's own, so a vehicle
+ *  slows into a bend instead of arriving at it at the last moment. */
+const PLAN_DECEL = CURVE_DECEL;
+/** The plan keeps a little in hand at the limit itself: IDM approaches a lowered v0 from above, and a bend taken a
+ *  fraction over its curvature limit is exactly what the bend test forbids. */
+const PLAN_MARGIN = 0.92;
 const SPAWN_CLEARANCE = 25;
 const NEXT_LEADER_RANGE = 80;
 const JUNCTION_REQUEST = 12;
@@ -322,8 +328,10 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       if (busLane && rng() < 0.1) kind = 'bus';
       else kind = rng() < 0.55 ? 'taxi' : 'car';
       const variant = Math.floor(rng() * 10);
-      const size = SIZE[kind];
       const id = nextId++;
+      // The model this vehicle will be drawn with decides how much road it takes: the sim keeps the same gap the page's
+      // collider does, so a double-decker is spaced as 10.07 m and a single-decker as 12.05 m (TR1fix, one size table).
+      const size = MODEL_SIZE[modelOf(kind, variant, id)];
       const vehicle: Vehicle = {
         id,
         kind,
@@ -354,7 +362,6 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
    * with room behind it.
    */
   function opening(player: Player): Vehicle | null {
-    const [fx, fz] = forward(player.heading);
     let best: { lane: Lane; s: number; lateral: number } | null = null;
     for (const lane of lanes) {
       if (lane.connector || lane.length < OPENING_BACK + 6) continue;
@@ -364,13 +371,17 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
         const [dx, dz] = [bx - ax, bz - az];
         const span = dx * dx + dz * dz;
         if (span < 1e-9) continue;
-        const t = Math.max(0, Math.min(1, ((player.x - ax) * dx + (player.z - az) * dz) / span));
-        const [px, pz] = [ax + dx * t, az + dz * t];
-        const lateral = Math.hypot(px - player.x, pz - player.z);
+        const length = Math.sqrt(span);
+        const [tx, tz] = [dx / length, dz / length];
+        // The player has to be *beside* this stretch of the lane: its foot on the segment, not past either end.
+        const along = (player.x - ax) * tx + (player.z - az) * tz;
+        if (along < 0 || along > length) continue;
+        // And a lane's width across it, measured across the lane's own line (its normal), not radially from the player:
+        // radial distance read a lane's *end* near the player as an adjacent lane and seeded the opening taxi nearly in
+        // the player's own lane (0.28 m across at the start; the review measured 0.70 m between the bodies).
+        const lateral = Math.abs((player.x - ax) * tz - (player.z - az) * tx);
         if (lateral < OPENING_LATERAL.min || lateral > OPENING_LATERAL.max) continue;
-        // The player must be beside the lane, not far up or down it.
-        if (Math.abs((px - player.x) * fx + (pz - player.z) * fz) > 6) continue;
-        const s = lane.lengths[i / 2]! + Math.sqrt(span) * t;
+        const s = lane.lengths[i / 2]! + along;
         if (s < OPENING_BACK + 2 || lane.length - s < 2) continue;
         if (best && lateral >= best.lateral) continue;
         const heading = pointAt(lane, s).yaw;
@@ -397,9 +408,9 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       s: back,
       // Faster than the lane's traffic (but not absurdly), so it comes up alongside even if the player drives off at once.
       speed: Math.min(16, best.lane.speed * OPENING_SPEED),
-      // Its own collider is sized from MODEL_SIZE when the page places it; these are the sim's spacing envelope.
-      length: SIZE.taxi.length,
-      width: SIZE.taxi.width,
+      // Its own collider is sized from MODEL_SIZE when the page places it, and so is the spacing it keeps.
+      length: MODEL_SIZE.taxi.length,
+      width: MODEL_SIZE.taxi.width,
       x: at.x,
       z: at.z,
       yaw: at.yaw,
@@ -420,26 +431,36 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
 
   const distanceTo = (vehicle: Vehicle, player: Player): number => Math.hypot(vehicle.x - player.x, vehicle.z - player.z);
 
-  /** The lowest limit over the next LOOKAHEAD metres of the vehicle's actual route, connectors included. */
+  /**
+   * The speed the vehicle may hold now, from the limits on the next LOOKAHEAD metres of its actual route (connectors
+   * included): a limit `v` `d` m ahead allows `sqrt(v^2 + 2 * PLAN_DECEL * d)` here (with a margin at the limit
+   * itself), so a vehicle brakes into a bend
+   * over a braking distance. Applying the lowest limit of the whole lookahead at once (TR1's bug) made a car crawl the
+   * last 30 m before a 2 m turning connector at the turn's own 0.4 m/s, and the queue that piled up behind it read as
+   * gridlock once the buses were their real length.
+   */
   function limitAhead(laneId: number, s: number, next: number): number {
     let best = Infinity;
-    let remaining = LOOKAHEAD;
+    let reach = 0;
     let cur = laneId;
     let at = s;
     let hop = next;
     let guard = 0;
-    while (remaining > 1e-6 && cur >= 0 && guard++ < 10) {
+    while (reach < LOOKAHEAD && cur >= 0 && guard++ < 10) {
       const lane = lanes[cur];
-      const end = Math.min(lane.length, at + remaining);
       const lengths = lane.lengths;
       let k = 0;
       while (k + 1 < lengths.length && lengths[k + 1] < at - 1e-6) k++;
-      for (; k < lengths.length && lengths[k] <= end + 1e-6; k++) {
-        if (lane.limit[k] < best) best = lane.limit[k];
+      for (; k < lengths.length; k++) {
+        const distance = reach + Math.max(0, lengths[k]! - at);
+        if (distance > LOOKAHEAD) break;
+        const limit = lane.limit[k]! * PLAN_MARGIN;
+        const allowed = Math.sqrt(limit * limit + 2 * PLAN_DECEL * distance);
+        if (allowed < best) best = allowed;
       }
-      const used = end - at;
-      remaining -= used;
-      if (end < lane.length || used <= 1e-9) break;
+      const toEnd = lane.length - at;
+      if (toEnd <= 1e-9) break;
+      reach += toEnd;
       cur = hop;
       at = 0;
       if (cur < 0) break;

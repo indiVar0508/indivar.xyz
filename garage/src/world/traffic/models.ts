@@ -9,10 +9,10 @@
 import { BufferAttribute, BufferGeometry, Color, CylinderGeometry, Float32BufferAttribute } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { VehicleKind } from './sim';
-import type { ModelName } from './sizes';
+import { modelOf, type ModelName } from './sizes';
 
 export type { ModelName, Size } from './sizes';
-export { MASS, MODEL_SIZE, SIZE } from './sizes';
+export { MASS, MODEL_NAMES, MODEL_SIZE, SIZE } from './sizes';
 
 /** Triangles a near model may have: the spec's 1,200–1,800 for a taxi and 2,500–3,500 for a bus, held to a car's 1,500. */
 export const TRIANGLE_LIMIT: Record<ModelName, number> = {
@@ -57,8 +57,8 @@ export function lookOf(kind: VehicleKind, variant: number, id: number): Look {
   const key = ((kind === 'taxi' ? 0 : kind === 'bus' ? 1 : 2) * 4 + shape) * 64 + variant;
   let look = looks.get(key);
   if (!look) {
-    const model: ModelName =
-      kind === 'car' ? (['hatchback', 'sedan', 'suv'] as const)[shape]! : kind === 'bus' ? (variant % 4 === 3 ? 'decker' : 'bus') : 'taxi';
+    // The shape comes from the one table the sim sizes vehicles by (sizes.ts): drawing and spacing cannot disagree.
+    const model: ModelName = modelOf(kind, variant, id);
     const colour = kind === 'car' ? PALETTE[variant % PALETTE.length]! : WHITE;
     const c = new Color(colour);
     look = { model, colour, rgb: [c.r, c.g, c.b] };
