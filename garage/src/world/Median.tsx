@@ -13,19 +13,27 @@
 // them reads as bushes with a broken, uneven top. Three greens carry the bed, and about one cluster in nine is a
 // bougainvillea: the same green mass, with four magenta-pink flower lobes on its top and out over one side.
 
-import { BoxGeometry, Color, Float32BufferAttribute, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshLambertMaterial, Sphere, Vector3, type BufferGeometry } from 'three';
+import { Color, Float32BufferAttribute, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshLambertMaterial, Sphere, Vector3, type BufferGeometry } from 'three';
 import { useLayoutEffect, useMemo } from 'react';
+import { useCutoff } from './Cutoffs';
 import { MEDIAN, medianAt, TILE } from './format';
-import { BOUGAINVILLEA, FOLIAGE, KERB_PAINT, colourOf, flowerColour, hash, treeColours } from './medianLook';
-import { ashokaGeometry, flowerGeometry, palmGeometry, shrubGeometry } from './medianShapes';
+import { awayAt, boundsAt, boundsOf, frameView, haze, type Bounds } from './haze';
+import { BOUGAINVILLEA, FOLIAGE, colourOf, flowerColour, hash, kerbPaint, treeColours } from './medianLook';
+import { ashokaGeometry, flowerGeometry, kerbGeometry, palmGeometry, shrubGeometry } from './medianShapes';
 
 /** A block of the grid the pieces are bucketed by: two tiles a side, as the lamps' posts are (a draw call a block). */
 const BLOCK = TILE * 2;
 const blockOf = (x: number, z: number): string => `${Math.floor(x / BLOCK)}_${Math.floor(z / BLOCK)}`;
-/** What a piece is drawn as: a kerb block, the bed's foliage, a bougainvillea's green mass and its flowers, or a tree. */
-type Drawn = 'kerb' | 'foliage' | 'bough' | 'flower' | 'palm' | 'ashoka';
+/**
+ * What a piece is drawn as: a kerb block, the bed's foliage, a bougainvillea's flower lobes, or a tree. A bougainvillea is the
+ * bed's own green shrub with its flowers over it (two instances, the green one in the foliage bucket beside the clusters), so
+ * its green mass costs no draw and no geometry of its own.
+ */
+type Drawn = 'kerb' | 'foliage' | 'flower' | 'palm' | 'ashoka';
 /** Which kinds are which drawn part (the bake's kinds, in MEDIAN_KINDS order: kerb, cluster, shrub, bougainvillea, palm, ashoka). */
-const DRAWN: readonly Drawn[] = ['kerb', 'foliage', 'foliage', 'bough', 'palm', 'ashoka'];
+const DRAWN: readonly Drawn[] = ['kerb', 'foliage', 'foliage', 'foliage', 'palm', 'ashoka'];
+/** A kerb block's painted height (m): the block is a box a metre long, the paint over its two sides and its top. */
+const KERB_HEIGHT = 0.18;
 /** A tree's own height (m) as its geometry is built: the instance's scale is the baked height over this. */
 const TREE_BUILT = { palm: 4.9, ashoka: 4.4 } as const;
 
@@ -41,11 +49,9 @@ export function Median({ pieces }: { pieces: number[] }) {
       geometry.setAttribute('color', new Float32BufferAttribute(new Float32Array(count * 3).fill(1), 3));
       return geometry;
     };
-    const box = white(new BoxGeometry(1, 1, 1));
     const geometry: Record<Drawn, BufferGeometry> = {
-      kerb: box,
+      kerb: white(kerbGeometry()),
       foliage: shrubGeometry(),
-      bough: shrubGeometry(),
       flower: flowerGeometry(),
       palm: palmGeometry(),
       ashoka: ashokaGeometry(),
@@ -62,7 +68,8 @@ export function Median({ pieces }: { pieces: number[] }) {
       const drawn = DRAWN[piece.kind] ?? 'foliage';
       const block = blockOf(piece.x, piece.z);
       add(`${block}:${drawn}`, drawn, i);
-      if (drawn === 'bough') add(`${block}:flower`, 'flower', i, true);
+      // A bougainvillea's flowers ride on its green mass: the same instance's place and size, drawn a second time.
+      if (piece.kind === 3) add(`${block}:flower`, 'flower', i, true);
     }
     const meshes = [...buckets].map(([key, { drawn, indices, flowers }]) => {
       const mesh = new InstancedMesh(geometry[drawn], material, indices.length);
@@ -86,11 +93,11 @@ export function Median({ pieces }: { pieces: number[] }) {
       indices.forEach((index, n) => {
         const piece = medianAt({ median: pieces }, index);
         if (drawn === 'kerb') {
-          // Alternating blocks along the strip: a metre each, black and dusty yellow. The block's own place decides,
-          // so both edges of a station are the same colour.
-          const colour = Math.round((piece.x + piece.z) / 1.02) % 2 === 0 ? KERB_PAINT.yellow : KERB_PAINT.black;
-          scale.set(piece.width, 0.18, piece.length);
-          matrix.makeRotationY(piece.yaw).scale(scale).setPosition(piece.x, 0.09, piece.z);
+          // Alternating blocks along the strip: a metre each, black and dusty yellow, read from the bake's own station, so
+          // both edges of a station are the same colour and a dropped block cannot flip the ones after it (medianLook.ts).
+          const colour = kerbPaint(piece.station);
+          scale.set(piece.width, KERB_HEIGHT, piece.length);
+          matrix.makeRotationY(piece.yaw).scale(scale).setPosition(piece.x, KERB_HEIGHT / 2, piece.z);
           mesh.instanceColor!.setXYZ(n, new Color(colour).r, new Color(colour).g, new Color(colour).b);
         } else if (drawn === 'palm' || drawn === 'ashoka') {
           // A tree: its own height (4.6-7.4 m) over the height its geometry is built at, a slight width jitter, and its
@@ -103,8 +110,8 @@ export function Median({ pieces }: { pieces: number[] }) {
           mesh.instanceColor!.setXYZ(n, shade, shade, shade);
         } else {
           // A shrub: three overlapping lobes, its own height and squash, sunk a few centimetres into the bed so the tops are
-          // uneven and no flat rim shows. A shrub piece (kind 2) is a size up; a bougainvillea (kind 3) is the same mass with
-          // its flowers over it.
+          // uneven and no flat rim shows. A shrub piece (kind 2) is a size up; a bougainvillea (kind 3) is the same mass in
+          // the bougainvillea's own greens, with its flowers over it.
           const seed = piece.x * 0.37 + piece.z * 0.61 + index * 0.017;
           const tall = piece.kind === 2 ? FOLIAGE.shrub : 1;
           const height = (FOLIAGE.height[0] + (FOLIAGE.height[1] - FOLIAGE.height[0]) * hash(seed * 5.9)) * tall;
@@ -112,21 +119,33 @@ export function Median({ pieces }: { pieces: number[] }) {
           const lift = flowers ? height * 0.03 : 0;
           scale.set(piece.width * (flowers ? 1.04 : 1), height * squash, piece.length * (flowers ? 1.04 : 1));
           matrix.makeRotationY(piece.yaw).scale(scale).setPosition(piece.x, (height * squash) / 2 - 0.06 + lift, piece.z);
-          const colour = flowers ? flowerColour(piece, index) : drawn === 'bough' ? colourOf({ ...piece, kind: 3 }, index) : colourOf(piece, index);
+          const colour = flowers ? flowerColour(piece, index) : colourOf(piece, index);
           mesh.instanceColor!.setXYZ(n, colour.r, colour.g, colour.b);
         }
         mesh.setMatrixAt(n, matrix);
       });
       mesh.instanceMatrix.needsUpdate = true;
       mesh.instanceColor!.needsUpdate = true;
-      return mesh;
+      return { mesh, bounds: boundsOf(mesh), hidden: false };
     });
-    return { material, geometries: Object.values(geometry), meshes };
+    return { material, geometries: [...new Set(Object.values(geometry))], pieces: meshes };
   }, [pieces, count]);
+
+  // The bed's own distance cutoff, as the tiles', the stone's and the lamps' (haze.ts): past the preset's detail range — 450 m
+  // at night, the fog's 80% by day — a shrub is a pixel and a kerb block is less, and the night's 3.5 km view would otherwise
+  // draw every median in the city. The band's hysteresis is per block, so a camera rocking at the range cannot pop.
+  useCutoff((camera) => {
+    const view = frameView(camera);
+    for (const piece of parts.pieces) {
+      const away = awayAt(boundsAt(piece.bounds, haze, view), piece.hidden);
+      piece.hidden = away;
+      piece.mesh.visible = !away;
+    }
+  });
 
   useLayoutEffect(
     () => () => {
-      for (const mesh of parts.meshes) mesh.dispose();
+      for (const { mesh } of parts.pieces) mesh.dispose();
       for (const geometry of parts.geometries) geometry.dispose();
       parts.material.dispose();
     },
@@ -135,8 +154,8 @@ export function Median({ pieces }: { pieces: number[] }) {
 
   if (!count) return null;
   return (
-    <group>
-      {parts.meshes.map((mesh, index) => (
+    <group name="median">
+      {parts.pieces.map(({ mesh }, index) => (
         <primitive key={index} object={mesh} />
       ))}
     </group>

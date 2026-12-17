@@ -9,6 +9,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { MEDIAN, type Area } from '../../src/world/format.ts'
 import { LANE_WIDTH } from '../../src/world/lane.ts'
 import { CONCRETE_LOOK, kerbDistanceOf } from '../../src/world/surfaceMaterial.ts'
+import { KERB_PAINT, kerbPaint } from '../../src/world/medianLook.ts'
 import { buildingWalls } from './buildings.ts'
 import { MEDIAN_KINDS, MEDIAN_MAX, MEDIAN_MIN, medians, medianPieces } from './median.ts'
 import { readOsm, type Osm } from './osm.ts'
@@ -296,13 +297,42 @@ describe('the committed area file', () => {
   it('carries the median at MEDIAN numbers a piece, each with a finite place and a known kind', () => {
     expect(baked.median.length).toBeGreaterThan(0)
     for (let i = 0; i < baked.median.length; i += MEDIAN) {
-      const [x, z, yaw, kind, width, length] = baked.median.slice(i, i + MEDIAN)
-      expect([x, z, yaw, kind, width, length].every(Number.isFinite)).toBe(true)
+      const [x, z, yaw, kind, width, length, station] = baked.median.slice(i, i + MEDIAN)
+      expect([x, z, yaw, kind, width, length, station].every(Number.isFinite)).toBe(true)
       expect(kind).toBeGreaterThanOrEqual(0)
       expect(kind).toBeLessThan(MEDIAN_KINDS.length)
       expect(width).toBeGreaterThan(0.1)
       expect(length).toBeGreaterThan(0.1)
+      expect(station).toBeGreaterThanOrEqual(0)
     }
+  })
+
+  // Review item 7 of the checkpoint-2 merge: the paint was read off `x + z`, so the first station's two edges disagreed and
+  // its first three blocks along one edge were all black. The colour now comes from the bake's longitudinal station, which
+  // both edges of a station share and which no filtered-off block can shift.
+  it('paints its kerb blocks black and yellow from the bake’s station, both edges of a station the same', () => {
+    const byStation = new Map<number, Set<number>>()
+    for (let i = 0; i < baked.median.length; i += MEDIAN) {
+      const [kind, station] = [baked.median[i + 3], baked.median[i + 6]]
+      if (kind !== 0) continue
+      const paints = byStation.get(station!) ?? new Set<number>()
+      paints.add(kerbPaint(station!))
+      byStation.set(station!, paints)
+    }
+    // Every strip numbers its own stations from 0, so all ten-ish strips' blocks share the same alternating metres.
+    expect(byStation.size).toBeGreaterThan(400)
+    for (const [station, paints] of byStation) expect([...paints], `station ${station}`).toHaveLength(1)
+    // Station by station along every strip at once: a metre black, a metre dusty yellow, no two in a row the same.
+    const stations = [...byStation.keys()].sort((a, b) => a - b)
+    let pairs = 0
+    for (let n = 1; n < stations.length; n++) {
+      if (stations[n] !== stations[n - 1]! + 1) continue
+      pairs++
+      const [before, here] = [kerbPaint(stations[n - 1]!), kerbPaint(stations[n]!)]
+      expect(here, `station ${stations[n]}`).not.toBe(before)
+    }
+    expect(pairs).toBeGreaterThan(500)
+    console.log(`kerb paint: ${stations.length} stations painted, ${pairs} consecutive pairs alternating, ${[...byStation.values()].filter((paints) => [...paints][0] === KERB_PAINT.yellow).length} yellow stations`)
   })
 
   it('keeps the median off the carriageway and near the sea-side chain', () => {

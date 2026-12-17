@@ -217,7 +217,7 @@ const baked = {
   roads: centrelines.map((line) => line.map(([x, z]): [number, number] => [round(x), round(z)])),
   roadInfo: roads.graph.edges.flatMap((edge) => [edge.dir, edge.lanesForward, edge.lanesBackward, edge.cls]),
   lamps: lamps.flatMap((lamp) => [round(lamp.x, 1), round(lamp.z, 1), round(lamp.yaw), lamp.kind]),
-  median: planted.flatMap((piece) => [round(piece.x, 1), round(piece.z, 1), round(piece.yaw, 3), piece.kind, round(piece.width, 2), round(piece.length, 2)]),
+  median: planted.flatMap((piece) => [round(piece.x, 1), round(piece.z, 1), round(piece.yaw, 3), piece.kind, round(piece.width, 2), round(piece.length, 2), round(piece.station, 1)]),
   people: peopleRows(crowd),
   street: streetRows(streetFurniture(promenade, promenade.length)),
   tanks: buildings.tanks.flatMap((tank) => {

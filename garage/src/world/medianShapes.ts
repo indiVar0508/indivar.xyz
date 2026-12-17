@@ -7,7 +7,7 @@
 // green blobs. A tree's geometry carries its own bark and crown colours, so one instanced draw is a whole palm.
 //
 // Triangles: a cluster of three lobes is 60, the flower lobes 80, a palm 150, an ashoka 120 (the brief's ≤ 300 for a tree).
-import { BufferGeometry, Color } from 'three'
+import { BufferGeometry, Color, Float32BufferAttribute } from 'three'
 import { blob, box, mergePainted, paintBy, rod, type Vec } from './lowpoly'
 import { BOUGAINVILLEA, FOLIAGE, TREE, hash } from './medianLook'
 
@@ -43,9 +43,8 @@ export function flowerGeometry(): BufferGeometry {
     [0.5, 0.74, 0.02],
     [-0.16, 0.86, -0.16],
     [0.3, 0.98, -0.1],
-    [0.46, 0.62, 0.18],
   ]
-  const merged = mergePainted(lobes.map((at, i) => [blob(0.5, at, i === 1 || i === 4 ? [0.4, 0.36, 0.4] : [0.34, 0.3, 0.34]), 1] as [BufferGeometry, number]))
+  const merged = mergePainted(lobes.map((at, i) => [blob(0.5, at, i === 1 ? [0.4, 0.36, 0.4] : [0.34, 0.3, 0.34]), 1] as [BufferGeometry, number]))
   paintBy(merged, (x, y, z) => {
     const value = 0.72 + 0.45 * Math.min(1, Math.max(0, (y - BOUGAINVILLEA.rise) / 0.7)) + mottle(x, y, z) * 0.12
     return [value, value, value]
@@ -102,4 +101,26 @@ export function ashokaGeometry(): BufferGeometry {
     [blob(0.42, [0.02, 4.3, 0.02], [0.95, 1.1, 0.95]), deep],
   ]
   return mergePainted(parts)
+}
+
+/** A kerb block's paint, as the world draws it: a unit box a metre long (the instance's scale is its width, its painted
+ *  height and its length), with only the three faces a driver can see — its two long sides and its top. Its underside is
+ *  inside the median's bed and its ends are inside its neighbours, so drawing them is 6 triangles nobody can see: the two
+ *  kerbs of a strip are thousands of instances, and this halves their cost. */
+export function kerbGeometry(): BufferGeometry {
+  const [lo, hi] = [-0.5, 0.5]
+  // Four corners a face, wound anticlockwise as seen from the side the face looks at: two triangles each.
+  const quad = (a: Vec, b: Vec, c: Vec, d: Vec): Vec[] => [a, b, c, a, c, d]
+  const positions = [
+    // The +x side.
+    ...quad([hi, lo, lo], [hi, hi, hi], [hi, lo, hi], [hi, hi, lo]),
+    // The -x side.
+    ...quad([lo, lo, hi], [lo, hi, lo], [lo, lo, lo], [lo, hi, hi]),
+    // The top.
+    ...quad([lo, hi, lo], [lo, hi, hi], [hi, hi, hi], [hi, hi, lo]),
+  ]
+  const geometry = new BufferGeometry()
+  geometry.setAttribute('position', new Float32BufferAttribute(positions.flat(), 3))
+  geometry.computeVertexNormals()
+  return geometry
 }

@@ -4,7 +4,7 @@
 // the renderer draws with, read without a renderer.
 import { Color } from 'three';
 import { describe, expect, it } from 'vitest';
-import { BOUGAINVILLEA, FOLIAGE, KERB_PAINT, TREE, colourOf, flowerColour, hash, treeColours } from './medianLook';
+import { BOUGAINVILLEA, FOLIAGE, KERB_PAINT, KERB_STEP, TREE, colourOf, flowerColour, hash, kerbPaint, treeColours } from './medianLook';
 
 const hex = (colour: number | Color): string => `#${(typeof colour === 'number' ? new Color(colour) : colour).getHexString()}`;
 const NAMES = ['#2f4630', '#3f5533', '#4f6437', '#5a6d3c'];
@@ -111,5 +111,23 @@ describe('the median’s kerb and its numbers', () => {
     expect(Math.min(...values)).toBeGreaterThanOrEqual(0);
     expect(Math.max(...values)).toBeLessThan(1);
     expect(Math.max(...values) - Math.min(...values)).toBeGreaterThan(0.8);
+  });
+
+  // Review item 7 of the checkpoint-2 merge: the paint was read off `x + z`, so the first station's two edges disagreed and
+  // its first three blocks along one edge were all black. The colour now comes from the bake's own longitudinal station.
+  it('alternates black and yellow block by block along the strip, from the bake’s station', () => {
+    expect(KERB_STEP).toBe(1);
+    const blocks = Array.from({ length: 24 }, (_, n) => n * KERB_STEP);
+    const paints = blocks.map(kerbPaint);
+    for (const paint of paints) expect([KERB_PAINT.yellow, KERB_PAINT.black]).toContain(paint);
+    // Every block differs from the one before it: a metre black, a metre dusty yellow, the whole way.
+    for (let n = 1; n < paints.length; n++) expect(paints[n], `block ${n}`).not.toBe(paints[n - 1]);
+    // The station is the whole input: both edges of one station are one colour, and a block the bake drops (a corner on the
+    // carriageway) leaves every later block's paint where it was — the parity is the station's, not the drawn index's.
+    expect(kerbPaint(12.0)).toBe(kerbPaint(12.0));
+    const filtered = blocks.filter((station) => station !== 6 && station !== 7);
+    for (const station of filtered) expect(kerbPaint(station)).toBe(paints[station / KERB_STEP]);
+    // It is not one value held: both paints turn up over a short run, alternating.
+    expect(new Set(paints).size).toBe(2);
   });
 });

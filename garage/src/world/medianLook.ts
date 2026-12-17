@@ -46,6 +46,20 @@ export const TREE = {
 /** The black-and-yellow kerb blocks' paint (sRGB): the same dusty yellow the pavement kerbs are painted (surfaceMaterial.ts). */
 export const KERB_PAINT = { yellow: 0xc7a448, black: 0x222222 } as const;
 
+/** The step between kerb blocks along a strip (m): the bake lays one a metre (tools/world/median.ts's kerb loop). */
+export const KERB_STEP = 1;
+
+/**
+ * The paint of the kerb block at `station` metres along its median strip (sRGB): one block a metre, dusty yellow then black.
+ * The colour is a function of the bake's own longitudinal station and nothing else, which matters twice over: both edges of
+ * one station are the same colour (they share the station), and a block the bake drops because a corner would stand on the
+ * carriageway cannot shift the parity of every block after it (an index in the drawn array would). RD1's original read the
+ * colour off `x + z`, which failed on the first station and wherever the strip curved away from the diagonal.
+ */
+export function kerbPaint(station: number): number {
+  return Math.floor(station / KERB_STEP + 0.5) % 2 === 0 ? KERB_PAINT.yellow : KERB_PAINT.black;
+}
+
 /** A number in 0..1 from a seed, the same every frame (and on every machine). */
 export function hash(seed: number): number {
   const v = Math.sin(seed * 12.9898) * 43758.5453;

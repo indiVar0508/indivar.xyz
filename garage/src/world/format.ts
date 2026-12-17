@@ -18,8 +18,8 @@ export const ROAD_CLASSES = ['motorway', 'primary', 'secondary', 'tertiary', 're
 export const ROAD_INFO = 5;
 /** `lamps` has this many numbers per lamp: x, z, yaw, kind. */
 export const LAMPS = 4;
-/** `median` has this many numbers per planted piece: x, z, yaw, kind, width, length (tools/world/median.ts). */
-export const MEDIAN = 6;
+/** `median` has this many numbers per planted piece: x, z, yaw, kind, width, length, station (tools/world/median.ts). */
+export const MEDIAN = 7;
 /** `people` has this many numbers per person on the promenade (tools/world/people.ts): x, z, y, yaw, pose, height, build,
  *  the upper garment's sRGB hex, the lower's, the skin's, the station along the sea face's kerb line, the lateral from it,
  *  and the signed speed (m/s; walkers and joggers move along the station). */
@@ -41,8 +41,9 @@ export const STREET_KINDS = ['bench', 'bin'] as const;
 export type RoadInfo = { dir: 0 | 1; lanesForward: number; lanesBackward: number; cls: number; halfWidth: number };
 /** A street lamp: `yaw` is the direction its arm points, toward the road, as `forward(yaw)`; `kind` is 0 necklace, 1 median, 2 major road, 3 minor road. */
 export type Lamp = { x: number; z: number; yaw: number; kind: number };
-/** One piece of a planted median: `kind` indexes MEDIAN_KINDS (median.ts); `width` is across the median and `length` along it. */
-export type Median = { x: number; z: number; yaw: number; kind: number; width: number; length: number };
+/** One piece of a planted median: `kind` indexes MEDIAN_KINDS (median.ts); `width` is across the median and `length` along
+ *  it; `station` is its own place along its strip (m), which the kerb's paint alternates by. */
+export type Median = { x: number; z: number; yaw: number; kind: number; width: number; length: number; station: number };
 /** The median pieces' kinds, in the order tools/world/median.ts places them: the painted kerb blocks, the foliage clusters,
  *  the taller shrubs, the bougainvillea (a green shrub under magenta flower lobes), the palms and the narrow ashoka trees. */
 export const MEDIAN_KINDS = ['kerb', 'cluster', 'shrub', 'bougainvillea', 'palm', 'ashoka'] as const;
@@ -84,7 +85,7 @@ export type Area = {
   roadInfo: number[];
   /** Street lamps, LAMPS numbers each: x, z, yaw toward the road, and kind. */
   lamps: number[];
-  /** The planted medians' pieces, MEDIAN numbers each: x, z, yaw, kind, width, length. */
+  /** The planted medians' pieces, MEDIAN numbers each: x, z, yaw, kind, width, length, station. */
   median: number[];
   /** The promenade's people, PERSON numbers each (tools/world/people.ts): where they stand, what they wear, which way they
    *  face and, for a walker, where they walk. */
@@ -118,7 +119,7 @@ export function lampAt(area: Pick<Area, 'lamps'>, index: number): Lamp {
 /** One median piece from `median`. */
 export function medianAt(area: Pick<Area, 'median'>, index: number): Median {
   const at = index * MEDIAN;
-  return { x: area.median[at], z: area.median[at + 1], yaw: area.median[at + 2], kind: area.median[at + 3], width: area.median[at + 4], length: area.median[at + 5] };
+  return { x: area.median[at], z: area.median[at + 1], yaw: area.median[at + 2], kind: area.median[at + 3], width: area.median[at + 4], length: area.median[at + 5], station: area.median[at + 6] };
 }
 
 /** One person from `people`. */

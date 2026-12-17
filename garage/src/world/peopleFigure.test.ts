@@ -1,9 +1,10 @@
 // The people's and the median's built geometry (M3 PE1): the figures' triangle counts and their three parts, the furniture,
 // and the shrubs and trees the median draws. No renderer: the geometries are just buffers, counted here.
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { BufferGeometry } from 'three'
 import { FIGURE_HEIGHT, furnitureParts, figureParts } from './peopleFigure'
-import { ashokaGeometry, flowerGeometry, palmGeometry, shrubGeometry } from './medianShapes'
+import { crowdMaterial, peopleGeometries, releasePeopleModels } from './People'
+import { ashokaGeometry, flowerGeometry, kerbGeometry, palmGeometry, shrubGeometry } from './medianShapes'
 import { BOUGAINVILLEA, FOLIAGE } from './medianLook'
 
 const triangles = (geometry: BufferGeometry): number => (geometry.index ? geometry.index.count : geometry.getAttribute('position').count) / 3
@@ -86,8 +87,7 @@ describe('the promenade’s furniture', () => {
   })
 })
 
-describe('the median’s shapes', () => {
-  it('makes a cluster of three overlapping lobes, shaded base-dark to top-light', () => {
+describe('the median’s shapes', () => {  it('makes a cluster of three overlapping lobes, shaded base-dark to top-light', () => {
     const shrub = shrubGeometry()
     expect(triangles(shrub)).toBe(60)
     const box = bounds(shrub)
@@ -109,8 +109,28 @@ describe('the median’s shapes', () => {
     expect(box.max.y).toBeGreaterThan(1.1)
     expect(box.max.x).toBeGreaterThan(0.6)
     expect(box.min.x).toBeGreaterThan(-0.4)
-    expect(triangles(flowers)).toBe(100)
+    expect(triangles(flowers)).toBe(80)
     expect(BOUGAINVILLEA.side).toBeGreaterThan(0.2)
+  })
+
+  it('makes a kerb block of the three faces a driver sees: its two long sides and its top', () => {
+    const kerb = kerbGeometry()
+    // Six triangles where a closed box would be twelve: the underside sits in the bed and the ends in the neighbours.
+    expect(triangles(kerb)).toBe(6)
+    const box = bounds(kerb)
+    expect(box.min.toArray()).toEqual([-0.5, -0.5, -0.5])
+    expect(box.max.toArray()).toEqual([0.5, 0.5, 0.5])
+    // The normals point out of the paint: up on the top, sideways on the sides, and never down.
+    const normal = kerb.getAttribute('normal')
+    const normals = Array.from({ length: normal.count }, (_, i) => [normal.getX(i), normal.getY(i), normal.getZ(i)])
+    expect(normals.every(([x, y, z]) => Math.abs(x) > 0.99 || Math.abs(y) > 0.99 || Math.abs(z) > 0.99)).toBe(true)
+    expect(normals.some(([, y]) => y > 0.99)).toBe(true)
+    expect(normals.filter(([, y]) => y > 0.99).length).toBe(6)
+    expect(normals.some(([x]) => x > 0.99)).toBe(true)
+    expect(normals.some(([x]) => x < -0.99)).toBe(true)
+    // Nothing points down or along the strip: a painted block shows no underside and no ends.
+    expect(normals.some(([, y]) => y < -0.99)).toBe(false)
+    expect(normals.some(([, , z]) => Math.abs(z) > 0.01)).toBe(false)
   })
 
   it('makes a palm and an ashoka of at most 300 triangles each, tall enough to read above the bed', () => {
@@ -126,5 +146,25 @@ describe('the median’s shapes', () => {
       expect(Math.max(box.max.x - box.min.x, box.max.z - box.min.z), name).toBeGreaterThan(1.4)
       console.log(`${name}: ${triangles(geometry)} triangles, ${(box.max.y - box.min.y).toFixed(1)} m tall, ${(box.max.x - box.min.x).toFixed(1)} m across`)
     }
+  })
+})
+
+describe('releasePeopleModels', () => {
+  // The figures and their one material are made once for the page and shared by every block: a renderer that drew them hangs
+  // a 'dispose' listener on each, so without this every closed world's renderer, and its WebGL context, stays alive
+  // (leak.spec — the same trap the tetrapods' stone and the roof tanks were in).
+  it('frees the page’s figures and material when a world closes, and keeps them for the next world', () => {
+    const { poses, bench, bin } = peopleGeometries()
+    const parts = [...poses.flatMap((parts) => Object.values(parts)), bench, bin, crowdMaterial()]
+    const freed = parts.map((part) => {
+      const listener = vi.fn()
+      part.addEventListener('dispose', listener)
+      return listener
+    })
+    releasePeopleModels()
+    for (const listener of freed) expect(listener).toHaveBeenCalledTimes(1)
+    // Nothing is lost: the next world's renderer uploads the same arrays again.
+    expect(peopleGeometries().poses[1]!.top.getAttribute('position').count).toBeGreaterThan(0)
+    expect(crowdMaterial().vertexColors).toBe(true)
   })
 })
