@@ -165,7 +165,8 @@ export const SHORE_FIELD_GLSL = /* glsl */ `
   float shoreDistance(vec2 q) {
     vec2 d = q - uFieldOrigin.xy;
     vec2 uv = vec2(dot(d, uFieldOrigin.zw), dot(d, vec2(-uFieldOrigin.w, uFieldOrigin.z))) / uFieldTexel;
-    float v = texture2D(uFieldMap, (uv + 0.5) / uFieldSize).r;
+    // uv is in texels; the hardware's bilinear fetch already puts texel i's centre at (i + 0.5) / size: nothing is added.
+    float v = texture2D(uFieldMap, uv / uFieldSize).r;
     return v * v * ${SHORE_FIELD_MAX.toFixed(1)};
   }
 `

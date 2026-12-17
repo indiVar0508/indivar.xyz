@@ -46,3 +46,14 @@ export function setShoreField(shore: readonly Point2[], kerb: readonly Point2[])
   shoreUniforms.uFieldReady.value = 1
   return built
 }
+
+/**
+ * Frees the field's map when the world closes (Area.tsx): three hangs a 'dispose' listener on a texture it uploads, so a map
+ * that outlives its world keeps that world's renderer, and its WebGL context, alive (leak.spec). The next area bakes its
+ * own; until then the shaders read no field.
+ */
+export function releaseShoreField(): void {
+  shoreUniforms.uFieldMap.value?.dispose()
+  shoreUniforms.uFieldMap.value = null
+  shoreUniforms.uFieldReady.value = 0
+}
