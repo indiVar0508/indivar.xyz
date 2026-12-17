@@ -40,6 +40,7 @@ import { DEFAULT_START, findSpawn } from './world/spawn.ts'
 import { TETRAPOD_ARM } from '../src/world/tetrapod.ts'
 import { areaJson } from './world/areaJson.ts'
 import { measured } from './world/measure.ts'
+import { packed } from './world/packed.ts'
 import { clipByTile, clipToTiles, splitByTile, tileGlb } from './world/tiles.ts'
 import { BARRIER_THICKNESS, faces, offset, portalWalls, SEA_WALL_THICKNESS, slab, WALL_HEIGHT } from './world/walls.ts'
 
@@ -169,10 +170,13 @@ for (const [key, part] of clipByTile(face.wallCollision)) tile(key).walls.push(p
 rmSync(join(OUT, 'tiles'), { recursive: true, force: true })
 mkdirSync(join(OUT, 'tiles'), { recursive: true })
 // The tetrapods: one file a tile, the units whose centres are in it, and the count in area.json's tile entry.
+// The tetrapods: one file a tile, the units whose centres are in it, and the count in area.json's tile entry. Every file
+// below is written gzipped (LD1, src/world/packed.ts): the bytes in area.json's tile entries are the SERVED ones.
 const tetrapods = tetrapodsByTile(face.tetrapods)
-const tetrapodBytes = new Map(tetrapods.map(({ key, bytes }) => [key, bytes.byteLength]))
+const tetrapodFiles = new Map(tetrapods.map(({ key, bytes }) => [key, packed(bytes)]))
+const tetrapodBytes = new Map([...tetrapodFiles].map(([key, bytes]) => [key, bytes.byteLength]))
 const tetrapodCounts = new Map(tetrapods.map(({ key, count }) => [key, count]))
-for (const { key, bytes } of tetrapods) writeFileSync(join(OUT, 'tiles', `${key}.tet`), bytes)
+for (const [key, bytes] of tetrapodFiles) writeFileSync(join(OUT, 'tiles', `${key}.tet`), bytes)
 const entries: Omit<Area['tiles'][number], 'land'>[] = []
 let collisionTriangles = 0
 const byMaterial: Partial<Record<WorldMesh, number>> = {}
@@ -182,13 +186,14 @@ for (const [i, j] of keys) {
   const merged = Object.fromEntries(Object.entries(meshes).map(([name, parts]) => [name, merge(parts)])) as Partial<Record<WorldMesh, Mesh>>
   const glb = await tileGlb(merged)
   const collision = { ground: triangleList(merge(ground)), kerbs: triangleList(merge(kerbs)), walls: triangleList(merge(sides)) }
-  const col = encodeCollision(collision)
-  writeFileSync(join(OUT, 'tiles', `${i}_${j}.glb`), glb)
-  writeFileSync(join(OUT, 'tiles', `${i}_${j}.col`), new Uint8Array(col))
+  const col = packed(new Uint8Array(encodeCollision(collision)))
+  const glbFile = packed(glb)
+  writeFileSync(join(OUT, 'tiles', `${i}_${j}.glb`), glbFile)
+  writeFileSync(join(OUT, 'tiles', `${i}_${j}.col`), col)
   for (const [name, mesh] of Object.entries(merged) as [WorldMesh, Mesh][]) byMaterial[name] = (byMaterial[name] ?? 0) + mesh.indices.length / 3
   const triangles = Object.values(merged).reduce((sum, mesh) => sum + mesh.indices.length / 3, 0)
   const name = `${i}_${j}`
-  entries.push({ i, j, triangles, bytes: glb.byteLength + col.byteLength + (tetrapodBytes.get(name) ?? 0), tetrapods: tetrapodCounts.get(name) ?? 0 })
+  entries.push({ i, j, triangles, bytes: glbFile.byteLength + col.byteLength + (tetrapodBytes.get(name) ?? 0), tetrapods: tetrapodCounts.get(name) ?? 0 })
   collisionTriangles += (collision.ground.length + collision.kerbs.length + collision.walls.length) / 9
 }
 
@@ -199,7 +204,7 @@ const edge = Array.from({ length: 101 }, (_, k) => k / 100).flatMap((t) => {
 })
 const lines = (line: [number, number][]) => line.map(([x, z]): [number, number] => [round(x, 1), round(z, 1)])
 const baked = {
-  version: 6 as const,
+  version: 7 as const,
   tile: TILE,
   bounds: {
     minX: round(Math.min(...edge.map((p) => p[0]))),
@@ -234,15 +239,16 @@ for (const d of [-HALF_CAR, 0, HALF_CAR]) {
 }
 areaFile.spawn = { position: [round(sx, 3), spawn.position[1], round(sz, 3)], heading: round(spawn.heading, 4) }
 const json = areaJson(areaFile)
-writeFileSync(join(OUT, 'area.json'), json)
+const areaFileBytes = packed(json)
+writeFileSync(join(OUT, 'area.json'), areaFileBytes)
 
 const MB = 1024 * 1024
-const total = entries.reduce((sum, t) => sum + t.bytes, 0) + Buffer.byteLength(json)
+const total = entries.reduce((sum, t) => sum + t.bytes, 0) + areaFileBytes.byteLength
 const triangles = entries.reduce((sum, t) => sum + t.triangles, 0)
 const biggest = entries.reduce((a, b) => (b.bytes > a.bytes ? b : a))
 const densest = entries.reduce((a, b) => (b.triangles > a.triangles ? b : a))
 const [lat, lon] = proj.toLatLon(sx, sz)
-console.log(`${entries.length} tiles, ${(total / MB).toFixed(2)} MB in all (area.json ${(Buffer.byteLength(json) / 1024).toFixed(0)} KB)`)
+console.log(`${entries.length} tiles, ${(total / MB).toFixed(2)} MB in all, gzipped as served (area.json ${(areaFileBytes.byteLength / 1024).toFixed(0)} KB)`)
 console.log(`${triangles} triangles drawn, ${collisionTriangles} for collision`)
 console.log(`drawn by material: ${Object.entries(byMaterial).map(([name, n]) => `${name} ${n}`).join(', ')}`)
 console.log(`largest tile ${biggest.i}_${biggest.j}: ${(biggest.bytes / MB).toFixed(2)} MB; most triangles ${densest.i}_${densest.j}: ${densest.triangles}`)

@@ -25,7 +25,7 @@
 
 import earcut from 'earcut'
 import { clipRing } from './clip.ts'
-import { FACADE_PACK, PALETTE_CYCLE, encodeLayout, layoutOf, type Layout } from '../../src/world/facade.ts'
+import { FACADE_PACK, PALETTE_CYCLE, layoutOf, packLayout, type Layout } from '../../src/world/facade.ts'
 import { TILE, tileName } from '../../src/world/format.ts'
 import type { Osm, OsmWay, Tags } from './osm.ts'
 import { area as signedArea, checkRing, contains, distanceToSegment, lengthInside, untangle, type Point, type Polygon, type Polyline } from './polygon.ts'
@@ -41,13 +41,15 @@ export interface Mesh {
   facade?: Float32Array
   /** Each vertex's building id, [0, 1): a hash of the OSM id, so one building keeps its palette and its window rhythm. */
   building?: Float32Array
-  /** Each vertex's layout, four per vertex and packed into [0, 1): the bay pitch, the bays in a flat's group, the
-   *  balcony cadence and the palette with the style fraction (facade.ts's encodeLayout). The bake writes it so the
-   *  shader never hashes a building's identity for its layout, and the trim is built on the same numbers. */
+  /** Each vertex's layout, one packed integer per vertex (facade.ts's packLayout): the bay pitch, the bays in a flat's
+   *  group, the layout index, the cadence, the painted-fin flag and the palette, in 24 bits. The bake writes it so the
+   *  shader never hashes a building's identity for its layout, and the trim is built on the same numbers (LD1: four
+   *  16-bit floats a vertex became one number, exact in the float32 the shader's attribute is). */
   layout?: Float32Array
-  /** Each vertex's trim code (0 wall, see TRIM_CODE): 0.5 for the lightened slabs and chajjas, 1 for the rails and fins.
-   *  A nonzero code skips the window grid: the geometry itself is the detail (windows.ts). */
-  trim?: Float32Array
+  /** Each vertex's trim code (see TRIM_CODE): 0 wall, 128 the lightened slabs and chajjas, 255 the rails and fins. A
+   *  nonzero code skips the window grid: the geometry itself is the detail (windows.ts). One normalized byte a vertex
+   *  (LD1), so the shader reads it in 0–1. */
+  trim?: Uint8Array
 }
 
 /** A rooftop water tank: its centre in plan, the height it stands at, how weathered its black is (0 new, 1 grey), and the
@@ -120,7 +122,7 @@ export function extrudeBuildings(osm: Osm, proj: Projection, roads: Polyline[], 
   for (const { outer, holes, height: h, id } of list) {
     const key = buildingId(id)
     const layout = layoutOf(key, palettes.get(id) ?? 0)
-    const values = encodeLayout(layout)
+    const values = packLayout(layout)
     for (const ring of [outer, ...holes]) {
       // u is metres along the wall, accumulated round the whole ring; an edge is split where u would wrap (ringEdges), so
       // a wall quad never interpolates its u backwards and the window rhythm never restarts at a corner.
@@ -133,7 +135,7 @@ export function extrudeBuildings(osm: Osm, proj: Projection, roads: Polyline[], 
         walls.facade.push(u0, v0, vh, u1, v0, vh, u1, vh, vh, u0, vh, vh)
         for (let k = 0; k < 4; k++) {
           walls.building.push(key)
-          walls.layout.push(...values)
+          walls.layout.push(values)
           walls.trim.push(0)
         }
       }
@@ -156,7 +158,7 @@ export function extrudeBuildings(osm: Osm, proj: Projection, roads: Polyline[], 
     ...(facade?.length ? { facade: new Float32Array(facade) } : {}),
     ...(building?.length ? { building: new Float32Array(building) } : {}),
     ...(layout?.length ? { layout: new Float32Array(layout) } : {}),
-    ...(trim?.length ? { trim: new Float32Array(trim) } : {}),
+    ...(trim?.length ? { trim: new Uint8Array(trim) } : {}),
   })
   return { walls: mergeMeshes([mesh(walls), ...trimMeshes]), roofs: mesh(roofs), tanks }
 }
@@ -166,10 +168,12 @@ function mergeMeshes(meshes: Mesh[]): Mesh {
   const positions = meshes.reduce((n, m) => n + m.positions.length, 0)
   const indices = meshes.reduce((n, m) => n + m.indices.length, 0)
   const out: Mesh = { positions: new Float32Array(positions), indices: new Uint32Array(indices) }
-  const [facade, building, layout, trim] = (['facade', 'building', 'layout', 'trim'] as const).map((name) => {
-    const total = meshes.reduce((n, m) => n + (m[name]?.length ?? 0), 0)
-    return total ? new Float32Array(total) : undefined
-  })
+  // Each attribute keeps its own element type (LD1: the layout is a 32-bit integer, the trim a byte).
+  const total = (name: 'facade' | 'building' | 'layout' | 'trim') => meshes.reduce((n, m) => n + (m[name]?.length ?? 0), 0)
+  const facade = total('facade') ? new Float32Array(total('facade')) : undefined
+  const building = total('building') ? new Float32Array(total('building')) : undefined
+  const layout = total('layout') ? new Float32Array(total('layout')) : undefined
+  const trim = total('trim') ? new Uint8Array(total('trim')) : undefined
   let [p, i, f, b, l, t] = [0, 0, 0, 0, 0, 0]
   for (const m of meshes) {
     out.positions.set(m.positions, p)

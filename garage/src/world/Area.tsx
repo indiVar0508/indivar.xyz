@@ -22,6 +22,8 @@ import { Median } from './Median';
 import { lightWindows } from './windows';
 import { AREA_VERSION, LAMPS, TANKS, checkAreaVersion, decodeCollision, TILE, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
 import { pinWorldView, setWorldViewKey, type WorldView } from './worldView';
+import { inflate, inflateText } from './packed';
+import { startPageEngine } from './pageEngine';
 import { decodeLand, standIn } from './land';
 import { loadEvent } from './loadMarks';
 import { areaQa, noFailed, noQueue, watchTile } from './qa';
@@ -144,16 +146,17 @@ function loadTile(name: string, stones: number): Promise<Tile> {
   let load = tileLoads.get(name);
   if (!load) {
     load = tracked(async (signal) => {
+      // Each file is served gzipped (src/world/packed.ts): inflated here, so the parser sees the bake's own bytes.
       const [glb, bytes, tet] = await Promise.all([
-        fetched(`${ROOT}tiles/${name}.glb?v=${AREA_VERSION}`, signal).then((r) => r.arrayBuffer()),
-        fetched(`${ROOT}tiles/${name}.col?v=${AREA_VERSION}`, signal).then((r) => r.arrayBuffer()),
+        fetched(`${ROOT}tiles/${name}.glb?v=${AREA_VERSION}`, signal).then((r) => r.arrayBuffer()).then((body) => inflate(body, `${name}.glb`)),
+        fetched(`${ROOT}tiles/${name}.col?v=${AREA_VERSION}`, signal).then((r) => r.arrayBuffer()).then((body) => inflate(body, `${name}.col`)),
         // The preview server answers an unknown path with the page itself, so the content type, not the status, says
         // whether this is the stone file: a page where a TDP1 was asked for is a failed load like any other.
         stones === 0
           ? new ArrayBuffer(0)
           : fetched(`${ROOT}tiles/${name}.tet?v=${AREA_VERSION}`, signal).then((r) => {
               if ((r.headers.get('content-type') ?? '').includes('html')) throw new Error(`${ROOT}tiles/${name}.tet: the server answered with a page, not stone`);
-              return r.arrayBuffer();
+              return r.arrayBuffer().then((body) => inflate(body, `${name}.tet`));
             }),
       ]);
       const gltf = await loader.parseAsync(glb, `${ROOT}tiles/`);
@@ -179,7 +182,8 @@ function loadTile(name: string, stones: number): Promise<Tile> {
 let areaJson: Promise<AreaFile> | null = null;
 function loadAreaJson(): Promise<AreaFile> {
   areaJson ??= tracked(async (signal) => {
-    const file = (await (await fetched(`${ROOT}area.json?v=${AREA_VERSION}`, signal)).json()) as AreaFile;
+    const response = await fetched(`${ROOT}area.json?v=${AREA_VERSION}`, signal);
+    const file = JSON.parse(await inflateText(await response.arrayBuffer(), 'area.json')) as AreaFile;
     checkAreaVersion(file);
     // S2's QA-only start override, applied here so everything below follows the candidate: the near and ready sets and the
     // start camera (above), the car's spawn (DriveWorld) and the traffic, which seeds around the car. Without `?start=`
@@ -223,6 +227,9 @@ export async function spawnTile(): Promise<Tile> {
 /** area.json, and the tiles ready for this view: the aspect and fog tier of the moment the world opens. */
 let newest = 0;
 async function load(aspect: number, view: string, tier: FogTier): Promise<LoadedArea> {
+  // The page's p60 engine starts with the area (LD1, checkpoint 1's package B): its wasm loads and instantiates while the
+  // tiles come in, instead of behind them with the car's rig. It is the same cached load the car awaits.
+  void startPageEngine();
   const generation = ++newest;
   const token = counter.begin();
   const area = await counter.count(token, loadAreaJson());

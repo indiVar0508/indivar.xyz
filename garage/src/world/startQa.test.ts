@@ -8,8 +8,9 @@ import { describe, expect, it } from 'vitest'
 import { roadInfoOf, type Area } from './format'
 import { LANE_WIDTH, measuredLane } from './lane'
 import { poseOf, startById, started, STARTS, type StartCandidate } from './startQa'
+import { readPackedBuffer, readPackedJson } from '../../tools/world/packed.ts'
 
-const area: Area = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../public/world/mumbai/area.json'), 'utf8'))
+const area: Area = readPackedJson(resolve(import.meta.dirname, '../../public/world/mumbai/area.json'))
 /** The traffic's own lane width on the bare area: a 4.2 m half-width draws the three lanes in to 2.65 m each. */
 const BARE_LANE = measuredLane(4.2, true, 3, 0, 'outer').width
 

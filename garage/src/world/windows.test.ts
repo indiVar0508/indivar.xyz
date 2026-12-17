@@ -29,7 +29,8 @@ it("declares the attributes the tile's GLB writes, and adds no loop to the fragm
   const { shader } = patched();
   expect(shader.vertexShader).toContain('attribute vec3 _facade;');
   expect(shader.vertexShader).toContain('attribute float _building;');
-  expect(shader.vertexShader).toContain('attribute vec4 _layout;');
+  // LD1: one packed integer an vertex (23 bits of layout, exact in the float the attribute reads as).
+  expect(shader.vertexShader).toContain('attribute float _layout;');
   expect(shader.vertexShader).toContain('attribute float _trim;');
   expect(shader.fragmentShader).toContain('vFacade');
   expect(shader.fragmentShader).toContain('vLayout');
@@ -87,9 +88,11 @@ it('costs at most six hashes a fragment, and fades its fine detail by both deriv
   for (const detail of ['frame * fadeFine', 'sillLine * open * inBay * fadeFine', 'streak * (1.0 - ground) * fadeMid', 'fract(v * 5.0)) * fadeFine']) {
     expect(fragment).toContain(detail);
   }
-  // The per-building layout is read from the attribute, never hashed here.
-  expect(fragment).toContain('vLayout.x');
-  expect(fragment).toContain('vLayout.w');
+  // The per-building layout is read from the attribute's one integer, never hashed here (LD1).
+  expect(fragment).toContain('mod(vLayout, 16384.0)');
+  expect(fragment).toContain('mod(floor(vLayout / 65536.0), 8.0)');
+  // The palette is the vertex half's (bits 21–23), so no fragment pays for it.
+  expect(fragment).not.toContain('2097152.0');
 });
 
 it('draws glass: a bright pane, a Fresnel sky reflection, a light frame and curtains in a quarter of the bays', () => {
@@ -108,7 +111,8 @@ it('draws glass: a bright pane, a Fresnel sky reflection, a light frame and curt
   expect(fragment).toContain('step(bayKey, 0.25)');
   expect(fragment).toContain('0.4 + 0.3 * fract(bayKey * 7.13)');
   // The building's own colour is worked out once per vertex, not once per pixel.
-  expect(vertex).toContain("PALETTE[int(clamp(floor(packed), 0.0, 6.0))]");
+  expect(vertex).toContain("PALETTE[int(clamp(palette, 0.0, 6.0))]");
+  expect(vertex).toContain('mod(floor(_layout / 2097152.0), 8.0)');
 });
 
 it('keeps the night lit windows, takes its ground floor from the layout, and adds no golden warmth', () => {
@@ -123,6 +127,6 @@ it('keeps the night lit windows, takes its ground floor from the layout, and add
   // No extra golden-hour warmth: the palette is the wall's own colour at every preset.
   expect(fragment).not.toContain('golden');
   // The real trim's two codes skip the grid and lighten the wall by 8 %.
-  expect(fragment).toContain('vTrim > 0.25');
-  expect(fragment).toContain('vTrim < 0.75 ? 1.08 : 1.0');
+  expect(fragment).toContain('vTrim > 0.5');
+  expect(fragment).toContain('vTrim < 1.5 ? 1.08 : 1.0');
 });

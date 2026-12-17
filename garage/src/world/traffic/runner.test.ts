@@ -5,8 +5,9 @@ import type { Area } from '../format';
 import { buildLanes } from './lanes';
 import { createRunner, STEP_MS } from './runner';
 import { answersOf, decode } from './snapshot';
+import { readPackedBuffer, readPackedJson } from '../../../tools/world/packed.ts'
 
-const area: Area = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../../public/world/mumbai/area.json'), 'utf8'));
+const area: Area = readPackedJson(resolve(import.meta.dirname, '../../../public/world/mumbai/area.json'));
 const graph = buildLanes(area.roads, area.roadInfo);
 const [sx, , sz] = area.spawn.position;
 const player = { x: sx, z: sz, heading: area.spawn.heading, speed: 0 };

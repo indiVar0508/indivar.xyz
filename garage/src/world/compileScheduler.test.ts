@@ -163,6 +163,30 @@ describe('the compile scheduler', () => {
     expect(uploads).toEqual(['t1', 't2']);
   });
 
+  it('uploads a texture queued behind programs that have no room, in that same frame (LD1)', async () => {
+    // One link at a time (limit 1): the first frame fills the one slot with `p`, and `q` is reported next in the source.
+    // A texture queued after both used to be skipped with them (`break`), waiting for a frame of its own; it is not a
+    // link and never waits on the program room.
+    const { scheduler, renderer, frames, uploads } = build(() => [program('p', 'car'), program('q', 'world'), texture('t1')], true, () => true, 1);
+    scheduler.start();
+    frames.frame();
+    expect(renderer.calls).toEqual(['p']);
+    expect(renderer.textures).toEqual(['t1']);
+    // `p` is still outstanding: nothing more links, and the upload still went.
+    frames.frame();
+    expect(renderer.calls).toEqual(['p']);
+    expect(renderer.textures).toEqual(['t1']);
+    // And the slot is still the links' own: once `p` finishes, `q` links on the next frame as it always did.
+    renderer.pending[0]!.resolve();
+    await flush();
+    expect(uploads).toEqual(['t1']);
+    for (let i = 0; i < 3 && renderer.calls.length < 2; i++) {
+      frames.frame();
+      await flush();
+    }
+    expect(renderer.calls).toEqual(['p', 'q']);
+  });
+
   it('never compiles the same key twice, however often the source reports it', async () => {
     let round = 0;
     const { scheduler, renderer, frames } = build(() => (round++ < 4 ? [program('a', 'world'), program('a', 'world'), program('b', 'world')] : []), false);

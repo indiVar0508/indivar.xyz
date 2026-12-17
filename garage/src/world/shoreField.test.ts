@@ -6,9 +6,10 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { buildShoreField, decodeShore, distanceToLine, encodeShore, sampleShoreField, SHORE_FIELD_MAX, shoreFieldFrame, type Point2 } from './shoreField'
 import type { Area } from './format'
+import { readPackedBuffer, readPackedJson } from '../../tools/world/packed.ts'
 
 const ROOT = resolve(import.meta.dirname, '../../public/world/mumbai')
-const area: Area = JSON.parse(readFileSync(resolve(ROOT, 'area.json'), 'utf8'))
+const area: Area = readPackedJson(resolve(ROOT, 'area.json'))
 const shore = area.seaface.revetment as Point2[]
 const kerb = area.seaface.kerb as Point2[]
 

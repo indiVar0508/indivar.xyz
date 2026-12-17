@@ -33,11 +33,12 @@ export type Median = { x: number; z: number; yaw: number; kind: number; width: n
 /** The median pieces' kinds, in the order tools/world/median.ts places them. */
 export const MEDIAN_KINDS = ['kerb', 'cluster', 'shrub'] as const;
 
-/** The version of `area.json` this code reads. The file is asked for by it (`area.json?v=6`), and so are the tiles
- *  (`tiles/<name>.glb?v=6`, `.col`, `.tet`): a cached older file is never paired with newer code. Version 6 (M3
+/** The version of `area.json` this code reads. The file is asked for by it (`area.json?v=7`), and so are the tiles
+ *  (`tiles/<name>.glb?v=7`, `.col`, `.tet`): a cached older file is never paired with newer code. Version 6 (M3
  *  checkpoint 2) has the road's surface coordinates, the buildings' facade attributes and trim, the median, the rooftop
- *  tanks and each tile's tetrapod count (its `.tet` file). */
-export const AREA_VERSION = 6;
+ *  tanks and each tile's tetrapod count (its `.tet` file). Version 7 (LD1) serves every world file gzipped
+ *  (src/world/packed.ts). */
+export const AREA_VERSION = 7;
 
 /** Throws a clear error if the loaded area.json is not the version this code reads. */
 export function checkAreaVersion(file: { version?: unknown }): void {
@@ -48,7 +49,7 @@ export function checkAreaVersion(file: { version?: unknown }): void {
 
 /** `area.json`. */
 export type Area = {
-  version: 6;
+  version: 7;
   tile: typeof TILE;
   /** The bake area's extent. */
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };

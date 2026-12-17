@@ -87,27 +87,40 @@ export const windowOf = (style: number): (typeof WINDOWS)[number] => WINDOWS[lay
 export const groupWidth = (layout: Pick<Layout, 'pitch' | 'groupBays'>): number => layout.groupBays * layout.pitch + PIER
 
 /**
- * The four numbers the bake writes as `_LAYOUT` for a building, all inside [0, 1) so meshopt keeps 16 bits of them:
- * pitch as a share of its range, the group's bays, the balconies' cadence, and the palette index over the style's
- * fraction. `decodeLayout` (the shader's own arithmetic) reads them back.
+ * The one integer the bake writes as `_LAYOUT` for a building (LD1): the per-building constants are the same at every
+ * vertex of a building, so four 16-bit floats were 8 bytes a vertex for values one building has once. Twenty-three bits
+ * carry all of them, and 23 bits is exact in a float32, which is what the shader's attribute arrives as:
+ *
+ *   bits  0–13  bay pitch, 1/16384 of its range: 37 µm a step, so a wall's bays drift under 1 cm over 150 m
+ *   bits 14–15  bays in a flat's group, 2 to 4
+ *   bits 16–18  the layout index (which of WINDOWS the style picked)
+ *   bit  19     the balconies' cadence (2 or 3 groups): the bake's alone, the shader does not read it
+ *   bit  20     whether the building gets the painted stairwell fin (`style > 0.55`, as it was)
+ *   bits 21–23  the palette index, 0 to 6
+ *
+ * `unpackLayout` reads it back for tests and tools; the shader does the same arithmetic in windows.ts (its mod/floor
+ * decoding is this function, line for line).
  */
-export function encodeLayout({ pitch, groupBays, balconyEvery, style, palette }: Layout): [number, number, number, number] {
-  return [
-    (pitch - BAY_PITCH.min) / BAY_PITCH.range,
-    (groupBays - GROUP_BAYS[0]) / (GROUP_BAYS[GROUP_BAYS.length - 1]! - GROUP_BAYS[0]!),
-    balconyEvery - BALCONY_EVERY[0],
-    (palette + style) / 8,
-  ]
+export function packLayout({ pitch, groupBays, balconyEvery, style, palette }: Layout): number {
+  const pitchBits = Math.round(((pitch - BAY_PITCH.min) / BAY_PITCH.range) * 16383)
+  const baysBits = groupBays - GROUP_BAYS[0]
+  const layoutBits = layoutIndex(style)
+  const cadenceBits = balconyEvery - BALCONY_EVERY[0]
+  const finBits = style > 0.55 ? 1 : 0
+  return (pitchBits | (baysBits << 14) | (layoutBits << 16) | (cadenceBits << 19) | (finBits << 20) | (palette << 21)) >>> 0
 }
 
-/** What `encodeLayout`'s numbers stand for: pitch, bays per group, cadence, palette index and style. */
-export function decodeLayout([pitch, bays, every, packed]: [number, number, number, number]): Layout {
-  const w = packed * 8
-  return {
-    pitch: BAY_PITCH.min + BAY_PITCH.range * pitch,
-    groupBays: Math.round(GROUP_BAYS[0] + (GROUP_BAYS[GROUP_BAYS.length - 1]! - GROUP_BAYS[0]!) * bays),
-    balconyEvery: BALCONY_EVERY[0] + Math.round(every),
-    style: w - Math.floor(w),
-    palette: Math.floor(w),
-  }
+/** What `packLayout`'s integer stands for. `style` is the middle of the band the layout index picked. */
+export function unpackLayout(bits: number): Layout {
+  const pitch = BAY_PITCH.min + BAY_PITCH.range * ((bits & 0x3fff) / 16383)
+  const groupBays = GROUP_BAYS[0]! + ((bits >>> 14) & 3)
+  const layout = (bits >>> 16) & 7
+  const balconyEvery = BALCONY_EVERY[0]! + ((bits >>> 19) & 1)
+  const palette = (bits >>> 21) & 7
+  // The style the index came from is anywhere in its band; its middle is what the shader's `style` variable was for.
+  const style = Math.min(0.999, (layout + 0.5) / LAYOUTS)
+  return { pitch, groupBays, balconyEvery, style, palette }
 }
+
+/** Whether the layout's building has the painted stairwell fin (bit 20). */
+export const hasFin = (bits: number): boolean => ((bits >>> 20) & 1) === 1

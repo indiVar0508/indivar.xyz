@@ -225,13 +225,15 @@ export function createCompileScheduler(options: CompileSchedulerOptions): Compil
       }
     }
     // Up to k distinct programs outstanding at once; one a frame when the extension is missing. Textures are always one
-    // a frame, and may share a frame with the links' poll.
+    // a frame, and may share a frame with the links' poll — and a texture is never held back by the program room (LD1):
+    // the loop used to stop at the first program it had no room for, so an upload queued behind one waited for a later
+    // frame, though the upload itself costs one call and never adds to the outstanding links.
     let launchedPrograms = 0;
     let launchedTexture = false;
     const room = limit - outstanding;
     for (const work of unique) {
       if (work.kind === 'program') {
-        if (launchedPrograms >= room) break;
+        if (launchedPrograms >= room) continue;
         launch(work);
         launchedPrograms += 1;
         if (failed) return;

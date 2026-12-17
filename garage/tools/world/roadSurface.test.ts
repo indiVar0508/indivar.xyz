@@ -5,6 +5,7 @@
 // Built from the committed snapshot, as the bake builds it (roads.ts takes osm2streets a few seconds).
 import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
+import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { MEDIAN, type Area } from '../../src/world/format.ts'
 import { LANE_WIDTH } from '../../src/world/lane.ts'
@@ -17,9 +18,10 @@ import { coverage, distanceToSegment, type Point } from './polygon.ts'
 import { roadCoords, type RoadPlace } from './roadFrame.ts'
 import { buildRoads, type Roads } from './roads.ts'
 import { seaSideChain, pointAlong, seawardAt, type Chain } from './seaface.ts'
+import { readPackedBuffer, readPackedJson } from './packed.ts'
 
 const SNAPSHOT = new URL('../../world/mumbai/osm/marine-drive-2026-11-28.osm.gz', import.meta.url)
-const baked: Area = JSON.parse(readFileSync(new URL('../../public/world/mumbai/area.json', import.meta.url), 'utf8'));
+const baked: Area = readPackedJson(fileURLToPath(new URL('../../public/world/mumbai/area.json', import.meta.url)));
 
 let osm: Osm
 let proj: Projection

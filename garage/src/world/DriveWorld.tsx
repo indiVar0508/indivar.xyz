@@ -4,14 +4,14 @@ import { Suspense, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef
 import { ACESFilmicToneMapping, Object3D, type Group } from 'three';
 import { audio } from '../audio/controller';
 import { engineLive } from '../audio/engineSound';
-import { DRIVE_IO, instantiateP60, P60_CONSTANT, p60Bytes } from '../engine/p60';
+import { DRIVE_IO, P60_CONSTANT } from '../engine/p60';
 import { FastShaders, ReleaseDfgLut } from '../dfgLut';
 import { QA, pointLights } from '../qa';
 import type { Quality } from '../state/quality';
 import { abortLoads, Area, area, resetStreamFailures, setReadyTier, useArea, useAreaFile, useStreamFailures, type Focus } from './Area';
 import { unpinWorldView, useWorldView } from './worldView';
 import { shiftPulses } from './qa';
-import { cached } from './cached';
+import { pageEngine } from './pageEngine';
 import { Car, DrivePhysics, type CarHandle } from './Car';
 import { WATER_LEVEL } from './format';
 import { detailPolicy, OCEAN_SIZE, fogTierFor, setHaze } from './haze';
@@ -72,9 +72,6 @@ function clockOf(hours: number): { time: string } {
 /** The headlights' brightness and reach (m). Their light doesn't fall off with distance inside the reach, so the road
  *  under the bumper camera isn't a glare and the road ahead isn't dark. */
 const HEADLIGHT = { intensity: 3, reach: 70 };
-
-/** The page's own p60.wasm, which runs the car while driving (spec §6.3): one instance a page, started afresh by each car. */
-const pageEngine = cached(() => p60Bytes().then(instantiateP60));
 
 /** A world opening tries again what failed to load for the last one. */
 function retryLoads() {

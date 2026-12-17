@@ -9,9 +9,10 @@ import { readyReach } from './haze';
 import { DAY_FOG, presetFor } from './sky/presets';
 import { openingTiles, startCamera, TILE_SPILL } from './startView';
 import { nearSet } from './streaming';
+import { readPackedBuffer, readPackedJson } from '../../tools/world/packed.ts'
 
 const ROOT = resolve(import.meta.dirname, '../../public/world/mumbai');
-const area: Area = JSON.parse(readFileSync(resolve(ROOT, 'area.json'), 'utf8'));
+const area: Area = readPackedJson(resolve(ROOT, 'area.json'));
 const near = nearSet(area.tiles, [area.spawn.position[0], area.spawn.position[2]], 300, TILE).map(({ i, j }) => tileName(i, j));
 const opening = (tier: 'desktop' | 'phone', aspect: number) => openingTiles(area.tiles, startCamera(area.spawn, aspect, 0.25), readyReach(tier)).map(({ i, j }) => tileName(i, j));
 

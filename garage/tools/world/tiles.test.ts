@@ -2,6 +2,7 @@ import { NodeIO } from '@gltf-transform/core'
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions'
 import { MeshoptDecoder } from 'meshoptimizer'
 import { describe, expect, it } from 'vitest'
+import { BAY_PITCH, packLayout } from '../../src/world/facade.ts'
 import { area, type Polygon } from './polygon.ts'
 import { clipByTile, clipToTiles, splitByTile, tileGlb } from './tiles.ts'
 
@@ -137,13 +138,14 @@ describe('tileGlb', () => {
   })
 
   it("writes the layout and the trim code, so the shader draws the grid the trim is built on", async () => {
-    // One wall vertex with a layout (pitch, bays, cadence, palette + style) and one trim vertex (a 0.5 slab code).
+    // One wall vertex with a packed layout (LD1: one integer) and one trim vertex (a 1, a tint slab's code).
+    const packed = packLayout({ pitch: BAY_PITCH.min + BAY_PITCH.range / 2, groupBays: 3, balconyEvery: 3, style: 0.7, palette: 3 });
     const walls = {
       ...mesh([0, 0, 0, 3, 0, 0, 0, 0, 3], [0, 1, 2]),
       facade: new Float32Array([0, 0, 12 / 256, 3 / 1024, 0, 12 / 256, 0, 12 / 256, 12 / 256]),
       building: new Float32Array([0.375, 0.375, 0.375]),
-      layout: new Float32Array([0.5, 0, 0.5, (3 + 0.25) / 8, 0.5, 0, 0.5, (3 + 0.25) / 8, 0.5, 0, 0.5, (3 + 0.25) / 8]),
-      trim: new Float32Array([0, 0.5, 1]),
+      layout: new Float32Array([packed, packed, packed]),
+      trim: new Uint8Array([0, 128, 255]),
     }
     const glb = await tileGlb({ building: walls })
     await MeshoptDecoder.ready
@@ -154,19 +156,20 @@ describe('tileGlb', () => {
     const trim = prim.getAttribute('_TRIM')!
     expect(layout).not.toBeNull()
     expect(trim).not.toBeNull()
-    expect(layout.getNormalized()).toBe(true)
+    // LD1: the layout is one float a vertex (an integer's 24 bits, exact in a float32 — three binds an integer-typed
+    // attribute with vertexAttribIPointer, which a `float` shader input rejects), the trim one normalized byte.
+    expect(layout.getComponentType()).toBe(5126) // FLOAT
+    expect(trim.getComponentType()).toBe(5121) // UNSIGNED_BYTE
     expect(trim.getNormalized()).toBe(true)
-    const values = Array.from({ length: layout.getCount() }, (_, i) => layout.getElement(i, []))
-    for (const four of values) {
-      expect(four[0]!).toBeCloseTo(0.5, 3)
-      expect(four[1]!).toBeCloseTo(0, 3)
-      expect(four[2]!).toBeCloseTo(0.5, 3)
-      expect(four[3]!).toBeCloseTo((3 + 0.25) / 8, 3)
-    }
+    expect(prim.getAttribute('_LAYOUT')!.getType()).toBe('SCALAR')
+    const values = Array.from({ length: layout.getCount() }, (_, i) => layout.getElement(i, [])[0]!)
+    for (const value of values) expect(value).toBe(packed)
     const codes = Array.from({ length: trim.getCount() }, (_, i) => trim.getElement(i, [])[0]!)
-    expect(codes[0]!).toBeCloseTo(0, 3)
-    expect(codes[1]!).toBeCloseTo(0.5, 3)
-    expect(codes[2]!).toBeCloseTo(1, 3)
+    // Normalized, so the file's 0, 128 and 255 come back as 0, 0.502 and 1: the shader's own thresholds (> 0.25,
+    // < 0.75) are the ones it has always had.
+    expect(codes[0]).toBe(0)
+    expect(codes[1]).toBeCloseTo(128 / 255, 3)
+    expect(codes[2]).toBeCloseTo(1, 3)
   })
 
   it('carries the layout and the trim code through splitByTile', () => {
@@ -174,13 +177,13 @@ describe('tileGlb', () => {
       ...mesh([0, 0, 0, 30, 0, 0, 0, 12, 30], [0, 1, 2]),
       facade: new Float32Array([0, 0, 12 / 256, 30 / 1024, 0, 12 / 256, 0, 12 / 256, 12 / 256]),
       building: new Float32Array([0.4, 0.4, 0.4]),
-      layout: new Float32Array([0.5, 1, 1, 0.5, 0.5, 1, 1, 0.5, 0.5, 1, 1, 0.5]),
-      trim: new Float32Array([0.5, 1, 1]),
+      layout: new Float32Array([7, 7, 7]),
+      trim: new Uint8Array([128, 255, 255]),
     }
     for (const part of splitByTile(walls).values()) {
-      expect(part.layout).toHaveLength(part.positions.length / 3 * 4)
+      expect(part.layout).toHaveLength(part.positions.length / 3)
       expect(part.trim).toHaveLength(part.positions.length / 3)
-      expect(new Set(part.layout!.filter((_, k) => k % 4 === 2))).toEqual(new Set([1]))
+      expect(new Set(part.layout)).toEqual(new Set([7]))
     }
   })
 

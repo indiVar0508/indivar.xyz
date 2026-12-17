@@ -6,9 +6,10 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { encodeTetrapods, stoneShare, TETRAPOD_FAR_KEEPS, TETRAPOD_MID_LOD, TETRAPOD_MID_SHARE, TETRAPOD_NEAR_LOD, TETRAPOD_NEAR_SHARE, tileTetrapods } from './tetrapod'
 import type { Area } from './format'
+import { readPackedBuffer, readPackedJson } from '../../tools/world/packed.ts'
 
 const ROOT = resolve(import.meta.dirname, '../../public/world/mumbai')
-const area: Area = JSON.parse(readFileSync(resolve(ROOT, 'area.json'), 'utf8'))
+const area: Area = readPackedJson(resolve(ROOT, 'area.json'))
 
 const unit = { x: 1, y: 0, z: 2, qx: 0, qy: 0, qz: 0, qw: 1, scale: 1, r: 0.5, g: 0.5, b: 0.5, exposure: 0.2, proud: 0.2 }
 const file = (count: number): ArrayBuffer => encodeTetrapods(Array.from({ length: count }, () => unit)).buffer as ArrayBuffer
@@ -67,8 +68,7 @@ describe('the baked stone', () => {
         expect(() => readFileSync(resolve(ROOT, `tiles/${name}.tet`))).toThrow()
         continue
       }
-      const bytes = readFileSync(resolve(ROOT, `tiles/${name}.tet`))
-      const units = tileTetrapods(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, `${name}.tet`, tetrapods)
+      const units = tileTetrapods(readPackedBuffer(resolve(ROOT, `tiles/${name}.tet`)), `${name}.tet`, tetrapods)
       expect(units).toHaveLength(tetrapods)
     }
   })
