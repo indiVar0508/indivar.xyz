@@ -17,8 +17,9 @@ const waterNodes = lazyModule(() => import('./nodes/water'))
 /**
  * The tide (SF2): how far the surface is lifted above the bake's own level (WATER_LEVEL, format.ts). Mid-to-high tide is what
  * the spec asks for — high enough that the swell's crests break among the outer tetrapods (their crests are 0.45 m above the
- * bake's level, and the swell rises 0.33 m) and low enough that the promenade and the stones' bed stay dry: the water tops
- * out just below the outer row, and the troughs stay well under it.
+ * bake's level, and the swell's own peak is 0.324 m) and low enough that the promenade stays dry. The measured mean surface
+ * sits 0.30 m below the outer row's crest line, so a crest just washes the outermost tips' feet and never draws a wall in
+ * front of the stones it breaks on; the troughs stay well under the bed. `swell.test.ts` holds both ends.
  */
 export const TIDE = 0.15
 const WATER: WaterShape = {
@@ -253,9 +254,12 @@ const FRAGMENT = /* glsl */ `
     // The light's path (SF2): the band of sparkles on the swell's own normals. It is anisotropic — the sparkles are long
     // along the line from the water to the eye and narrow across it, so the band is a road of light toward the viewer and
     // not a wash — and it is strongest down the light's own azimuth, where the moon's (or the sun's) path lies on the bay.
+    // The path is where the light is on the far side of the water from the eye: the pixel's own view direction points at
+    // the light's azimuth there, and away from it beside the path. (The other sign would put a moon's path behind the
+    // camera, where the eye cannot see it.)
     vec2 lightFlat2 = normalize(uSunDir.xz + vec2(1e-5, 0.0));
     vec2 viewerFlat = normalize(cameraPosition.xz - vWorldPos.xz + vec2(1e-5, 0.0));
-    float path = pow(max(dot(lightFlat2, viewerFlat), 0.0), 4.0);
+    float path = pow(max(-dot(lightFlat2, viewerFlat), 0.0), 4.0);
     vec2 across = vec2(-viewerFlat.y, viewerFlat.x);
     vec2 spt = vec2(dot(vWorldPos.xz, viewerFlat) * 2.2, dot(vWorldPos.xz, across) * 12.0) - vec2(uTime * 0.55, uTime * 0.19);
     float sparkle = smoothstep(0.66, 0.93, foamNoise(spt) * 0.62 + foamNoise(spt * 2.3 + 17.0) * 0.38);
@@ -304,7 +308,8 @@ const FRAGMENT = /* glsl */ `
 /** Procedural animated ocean (no textures), decorative (no collider). It follows the camera
  *  horizontally so it reads as open sea to the horizon, with world-space swells that stay put
  *  as it moves and a fog blend that melts the far water into the sky. The surface sits at the
- *  world ground baseline by default (CONTRACT §10); an explicit `position` height wins. */
+ *  world ground baseline plus this sea's tide (TIDE above, SF2's mid-to-high tide); an explicit
+ *  `position` height wins over the baseline, and the tide is added to either of them. */
 export function Ocean({
   position,
   rotation = [0, 0, 0],

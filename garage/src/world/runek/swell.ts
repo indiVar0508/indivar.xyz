@@ -7,9 +7,10 @@
 // - The wavelengths are the spec's (35 m swell, 22 m, 11 m, 5 m chop). Their speeds come from the deep-water dispersion
 //   relation ω = sqrt(g k) — a 35 m swell rolls at 7.4 m/s (a 4.7 s period at one point), the 5 m chop at 2.8 m/s — so the
 //   long swell is what the eye follows and the chop what breaks up the light.
-// - The total amplitude is 0.33 m: the brief's 0.15–0.35 m. At mid-to-high tide (the surface at WATER_LEVEL, 0.45 m below
-//   the outer tetrapods' crests) the crests reach the outer stone and the troughs stay under the bed, so the water never
-//   crosses the stones' bed visibly while the white water still shows among the outer rows.
+// - The total amplitude is 0.33 m: the brief's 0.15–0.35 m, and the sum's own peak is 0.324 m (they never all line up). At
+//   mid-to-high tide (TIDE, 0.15 m over the bake's WATER_LEVEL, which is 0.45 m under the outer tetrapods' crests) the mean
+//   surface sits 0.3 m below the outer row: a crest just washes the outermost tips and the troughs stay well under the bed,
+//   so the water never crosses the stones' bed visibly while the white water still shows among the outer rows.
 // - The directions are within ±35° of onshore. Onshore is the shore normal pointing INTO the land: the sea face's own
 //   line (area.json's `seaface.revetment`) runs roughly north along the road with its normal about (-0.994, -0.112) —
 //   west-south-west, which is the way the bay faces here — so the waves travel toward (+0.994, +0.112) and the four of
@@ -19,8 +20,9 @@
 //   near patch's vertices only (Ocean.tsx); the far plane keeps the same sum as normals, per pixel.
 
 /** The seaward normal of the sea face near the start, unit, in world [x, z]: area.json's revetment line's own normal there
+ *  (−0.994, −0.112) to the three decimals the bake's line gives it, normalised so a direction built from it is unit
  *  (measured by `swell.test.ts`; about west-south-west). Waves travel the other way — onshore — so it is negated below. */
-export const SEAWARD: readonly [number, number] = [-0.994, -0.112];
+export const SEAWARD: readonly [number, number] = [-0.9937118653325242, -0.11196753412197455];
 
 /** The way the swell runs: into the land, the negation of the seaward normal. */
 export const ONSHORE: readonly [number, number] = [-SEAWARD[0], -SEAWARD[1]];

@@ -20,6 +20,19 @@
 // to 28 032 (2 769 to 1 552). The floors below are 75% of the LOWEST of those three runs. The revetment's floor is lower
 // because the picture changed, not to pass: what used to be bare slope is stone now, and the stone is held to its own
 // floor.
+//
+// M3 SF2 re-measured everything again, three runs a shape, with this spec's own counting (SDD/SF2-measure-after.txt): the
+// opening camera now sits 0.8 m higher, 8° seaward and 0.5 m lower in what it looks at, so the sea takes 42 100 px of the
+// desktop frame (3.53%, from 23 612 = 1.98%) and 4 412 of the phone's (1.28%, from 1 186 = 0.34%); the stone the lifted eye
+// now sees over covers more of the frame (26 390 against 16 644) and the white water's burst on the crests adds 5 642
+// against 1 610. Each number is the LOWEST of the three runs and each floor is 75% of it.
+//
+// The brief's own target — water ≥4.5% of the desktop start frame — is NOT met, and the measurement says it cannot be by
+// the camera bias the same brief fixes. 14° of yaw instead of 8 (SDD/SF2-measure-yaw14.txt) reaches 3.91% and puts
+// the car's near-bottom corner outside the frame (NDC y −1.014, where the brief requires it fully in frame); the water's
+// share grows with the camera's HEIGHT (1.98% at 0 m, 3.53% at 0.8 m), because the band between the horizon and the shore
+// line is what the eye's height sets. 4.5% needs about a metre and a half of lift. The floor here is the measured count,
+// not the target: a bar set above what the picture holds would fail every run, and a bar lowered to pass is not a bar.
 import { expect, test } from '@playwright/test';
 import type { FrameComposition } from '../src/world/composition';
 
@@ -38,8 +51,8 @@ const MEASURED: Record<Shape, { water: number; foam: number; revetment: number; 
   // smeared 10–19 m out, so its counted AREA is smaller while the foam at the stone is stronger and whiter — the class counts
   // pixels the frame draws as white, not the foam's strength. The stone itself covers more of the frame than round 1
   // (16 644 against 13 917 px: less burial, lifted tips) and the water it hides is 23 612 against 28 226.
-  desktop: { water: 23_612, foam: 1_610, revetment: 80, tetrapod: 16_644 },
-  phone: { water: 1_186, foam: 212, revetment: 142, tetrapod: 1_514 },
+  desktop: { water: 42_100, foam: 5_642, revetment: 96, tetrapod: 26_390 },
+  phone: { water: 4_412, foam: 813, revetment: 154, tetrapod: 4_348 },
 };
 const FLOOR = Object.fromEntries(
   Object.entries(MEASURED).map(([shape, counts]) => [shape, { water: Math.floor(counts.water * 0.75), foam: Math.floor(counts.foam * 0.75), revetment: Math.floor(counts.revetment * 0.75), tetrapod: Math.floor(counts.tetrapod * 0.75) }]),

@@ -10,8 +10,9 @@
 //
 // The warp is the one the LOD budget is read against (swell.ts's LOD_NEAR/LOD_FAR): spacing grows as
 //   half · k · e^(k|u|) / (e^k − 1) · (2 / segments)   per step,
-// which is about 0.4 m at the camera, 2.6 m at 50 m, 5 m at 100 m, 14 m at 300 m and 22 m at the rim, for the desktop's
-// 1,500 m patch.
+// which is about 0.4 m at the camera, 2.6 m at 50 m, 4.9 m at 100 m, 13.9 m at 300 m and 34 m at the rim, for the desktop's
+// 1,500 m patch (`stepAt` and `distanceOfStep`, measured by `nearMesh.test.ts`; the phone's 160 segments make the centre
+// 0.47 m).
 import { BufferAttribute, BufferGeometry } from 'three'
 
 /** How hard the grid is pulled toward its centre: the exponent the axes are warped with. 4.5 gives the spacing above. */

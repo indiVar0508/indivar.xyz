@@ -34,9 +34,9 @@ export type StartCamera = { position: [number, number, number]; lookAt: [number,
  * screen's own (`placedFor`): a portrait screen's camera is further back and higher, so the ready set is measured from
  * the camera that will draw it (C1 fix 10).
  *
- * At rest the sea bias is full (SF2), so the opening camera sits `SEA.up` higher and looks `SEA.yaw` toward the sea, exactly
- * as chaseRig's `chase` puts it on the first frame: the ready set is measured from the camera that draws the opening view,
- * and `startView.test.ts` holds the two to the same pose.
+ * At rest the sea bias is full (SF2), so the opening camera sits `SEA.up` higher, looks `SEA.yaw` toward the sea and drops
+ * its look target `SEA.drop`, exactly as chaseRig's `chase` puts it on the first frame: the ready set is measured from the
+ * camera that draws the opening view, and `startView.test.ts` holds the two to the same pose.
  */
 export function startCamera(spawn: { position: [number, number, number]; heading: number }, aspect: number, near: number, coarse = false): StartCamera {
   const [x, y, z] = spawn.position;
@@ -49,7 +49,7 @@ export function startCamera(spawn: { position: [number, number, number]; heading
   const place = placedFor(aspect, coarse);
   return {
     position: [x - place.back * fx, y + place.up + SEA.up, z - place.back * fz],
-    lookAt: [x + place.ahead * fx, y + place.lift, z + place.ahead * fz],
+    lookAt: [x + place.ahead * fx, y + place.lift - SEA.drop * seaBias(0, 0), z + place.ahead * fz],
     fov: CHASE_FOV.base,
     aspect,
     near,

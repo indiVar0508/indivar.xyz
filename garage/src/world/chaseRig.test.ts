@@ -32,7 +32,7 @@ describe('the chase camera', () => {
     // placement with that turn applied.
     const yaw = Math.PI / 2 + seaTurn(Math.PI / 2, 1);
     about(rig.position, [10 - CHASE.back * Math.sin(yaw), CHASE.up + SEA.up, 5 - CHASE.back * Math.cos(yaw)]);
-    about(rig.lookAt, [10 + CHASE.ahead * Math.sin(yaw), CHASE.lift, 5 + CHASE.ahead * Math.cos(yaw)]);
+    about(rig.lookAt, [10 + CHASE.ahead * Math.sin(yaw), CHASE.lift - SEA.drop, 5 + CHASE.ahead * Math.cos(yaw)]);
     expect(rig.fov).toBe(CHASE_FOV.base);
     const look = rig.lookAt.clone().sub(rig.position).normalize();
     expect(look.x).toBeGreaterThan(0.9);
@@ -81,7 +81,7 @@ describe('a portrait screen (C1 fix 10)', () => {
     // negative) and lifts it `SEA.up`.
     const yaw = seaTurn(0, 1);
     about(rig.position, [-CHASE_PORTRAIT.back * Math.sin(yaw), CHASE_PORTRAIT.up + SEA.up, -CHASE_PORTRAIT.back * Math.cos(yaw)]);
-    about(rig.lookAt, [CHASE.ahead * Math.sin(yaw), CHASE.lift, CHASE.ahead * Math.cos(yaw)]);
+    about(rig.lookAt, [CHASE.ahead * Math.sin(yaw), CHASE.lift - SEA.drop, CHASE.ahead * Math.cos(yaw)]);
   });
 
   it('leaves the placement itself as it was: the bias is the camera’s, not the placement’s', () => {
@@ -370,10 +370,11 @@ describe('the sea bias on the opening view (SF2)', () => {
     expect(seaBias(0, -0.1)).toBe(1); // standing, one frame of creep back: still the view
     expect(seaBias(2, -2)).toBe(0);
     expect(seaBias(KMH(30), -KMH(30))).toBe(0);
-    // And a reversing car keeps its camera behind its nose, with no lift and no turn.
+    // And a reversing car keeps its camera behind its nose, with no lift, no turn and no drop.
     const rig = settle(car([0, 0, 0], 0, [0, 0, -8]));
     expect(rig.sea).toBe(0);
     about(rig.position, [0, CHASE.up, -CHASE.back]);
+    about(rig.lookAt, [0, CHASE.lift, CHASE.ahead]);
   });
 
   it('lifts the camera and turns it toward the sea, by the shares SEA says', () => {
@@ -388,6 +389,11 @@ describe('the sea bias on the opening view (SF2)', () => {
     const look = rig.lookAt.clone().sub(rig.position);
     expect(Math.atan2(look.x, look.z)).toBeCloseTo(seaTurn(0, 1), 6);
     expect(seaTurn(0, 1)).toBeCloseTo(-SEA.yaw, 6);
+    // And it looks over the wall rather than at the car's roof: the look target drops with the same bias, so the car's
+    // tail stays clear of the frame's bottom edge once the camera has climbed.
+    expect(rig.lookAt.y).toBeCloseTo(CHASE.lift - SEA.drop, 6);
+    expect(SEA.drop).toBeGreaterThan(0);
+    expect(SEA.drop).toBeLessThanOrEqual(0.5);
   });
 
   it('turns toward the sea the sea face itself names: area.json’s revetment line, near the spawn', () => {

@@ -42,14 +42,19 @@ export const BLEND = { yaw: 0.3, from: 8, to: 12 } as const;
 /**
  * The opening view's sea bias (M3 SF2): the sea is the point of this drive and from the car it was a thin band at the top
  * left, so while the car is slow enough that the view is a view rather than a lane, the camera sits `up` metres higher
- * (it looks over the sitting wall and down onto the water) and turns up to `yaw` radians TOWARD THE SEA. Both ease out by
- * `full` m/s (40 km/h) — at speed the camera is the driving camera and nothing else — and ease back in as the car stops.
+ * (it looks over the sitting wall and down onto the water), turns up to `yaw` radians TOWARD THE SEA and drops its look
+ * target `drop` metres, so the lens looks over the wall rather than at the car's roof. All of it eases out by `full` m/s
+ * (40 km/h) — at speed the camera is the driving camera and nothing else — and eases back in as the car stops.
+ *
+ * The height and the turn are the brief's own 0.5–0.8 m and 5–8°; the drop is the third element of the same pose, and it
+ * is what keeps the car's tail out of the frame's bottom edge once the camera has climbed (SF2's measurement: without it
+ * the car's near-bottom corner sits at NDC y −0.990, about four pixels from clipping, and with it at −0.901).
  *
  * `bearing` is the sea's own bearing as this module's yaw (a heading with 0 facing +z). It is the shore normal of the sea
  * face near the start, about (-0.994, -0.112) — measured from area.json's own revetment line by `swell.test.ts` and
  * `chaseRig.test.ts`, not chosen by hand: the bay faces roughly west-south-west here, and the road runs north along it.
  */
-export const SEA = { up: 0.8, yaw: (8 * Math.PI) / 180, bearing: Math.atan2(-0.994, -0.112), full: 40 / 3.6, seconds: 0.7 } as const;
+export const SEA = { up: 0.8, yaw: (8 * Math.PI) / 180, drop: 0.5, bearing: Math.atan2(-0.994, -0.112), full: 40 / 3.6, seconds: 0.7 } as const;
 
 /** The turn the sea bias adds to the camera's `yaw` at `bias` (0..1): up to `SEA.yaw` toward the sea's bearing, whichever
  *  side of the nose it is on — so the view leans seaward whichever way the car is pointed along the shore, and sits still
@@ -287,7 +292,7 @@ export function chase(rig: ChaseRig, car: CarMotion, dt: number, place: { back: 
   rig.shake = shakeAt(speed, rig.time);
   const back = place.back + rig.lag;
   rig.position.set(car.at.x - back * sin, car.at.y + place.up + SEA.up * rig.sea, car.at.z - back * cos);
-  rig.lookAt.set(car.at.x + place.ahead * sin, car.at.y + place.lift, car.at.z + place.ahead * cos);
+  rig.lookAt.set(car.at.x + place.ahead * sin, car.at.y + place.lift - SEA.drop * rig.sea, car.at.z + place.ahead * cos);
   (rig.at ??= new Vector3()).copy(car.at);
   return rig;
 }
