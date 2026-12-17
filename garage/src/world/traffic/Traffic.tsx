@@ -13,7 +13,7 @@ import { night } from '../night';
 import { askAdoption, adoptionIdle, resetAdoption, type Adoption } from './adoption';
 import { createTrafficClient, workerStats, type WorkerLike } from './client';
 import { trafficGate } from './gate';
-import { buildGeometry, BUS_GLOW, LIGHTS, lookOf, MASS, MODELS, SIZE, type ModelName } from './models';
+import { buildFarGeometry, buildGeometry, FAR_LOD, GLOW, LIGHTS, lookOf, MASS, MODEL_SIZE, MODELS, SIZE, type BusGlow, type ModelName } from './models';
 import { createPool } from './pool';
 import { packRoads } from './roads';
 import { servoStep } from './servo';
@@ -112,6 +112,8 @@ type GroundHit = ReturnType<ReturnType<typeof useRapier>['world']['castRayAndGet
 
 type Slot = {
   body: RapierRigidBody;
+  /** The model whose box the collider was last sized to (each model of a kind has its own length and height). */
+  size: ModelName | null;
   placed: boolean;
   /** Adopted, and not yet back on its pose: it is let be pulled back by the servo, and adopted again only if shoved far again. */
   adopted: boolean;
@@ -174,12 +176,11 @@ function frame(m: Float32Array, i: number, [tx, ty, tz]: number[], a: number[], 
 }
 
 /**
- * The bus's glowing parts as quads in the glow mesh, after the lamps: a lit window strip down each side (warm at night, dark by
- * day) and an amber destination board front and rear. (x, z) is the bus's centre, (c, s) its turn as `write` takes it.
- * Local axes in the world: left (c, 0, -s), up, forward (s, 0, c). Returns the next free index.
+ * A bus's glowing parts as quads in the glow mesh, after the lamps: each window band's strips down the sides (warm at
+ * night, dark by day) and an amber destination board front and rear. (x, z) is the bus's centre, (c, s) its turn as
+ * `write` takes it. Local axes in the world: left (c, 0, -s), up, forward (s, 0, c). Returns the next free index.
  */
-function busGlow(m: Float32Array, colours: Float32Array, i: number, x: number, z: number, c: number, s: number, dark: number): number {
-  const { windowX, window: w, boardZ, board } = BUS_GLOW;
+function busGlow(m: Float32Array, colours: Float32Array, i: number, x: number, z: number, c: number, s: number, dark: number, glow: BusGlow): number {
   const [left, up, ahead] = [
     [c, 0, -s],
     [0, 1, 0],
@@ -187,19 +188,22 @@ function busGlow(m: Float32Array, colours: Float32Array, i: number, x: number, z
   ];
   const at = (lx: number, ly: number, lz: number) => [x + c * lx + s * lz, ly, z - s * lx + c * lz];
   const scale = (v: number[], k: number) => v.map((e) => e * k);
-  const [length, height, mid] = [w.z1 - w.z0, w.y1 - w.y0, (w.z0 + w.z1) / 2];
-  // The left side faces left (normal = left): width runs backward; the right side faces right.
-  frame(m, i, at(windowX, (w.y0 + w.y1) / 2, mid), scale(ahead, -length), scale(up, height), left);
-  frame(m, i + 1, at(-windowX, (w.y0 + w.y1) / 2, mid), scale(ahead, length), scale(up, height), scale(left, -1));
   const lit = [0.02 + 0.8 * dark, 0.03 + 0.6 * dark, 0.04 + 0.32 * dark];
-  colours.set(lit, i * 3);
-  colours.set(lit, (i + 1) * 3);
   const amber = [0.35 + 0.65 * dark, (0.35 + 0.65 * dark) * 0.52, 0.03];
-  frame(m, i + 2, at(0, board.y, boardZ), scale(left, board.w), scale(up, board.h), ahead);
-  frame(m, i + 3, at(0, board.y, -boardZ), scale(left, -board.w), scale(up, board.h), scale(ahead, -1));
-  colours.set(amber, (i + 2) * 3);
-  colours.set(amber, (i + 3) * 3);
-  return i + 4;
+  for (const w of glow.windows) {
+    const [length, height, mid] = [w.z1 - w.z0, w.y1 - w.y0, (w.z0 + w.z1) / 2];
+    // The left side faces left (normal = left): width runs backward; the right side faces right.
+    if (w.x > 0) frame(m, i, at(w.x, (w.y0 + w.y1) / 2, mid), scale(ahead, -length), scale(up, height), left);
+    else frame(m, i, at(w.x, (w.y0 + w.y1) / 2, mid), scale(ahead, length), scale(up, height), scale(left, -1));
+    colours.set(lit, i * 3);
+    i++;
+  }
+  const { board } = glow;
+  frame(m, i, at(0, board.y, board.z), scale(left, board.w), scale(up, board.h), ahead);
+  frame(m, i + 1, at(0, board.y, -board.z), scale(left, -board.w), scale(up, board.h), scale(ahead, -1));
+  colours.set(amber, i * 3);
+  colours.set(amber, (i + 1) * 3);
+  return i + 2;
 }
 
 function instanced(geometry: BufferGeometry, material: MeshBasicMaterial | MeshLambertMaterial, capacity = CAPACITY * 2): InstancedMesh {
@@ -226,12 +230,15 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
     // Pulled toward the eye a little, so a lit strip over the bus's glass doesn't fight it.
     const glow = new MeshBasicMaterial({ fog: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
     const models = Object.fromEntries(MODEL_NAMES.map((name) => [name, instanced(buildGeometry(name), body)])) as Record<ModelName, InstancedMesh>;
+    // Past FAR_LOD m a vehicle is drawn with its far model: the same silhouette, a fifth of the triangles, the same material.
+    const far = Object.fromEntries(MODEL_NAMES.map((name) => [name, instanced(buildFarGeometry(name), body)])) as Record<ModelName, InstancedMesh>;
     const quad = new PlaneGeometry(1, 1);
     return {
       body,
       glow,
       models,
-      heads: instanced(quad, glow, CAPACITY * 3),
+      far,
+      heads: instanced(quad, glow, CAPACITY * 8),
       tails: instanced(quad, glow),
       // One instanced mesh's worth of contact shadows under the traffic, from the poses drawn each frame.
       shadows: contactShadowMesh(CAPACITY),
@@ -240,8 +247,8 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
   useEffect(() => {
     trackShadow(parts.shadows);
     return () => {
-      for (const mesh of [...Object.values(parts.models), parts.heads, parts.tails]) mesh.dispose();
-      for (const mesh of Object.values(parts.models)) mesh.geometry.dispose();
+      for (const mesh of [...Object.values(parts.models), ...Object.values(parts.far), parts.heads, parts.tails]) mesh.dispose();
+      for (const mesh of [...Object.values(parts.models), ...Object.values(parts.far)]) mesh.geometry.dispose();
       parts.heads.geometry.dispose();
       releaseShadowMesh(parts.shadows);
       parts.body.dispose();
@@ -284,7 +291,7 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
         body,
       );
       state.current.made++;
-      const slot: Slot = { body, placed: false, adopted: false, adoption: adoptionIdle() };
+      const slot: Slot = { body, size: null, placed: false, adopted: false, adoption: adoptionIdle() };
       if (QA) madeSlots.push(slot);
       return slot;
     };
@@ -313,7 +320,7 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       trafficGate.release();
       state.current.client = null;
       state.current.count = 0;
-      for (const mesh of [...Object.values(parts.models), parts.heads, parts.tails]) mesh.count = 0;
+      for (const mesh of [...Object.values(parts.models), ...Object.values(parts.far), parts.heads, parts.tails]) mesh.count = 0;
       parts.shadows.count = 0;
     };
   }, [enabled, parts, area, spawnPose]);
@@ -378,6 +385,18 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       const slot = pools[KINDS[out[at + F.kind]!]!].acquire(out[at + F.id]!);
       if (QA) poseOf.set(out[at + F.id]!, [out[at + F.x]!, out[at + F.z]!]);
       const [x, z, yaw, speed] = [out[at + F.x]!, out[at + F.z]!, out[at + F.yaw]!, out[at + F.speed]!];
+      const { model } = lookOf(KINDS[out[at + F.kind]!]!, out[at + F.variant]!, out[at + F.id]!);
+      // Each model of a kind has its own box (a double-decker is 2 m shorter and 1.6 m taller than a single-decker): the
+      // collider is sized to the model the vehicle is drawn with as it is placed, not to its kind's envelope.
+      if (slot.size !== model) {
+        const { length, width, height } = MODEL_SIZE[model];
+        const tall = height - (LIFT - OLD_LIFT);
+        const collider = slot.body.collider(0);
+        collider.setHalfExtents({ x: width / 2, y: tall / 2, z: length / 2 });
+        collider.setTranslation({ x: 0, y: tall / 2 + LIFT, z: 0 });
+        collider.setMass(MASS[KINDS[out[at + F.kind]!]!]);
+        slot.size = model;
+      }
       // Only vehicles near the car are in the physics world: a body costs the broad phase, and nothing far can be hit.
       const apart = Math.hypot(x - player.x, z - player.z);
       if (apart > (slot.placed ? PHYSICS_LEAVE : PHYSICS_RANGE)) {
@@ -491,7 +510,7 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
   useFrame(() => {
     const { client } = state.current;
     if (!client || client.state === 'failed') {
-      for (const mesh of [...Object.values(parts.models), parts.heads, parts.tails]) mesh.count = 0;
+      for (const mesh of [...Object.values(parts.models), ...Object.values(parts.far), parts.heads, parts.tails]) mesh.count = 0;
       parts.shadows.count = 0;
       state.current.count = 0;
       // No traffic drawn, no ground rays cast: the counters are of the last drawn frame, and a trip with traffic off must
@@ -502,7 +521,8 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
     }
     spent.draw -= performance.now();
     const { out, count } = client.blend(performance.now());
-    const used = { taxi: 0, bus: 0, hatchback: 0, sedan: 0, suv: 0 } as Record<ModelName, number>;
+    const used = { taxi: 0, bus: 0, decker: 0, hatchback: 0, sedan: 0, suv: 0 } as Record<ModelName, number>;
+    const usedFar = { taxi: 0, bus: 0, decker: 0, hatchback: 0, sedan: 0, suv: 0 } as Record<ModelName, number>;
     let lights = 0;
     let glows = 0;
     let shadows = 0;
@@ -521,8 +541,6 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       const at = HEADER + i * STRIDE;
       const kind = KINDS[out[at + F.kind]!]!;
       const { model, rgb } = lookOf(kind, out[at + F.variant]!, out[at + F.id]!);
-      const mesh = parts.models[model];
-      const n = used[model]++;
       let x = out[at + F.x]!;
       let z = out[at + F.z]!;
       let c = -Math.cos(out[at + F.yaw]!);
@@ -540,6 +558,10 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
         s = 2 * q.w * q.y;
         up = p.y;
       }
+      // Past FAR_LOD m it is drawn with its far model: the same silhouette, a fifth of the triangles.
+      const far = Math.hypot(x - player.x, z - player.z) > FAR_LOD;
+      const mesh = far ? parts.far[model] : parts.models[model];
+      const n = far ? usedFar[model]++ : used[model]++;
       write(mesh.instanceMatrix.array as Float32Array, n, x, 0, z, c, s);
       // Its contact shadow, from this same pose (a bumped body's included), on the ground under it; one instance always.
       // Only a vehicle with a body can be off the ground: the rest are drawn at y = 0, on it.
@@ -560,7 +582,7 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
         z,
         s,
         c,
-        SIZE[kind],
+        MODEL_SIZE[model],
         groundY,
         ground ? ground.normal.x : 0,
         ground ? ground.normal.y : 1,
@@ -585,13 +607,16 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
         tc[lights * 3 + 2] = braking ? 0.05 : 0;
         lights++;
       }
-      if (model === 'bus') glows = busGlow(hm, hc, glows, x, z, c, s, dark);
+      const glow = GLOW[model];
+      if (glow) glows = busGlow(hm, hc, glows, x, z, c, s, dark, glow);
     }
     for (const name of MODEL_NAMES) {
-      const mesh = parts.models[name];
-      mesh.count = used[name];
-      mesh.instanceMatrix.needsUpdate = true;
-      mesh.instanceColor!.needsUpdate = true;
+      for (const [set, counts] of [[parts.models, used], [parts.far, usedFar]] as const) {
+        const mesh = set[name];
+        mesh.count = counts[name];
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.instanceColor!.needsUpdate = true;
+      }
     }
     parts.heads.count = glows;
     parts.tails.count = lights;
@@ -744,6 +769,9 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
     <>
       {MODEL_NAMES.map((name) => (
         <primitive key={name} object={parts.models[name]} />
+      ))}
+      {MODEL_NAMES.map((name) => (
+        <primitive key={`far-${name}`} object={parts.far[name]} />
       ))}
       <primitive object={parts.heads} />
       <primitive object={parts.tails} />

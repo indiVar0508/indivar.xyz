@@ -6,6 +6,7 @@
 import { forward, ROAD_CLASSES } from '../format';
 import { pointAt, type Lane, type LaneGraph } from './lanes';
 import { mulberry32 } from './random';
+import { SIZE } from './sizes';
 
 /** The kinds of traffic vehicle. */
 export type VehicleKind = 'taxi' | 'bus' | 'car';
@@ -56,12 +57,6 @@ export interface Traffic {
   step(dt: number, player: Player): void;
 }
 
-const SIZE: Record<VehicleKind, { length: number; width: number }> = {
-  bus: { length: 11.5, width: 2.5 },
-  taxi: { length: 3.7, width: 1.6 },
-  car: { length: 4.2, width: 1.75 },
-};
-
 // IDM constants. A bus accelerates and follows more gently, and leaves a longer headway.
 const B = 2.0;
 const S0 = 2.5;
@@ -86,6 +81,14 @@ const ADOPT_REACH = 12;
 const ADOPT_SETTLE = 5;
 /** Sweeps of the seeder's random lane picks, before a population is taken as full when the view cannot seat one more. */
 const SEED_SWEEPS = 5;
+/** The opening moment (TR1): how far (m) back down the next lane the seeded kaali-peeli starts. */
+const OPENING_BACK = 40;
+/** Its speed as a multiple of its lane's, so it still comes up alongside a player who pulls away at once. */
+const OPENING_SPEED = 1.2;
+/** How far (m) the next lane's line runs from the player's: nearer than a lane is the player's own, farther is another road. */
+const OPENING_LATERAL = { min: 2.4, max: 6 };
+/** A lane counts as going the player's way within this much of its heading (cos of 15 degrees). */
+const OPENING_SAME_WAY = Math.cos((15 * Math.PI) / 180);
 const MAX_YAW_STEP = (22 * Math.PI) / 180;
 
 /** A running traffic population on a lane graph. */
@@ -310,7 +313,7 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       let kind: VehicleKind;
       if (busLane && rng() < 0.1) kind = 'bus';
       else kind = rng() < 0.55 ? 'taxi' : 'car';
-      const variant = Math.floor(rng() * 8);
+      const variant = Math.floor(rng() * 10);
       const size = SIZE[kind];
       const id = nextId++;
       const vehicle: Vehicle = {
@@ -333,6 +336,63 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       return vehicle;
     }
     return null;
+  }
+
+  /**
+   * The opening moment: a kaali-peeli seeded in the next lane back down the road, closing on the player, so it comes up
+   * alongside and passes in the first few seconds. It keeps to its own lane line (so it is never nearer than the two
+   * lanes' centres allow), starts OPENING_BACK m behind (the reveal keeps its 20 m clearance), and drives faster than its
+   * lane's traffic so it also catches a player who pulls away at once. Null when no lane beside the player goes its way
+   * with room behind it.
+   */
+  function opening(player: Player): Vehicle | null {
+    const [fx, fz] = forward(player.heading);
+    let best: { lane: Lane; s: number; lateral: number } | null = null;
+    for (const lane of lanes) {
+      if (lane.connector || lane.length < OPENING_BACK + 6) continue;
+      const points = lane.points;
+      for (let i = 0; i + 3 < points.length; i += 2) {
+        const [ax, az, bx, bz] = [points[i]!, points[i + 1]!, points[i + 2]!, points[i + 3]!];
+        const [dx, dz] = [bx - ax, bz - az];
+        const span = dx * dx + dz * dz;
+        if (span < 1e-9) continue;
+        const t = Math.max(0, Math.min(1, ((player.x - ax) * dx + (player.z - az) * dz) / span));
+        const [px, pz] = [ax + dx * t, az + dz * t];
+        const lateral = Math.hypot(px - player.x, pz - player.z);
+        if (lateral < OPENING_LATERAL.min || lateral > OPENING_LATERAL.max) continue;
+        // The player must be beside the lane, not far up or down it.
+        if (Math.abs((px - player.x) * fx + (pz - player.z) * fz) > 6) continue;
+        const s = lane.lengths[i / 2]! + Math.sqrt(span) * t;
+        if (s < OPENING_BACK + 2 || lane.length - s < 2) continue;
+        if (best && lateral >= best.lateral) continue;
+        const heading = pointAt(lane, s).yaw;
+        if (Math.cos(heading - player.heading) < OPENING_SAME_WAY) continue;
+        best = { lane, s, lateral };
+      }
+    }
+    if (!best) return null;
+    const back = best.s - OPENING_BACK;
+    if (!spawnClear(best.lane.id, back)) return null;
+    const at = pointAt(best.lane, back);
+    const id = nextId++;
+    factor[id] = 1;
+    route[id] = chooseNext(best.lane.id);
+    return {
+      id,
+      kind: 'taxi',
+      variant: Math.floor(rng() * 10),
+      lane: best.lane.id,
+      s: back,
+      // Faster than the lane's traffic (but not absurdly), so it comes up alongside even if the player drives off at once.
+      speed: Math.min(16, best.lane.speed * OPENING_SPEED),
+      length: SIZE.taxi.length,
+      width: SIZE.taxi.width,
+      x: at.x,
+      z: at.z,
+      yaw: at.yaw,
+      braking: false,
+      waiting: 0,
+    };
   }
 
   function dropIds(ids: Set<number>): void {
@@ -418,6 +478,12 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       const seeding = opts.seedInView === true;
       // A quarter of a seeded population goes in view within 130 m, so the opening view has traffic in it.
       const ahead = seeding ? Math.ceil(target / 4) : 0;
+      // The opening moment: the kaali-peeli that comes up the next lane and passes in the first seconds (TR1). It takes
+      // one of the population's places, so the count and the top-ups are unchanged when it cannot be placed.
+      if (seeding) {
+        const taxi = opening(player);
+        if (taxi) vehicles.push(taxi);
+      }
       // A sweep of `spawn`'s random lane picks can come up empty (every one of them crowded, or off the view) without the
       // view being full: a few sweeps more, so the world opens with its whole population and never one short (C1 fix 8).
       let misses = 0;
