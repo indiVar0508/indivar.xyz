@@ -28,12 +28,14 @@ import { createCompileScheduler, hasParallelCompile, type CompileWork } from './
 import type { CompileGate } from './compileGate';
 import { WORLD_MESHES } from './manifest';
 import { recordGateEnd, recordLink, resetInventory } from './programInventory';
+import { surfacePatched } from './surface';
 import { compileK } from '../qa';
 
 /** Which family a material compiles with: the world's tile materials share one, everything else is its own so a family
  *  is never more than one program (the car's many materials must not link all at once). */
 function familyOf(material: Material): string {
   if (material.name === 'building') return 'world:windows';
+  if (surfacePatched(material)) return 'world:surface';
   if ((WORLD_MESHES as readonly string[]).includes(material.name)) return 'world:standard';
   return `${material.type}:${material.name || material.uuid}`;
 }
@@ -134,18 +136,24 @@ export function sceneWork(gl: WebGLRenderer, scene: Object3D, representatives: M
     for (const material of Array.isArray(drawable.material) ? drawable.material : [drawable.material]) if (!materials.has(material)) materials.set(material, object);
   });
   for (const [material, object] of materials) {
-    const key = keyOf(gl, material);
+    // The key the scheduler will see: three's own program key once the material has linked, its uuid before that — except
+    // for the world's meshes, whose key is their family, and the sea face's patched surfaces, which have one of their own.
+    const world = (WORLD_MESHES as readonly string[]).includes(material.name);
+    const patched = surfacePatched(material);
+    const key = patched ? 'program:world:surface' : world && material.name !== 'building' ? 'program:world:standard' : world ? 'program:world:windows' : keyOf(gl, material);
     if (seen.has(key)) continue;
     seen.add(key);
-    const world = (WORLD_MESHES as readonly string[]).includes(material.name);
     let rep = representatives.get(material);
     if (!rep) {
       rep = representative(object as Drawable, material);
       representatives.set(material, rep);
     }
     // The world's tile materials share their programs (`Area.tsx`), so one representative is enough even if their keys
-    // differ for a frame; otherwise three's own key is what dedupes.
-    work.push({ kind: 'program', key: world && material.name !== 'building' ? 'program:world:standard' : world ? 'program:world:windows' : key, family: familyOf(material), object: rep, material });
+    // differ for a frame; otherwise three's own key is what dedupes. The sea face's patched surfaces (promenade, wall)
+    // are standard materials whose SOURCE is not: they get a key of their own, so the plain standard program and the
+    // patched one are two compile entries and the patch links behind the loading screen, not on first sight of the
+    // promenade.
+    work.push({ kind: 'program', key, family: familyOf(material), object: rep, material });
   }
   for (const material of materials.keys()) {
     for (const texture of texturesOf(material)) {

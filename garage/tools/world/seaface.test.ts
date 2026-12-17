@@ -166,9 +166,9 @@ describe('the cross-section', () => {
     for (const t of kerbFaces) expect(normal(t)[0]).toBeGreaterThan(0.9) // faces east, back at the road
   })
 
-  it('puts a sitting wall 0.6 m high and 0.6 m wide on the promenade edge, rounded on top', () => {
+  it('puts a sitting wall 0.72 m high (round 1’s 0.6 lifted 20%) and 0.6 m wide on the promenade edge, rounded on top', () => {
     expect(WALL_WIDTH).toBeCloseTo(0.6, 6)
-    expect(WALL_ABOVE).toBeCloseTo(0.6, 6)
+    expect(WALL_ABOVE).toBeCloseTo(0.72, 6)
     const crest = PROMENADE_HEIGHT + WALL_ABOVE
     expect(topAt(face.wall, seawardOf(PROMENADE_WIDTH + WALL_WIDTH / 2))).toBeCloseTo(crest, 6)
     // The promenade-side edge of the crest is lower than its middle: it is rolled, not square.

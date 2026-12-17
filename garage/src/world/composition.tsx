@@ -1,5 +1,5 @@
 // The composition pass (M3 S2): with `?qa&classes` the drive draws its opening view in flat, opaque colours, one per class
-// of thing that can cover the frame — the water, the revetment, a foam band at the waterline, the promenade and its
+// of thing that can cover the frame — the water, the white water on it, the revetment, the tetrapods, the promenade and its
 // sitting wall, the sky, and everything else — so what the opening view is made of can be counted rather than argued
 // about. Then `window.garageClasses.measure()` reads the frame back and reports each class's share of it.
 //
@@ -7,8 +7,9 @@
 // - Every mesh stays, so everything hides what it hides: these are the real occluders in the real places.
 // - No fog, no tone mapping and no lighting, so a class is one exact colour wherever it is drawn (the world's fog is
 //   unset each frame, and every material is swapped for an unlit one).
-// - The sea's waves are frozen: the ocean's shader, which displaces the water twice a second, is gone with the swap, so
-//   the surface is the flat plane at WATER_LEVEL and two measurements a second apart agree.
+// - The water is not swapped but switched into its own class mode (src/world/runek/foam.ts): the sea's shader draws water
+//   and foam in the palette's two exact colours from the same field the shipped frame shows, so the foam is measured, not
+//   guessed at. The waves are frozen by that mode: the class is a class, wherever the swell is.
 // - Points and lines (the night's stars) are not meshes and cannot be an occluder, so they are hidden.
 //
 // The measurement draws the scene into its own NON-MULTISAMPLED render target before it reads the pixels back. The
@@ -27,6 +28,8 @@ import {
   NoToneMapping,
   ShaderMaterial,
   WebGLRenderTarget,
+  type InstancedBufferAttribute,
+  type InstancedMesh,
   type Material,
   type Mesh,
   type Object3D,
@@ -34,11 +37,11 @@ import {
   type WebGLRenderer,
 } from 'three'
 import { QA } from '../qa'
-import { WATER_LEVEL } from './format'
+import { FOAM_CLASS_MODE } from './runek/foam'
 
 /** The classes of the opening view: what can cover a pixel of it. */
-export type FrameClass = 'water' | 'revetment' | 'foam' | 'promenade' | 'sky' | 'other'
-export const FRAME_CLASSES: readonly FrameClass[] = ['water', 'revetment', 'foam', 'promenade', 'sky', 'other']
+export type FrameClass = 'water' | 'foam' | 'revetment' | 'tetrapod' | 'promenade' | 'sky' | 'other'
+export const FRAME_CLASSES: readonly FrameClass[] = ['water', 'foam', 'revetment', 'tetrapod', 'promenade', 'sky', 'other']
 
 /** A pixel that is not exactly one class's colour: an antialiased edge, or something the palette does not name. */
 export type CompositionClass = FrameClass | 'unclassified'
@@ -49,17 +52,13 @@ export const UNCLASSIFIED = 'unclassified' as const
  *  trip exactly and a pixel can be matched to its class without a threshold. */
 export const CLASS_COLOURS: Record<FrameClass, [number, number, number]> = {
   water: [0, 0, 255],
-  revetment: [0, 255, 0],
   foam: [255, 255, 0],
+  revetment: [0, 255, 0],
+  tetrapod: [255, 0, 255],
   promenade: [255, 0, 0],
   sky: [0, 255, 255],
   other: [0, 0, 0],
 }
-
-/** How far (m) either side of the water's surface the foam band is drawn: the swash on the revetment, where the water meets
- *  the stone. S1's revetment runs from the sitting wall's top (+0.75 m) down to 2 m under the water, so this is the band of
- *  it the sea washes; checkpoint 2's tetrapods and foam take the class over. */
-export const FOAM_BAND = 0.5
 
 /** The class a material is drawn as: the sea's own shaders, the sky's, and the baked tiles' material names. */
 export function classOf(material: Material): FrameClass {
@@ -68,8 +67,10 @@ export function classOf(material: Material): FrameClass {
   if (uniforms && 'uColorDeep' in uniforms) return 'water'
   // three's Sky (src/world/runek/Sky.tsx): the dome behind everything.
   if (uniforms && 'sunPosition' in uniforms) return 'sky'
-  // The sea face's own meshes (tools/world/seaface.ts, names from src/world/manifest.ts).
+  // The sea face's own meshes (tools/world/seaface.ts, names from src/world/manifest.ts), and its tetrapods
+  // (src/world/Tetrapods.tsx).
   if (material.name === 'revetment') return 'revetment'
+  if (material.name === 'tetrapod') return 'tetrapod'
   if (material.name === 'promenade' || material.name === 'wall') return 'promenade'
   return 'other'
 }
@@ -79,26 +80,14 @@ export function classesAsked(): boolean {
   return QA && typeof location !== 'undefined' && new URLSearchParams(location.search).has('classes')
 }
 
-/** The flat materials the pass draws with: one a class, and the revetment's two-in-one (foam below, stone above). */
-export type Flat = { materials: Record<FrameClass, MeshBasicMaterial>; revetment: ShaderMaterial; background: Color }
+/** The flat materials the pass draws with: one a class, each in that class's exact colour. The water and its foam are the
+ *  one exception: the sea's own shader draws them, in its class mode (src/world/runek/foam.ts). */
+export type Flat = { materials: Record<FrameClass, MeshBasicMaterial>; background: Color }
 
 export function flatMaterials(): Flat {
   const of = (colour: [number, number, number]) => new MeshBasicMaterial({ color: new Color().setRGB(colour[0] / 255, colour[1] / 255, colour[2] / 255), fog: false, toneMapped: false })
   const materials = Object.fromEntries(FRAME_CLASSES.map((name) => [name, of(CLASS_COLOURS[name])])) as unknown as Record<FrameClass, MeshBasicMaterial>
-  // The revetment alone is two classes: the band the sea washes is drawn as foam, the rest as stone. Both colours are the
-  // palette's 0/1 sRGB bytes, so they come out exactly, without a colour-space conversion in the shader.
-  const foam = new Color().setRGB(...(CLASS_COLOURS.foam.map((v) => v / 255) as [number, number, number]))
-  const stone = new Color().setRGB(...(CLASS_COLOURS.revetment.map((v) => v / 255) as [number, number, number]))
-  const revetment = new ShaderMaterial({
-    uniforms: { uWater: { value: WATER_LEVEL }, uBand: { value: FOAM_BAND }, uFoam: { value: foam }, uStone: { value: stone } },
-    vertexShader: 'varying float vY; void main() { vY = (modelMatrix * vec4(position, 1.0)).y; gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0); }',
-    fragmentShader:
-      'uniform float uWater; uniform float uBand; uniform vec3 uFoam; uniform vec3 uStone; varying float vY;' +
-      'void main() { gl_FragColor = vec4(abs(vY - uWater) < uBand ? uFoam : uStone, 1.0); }',
-    fog: false,
-    toneMapped: false,
-  })
-  return { materials, revetment, background: new Color().setRGB(...(CLASS_COLOURS.sky.map((v) => v / 255) as [number, number, number])) }
+  return { materials, background: new Color().setRGB(...(CLASS_COLOURS.sky.map((v) => v / 255) as [number, number, number])) }
 }
 
 /** The class a pixel's colour is, exactly: a blend of two class colours is not either of them and comes back null. */
@@ -161,16 +150,26 @@ export type FrameComposition = {
 }
 
 /** What the pass changed in the scene, so it can put it back. */
-export type SceneSave = { background: Scene['background']; fog: Scene['fog']; toneMapping: WebGLRenderer['toneMapping'] }
-/** An object's own material and visibility, saved when the pass swapped it. */
-export type Swap = { material: Material | null; visible: boolean }
+export type SceneSave = {
+  background: Scene['background']
+  fog: Scene['fog']
+  toneMapping: WebGLRenderer['toneMapping']
+  /** The class mode of every water shader the pass switched on, by the uniform record it lives in: the patch and the far
+   *  plane are two meshes over ONE record (runek/Ocean.tsx), so it is saved once and put back once, not twice — a second
+   *  save would read the 1 the first write put there and restore the sea to class mode for good. */
+  classModes: Map<Record<string, { value: number }>, number>
+}
+/** An object's own material and visibility, saved when the pass swapped it; and, for the two the pass only nudges, what it
+ *  nudged: the water's class-mode uniform, and an instanced mesh's own colours (which would tint a class's exact colour). */
+export type Swap = { material: Material | null; visible: boolean; instanceColor?: InstancedBufferAttribute }
 
 /**
  * Swaps every mesh's material for its class's flat one, before each frame draws, and leaves the world's fog off and tone
  * mapping unset. New meshes (a tile that streams in) are swapped as they arrive.
  */
 export function applyFlat(scene: Scene, gl: Pick<WebGLRenderer, 'toneMapping'>, flat: Flat, swaps: Map<Object3D, Swap>, save: { current: SceneSave | null }): void {
-  if (!save.current) save.current = { background: scene.background, fog: scene.fog, toneMapping: gl.toneMapping }
+  if (!save.current) save.current = { background: scene.background, fog: scene.fog, toneMapping: gl.toneMapping, classModes: new Map() }
+  const saved = save.current
   scene.fog = null
   gl.toneMapping = NoToneMapping
   if (scene.background !== flat.background) scene.background = flat.background
@@ -187,7 +186,8 @@ export function applyFlat(scene: Scene, gl: Pick<WebGLRenderer, 'toneMapping'>, 
     }
     const material = mesh.material as Material
     const clazz = classOf(material)
-    swaps.set(object, { material, visible: object.visible })
+    const swap: Swap = { material, visible: object.visible }
+    swaps.set(object, swap)
     // The sky's dome is left alone and hidden: its component writes the preset into the mesh's own material every time the
     // sun moves (runek/skyMesh.ts), which a flat material would not survive. Behind everything else, the frame's
     // background draws the same class of sky in the same place.
@@ -195,7 +195,26 @@ export function applyFlat(scene: Scene, gl: Pick<WebGLRenderer, 'toneMapping'>, 
       object.visible = false
       return
     }
-    mesh.material = clazz === 'revetment' ? flat.revetment : flat.materials[clazz]
+    // The water is the sea's own shader in its class mode: water and foam from the same field the shipped frame draws.
+    if (clazz === 'water') {
+      const uniforms = (material as ShaderMaterial).uniforms as Record<string, { value: number }> | undefined
+      const mode = uniforms?.[FOAM_CLASS_MODE]
+      if (mode && uniforms) {
+        // One save per uniform record, not per mesh: the patch and the far plane share it.
+        if (!saved.classModes.has(uniforms)) saved.classModes.set(uniforms, mode.value)
+        mode.value = 1
+      }
+      return
+    }
+    // A stone's own tint would multiply its class's exact colour: it is put aside for the measure. Only the tetrapods
+    // need it (their class is not black); an `other`-classed instance mesh keeps its colours, which a black material
+    // multiplies to black anyway — and the traffic, which writes its instance colours every frame, never sees them gone.
+    const instanced = object as InstancedMesh
+    if (clazz === 'tetrapod' && instanced.isInstancedMesh && instanced.instanceColor) {
+      swap.instanceColor = instanced.instanceColor
+      instanced.instanceColor = null
+    }
+    mesh.material = flat.materials[clazz]
   })
 }
 
@@ -203,6 +222,7 @@ export function applyFlat(scene: Scene, gl: Pick<WebGLRenderer, 'toneMapping'>, 
 export function restoreFlat(scene: Scene, gl: Pick<WebGLRenderer, 'toneMapping'>, flat: Flat, swaps: Map<Object3D, Swap>, save: { current: SceneSave | null }): void {
   for (const [object, swap] of swaps) {
     if (swap.material) (object as Mesh).material = swap.material
+    if (swap.instanceColor) (object as InstancedMesh).instanceColor = swap.instanceColor
     object.visible = swap.visible
   }
   swaps.clear()
@@ -210,10 +230,11 @@ export function restoreFlat(scene: Scene, gl: Pick<WebGLRenderer, 'toneMapping'>
     scene.background = save.current.background
     scene.fog = save.current.fog
     gl.toneMapping = save.current.toneMapping
+    // Once per uniform record, however many water meshes read it.
+    for (const [uniforms, mode] of save.current.classModes) uniforms[FOAM_CLASS_MODE]!.value = mode
     save.current = null
   }
   for (const material of Object.values(flat.materials)) material.dispose()
-  flat.revetment.dispose()
 }
 
 /** The composition pass: swaps the scene flat each frame, and measures it from its own non-antialiased target. */

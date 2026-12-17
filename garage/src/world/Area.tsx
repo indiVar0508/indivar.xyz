@@ -26,12 +26,17 @@ import { decodeLand, standIn } from './land';
 import { loadEvent } from './loadMarks';
 import { areaQa, noFailed, noQueue, watchTile } from './qa';
 import { ahead, createAttacher, createCounter, createStreamer, nearSet, timeoutSignal } from './streaming';
+import { tileTetrapods, type Tetrapod } from './tetrapod';
+import { patchSurface } from './surface';
+import { setShoreField } from './shoreTexture';
+import { Tetrapods } from './Tetrapods';
 import type { FogTier } from './sky/presets';
 
 const ROOT = `${import.meta.env.BASE_URL}world/mumbai/`;
 
-/** A tile, ready to draw and to collide with: its meshes, and its ground with kerbs, and walls, each a trimesh or null. */
-export type Tile = { name: string; scene: Object3D; surface: Trimesh | null; walls: Trimesh | null };
+/** A tile, ready to draw and to collide with: its meshes, its ground with kerbs and its walls (each a trimesh or null),
+ *  and its tetrapods (empty if the tile has no revetment). */
+export type Tile = { name: string; scene: Object3D; surface: Trimesh | null; walls: Trimesh | null; tetrapods: Tetrapod[] };
 /** The area, the tiles that make the world ready (those within `NEAR_RADIUS` of the spawn), and the view they were chosen for. */
 export type LoadedArea = { area: AreaFile; near: Tile[]; view: string };
 
@@ -92,7 +97,11 @@ const shared = new Map<string, Material>();
  *  the pavements' and the promenade's kerbs are painted black and yellow. Everything else keeps its colour. */
 const SURFACE: Partial<Record<string, SurfaceKind>> = { road: SURFACE_KIND.concrete, marking: SURFACE_KIND.marking, pavement: SURFACE_KIND.kerb, promenade: SURFACE_KIND.kerb };
 
-/** A tile's meshes drawn with the first tile's material of their name (road, building, …): eight in all. */
+/**
+ * A tile's meshes drawn with the first tile's material of their name (road, building, …): eight in all. The street's
+ * surfaces take the road's patch (surfaceMaterial.ts); the sea face's two dressed surfaces, the promenade's paving and the
+ * sitting wall, then take theirs on top of it (surface.ts), one shared program for the two.
+ */
 function shareMaterials(scene: Object3D): void {
   scene.traverse((object) => {
     const mesh = object as Mesh;
@@ -109,6 +118,10 @@ function shareMaterials(scene: Object3D): void {
       // The carriageway is concrete (0x8d8b86), not the baked asphalt stand-in: it fills half of every frame.
       if (material.name === 'road') (material as MeshStandardMaterial).color.setHex(CONCRETE);
       if (material.name === 'marking') (material as MeshStandardMaterial).color.setHex(MARKING);
+      // The sea face's paving and wall (surface.ts), after the street's patch: the paving is drawn first and the
+      // promenade's kerb paint over it.
+      if (material.name === 'promenade') patchSurface(material, 'paving');
+      if (material.name === 'wall') patchSurface(material, 'wall');
     } else if (first !== material) {
       material.dispose();
       mesh.material = first;
@@ -122,21 +135,30 @@ const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 const decoded = new Map<string, Tile>();
 const tileLoads = new Map<string, Promise<Tile>>();
 
-/** A tile fetched and decoded: once, then the same promise (a failed one is forgotten). The area's version rides on the
- *  URL, so a browser holding an older tile never mixes formats with newer code. */
-function loadTile(name: string): Promise<Tile> {
+/** A tile fetched and decoded: once, then the same promise (a failed one is forgotten). `stones` is area.json's count of
+ *  the tile's tetrapods: only a tile that has some requests its `.tet` (105 tiles were asked for one, and 10 have one), and
+ *  the file must hold exactly that many units (tileTetrapods). A failed stone fetch fails the tile, so the normal retry
+ *  brings it back: it is never cached as "no stone". */
+// The area's version rides on every URL, so a browser holding an older tile never mixes formats with newer code.
+function loadTile(name: string, stones: number): Promise<Tile> {
   let load = tileLoads.get(name);
   if (!load) {
     load = tracked(async (signal) => {
-      // Asked for by the area's version, as area.json is: a browser with round 1's tiles cached never mixes a tile whose
-      // `_ST` third number is a kerb distance with a shader that reads it as a half-width.
-      const [glb, bytes] = await Promise.all([
+      const [glb, bytes, tet] = await Promise.all([
         fetched(`${ROOT}tiles/${name}.glb?v=${AREA_VERSION}`, signal).then((r) => r.arrayBuffer()),
         fetched(`${ROOT}tiles/${name}.col?v=${AREA_VERSION}`, signal).then((r) => r.arrayBuffer()),
+        // The preview server answers an unknown path with the page itself, so the content type, not the status, says
+        // whether this is the stone file: a page where a TDP1 was asked for is a failed load like any other.
+        stones === 0
+          ? new ArrayBuffer(0)
+          : fetched(`${ROOT}tiles/${name}.tet?v=${AREA_VERSION}`, signal).then((r) => {
+              if ((r.headers.get('content-type') ?? '').includes('html')) throw new Error(`${ROOT}tiles/${name}.tet: the server answered with a page, not stone`);
+              return r.arrayBuffer();
+            }),
       ]);
       const gltf = await loader.parseAsync(glb, `${ROOT}tiles/`);
       const { ground, kerbs, walls } = decodeCollision(bytes, `${name}.col`);
-      return { name, scene: gltf.scene, surface: trimesh(ground, kerbs), walls: trimesh(walls) };
+      return { name, scene: gltf.scene, surface: trimesh(ground, kerbs), walls: trimesh(walls), tetrapods: tileTetrapods(tet, `${name}.tet`, stones) };
     }).then(
       (tile) => {
         shareMaterials(tile.scene);
@@ -194,8 +216,8 @@ function readyTiles(file: AreaFile, aspect: number, tier: FogTier): AreaFile['ti
 /** The tile the car starts on, once it has loaded: what the world compiles shaders from before the rest has arrived. */
 export async function spawnTile(): Promise<Tile> {
   const file = await loadAreaJson();
-  const [{ i, j }] = nearSet(file.tiles, [file.spawn.position[0], file.spawn.position[2]], 0, TILE);
-  return loadTile(tileName(i!, j!));
+  const [{ i, j, tetrapods }] = nearSet(file.tiles, [file.spawn.position[0], file.spawn.position[2]], 0, TILE);
+  return loadTile(tileName(i!, j!), tetrapods);
 }
 
 /** area.json, and the tiles ready for this view: the aspect and fog tier of the moment the world opens. */
@@ -210,9 +232,9 @@ async function load(aspect: number, view: string, tier: FogTier): Promise<Loaded
   areaFiles.total += near.length;
   let arrived = 0;
   const tiles = await Promise.all(
-    near.map(async ({ i, j }) => {
+    near.map(async ({ i, j, tetrapods }) => {
       const name = tileName(i, j);
-      const tile = await counter.count(token, loadTile(name));
+      const tile = await counter.count(token, loadTile(name, tetrapods));
       loadEvent({ kind: 'tile', done: ++arrived, total: near.length, tile: name, view });
       return tile;
     }),
@@ -456,7 +478,7 @@ function tankMesh(tanks: number[] | undefined): InstancedMesh | null {
   return instanced;
 }
 
-function TileView({ tile: { scene, surface, walls }, lamps, tanks }: { tile: Tile; lamps: number[] | undefined; tanks: number[] | undefined }) {
+function TileView({ tile: { name, scene, surface, walls, tetrapods }, lamps, tanks }: { tile: Tile; lamps: number[] | undefined; tanks: number[] | undefined }) {
   // One fixed cuboid for each lamp post in the tile, made with the tile's own colliders and removed with it: made here and not
   // as JSX, since a tile has tens of them.
   const { world, rapier } = useRapier();
@@ -504,6 +526,7 @@ function TileView({ tile: { scene, surface, walls }, lamps, tanks }: { tile: Til
     <group>
       <primitive object={scene} />
       {roof && <primitive object={roof} />}
+      {tetrapods.length > 0 && <Tetrapods units={tetrapods} name={name} />}
       <RigidBody type="fixed" colliders={false}>
         {surface && <TrimeshCollider args={surface} />}
         {walls && <TrimeshCollider args={walls} />}
@@ -534,12 +557,20 @@ export function Area({ streaming, focus, lights }: { streaming: boolean; focus: 
     return () => releaseTiles(decoded.values());
   }, [near]);
 
+  // The coast's distance field — the foam's, the near-shore water's and the paving's road-side strip — is baked from the
+  // area's two lines when they arrive (src/world/shoreTexture.ts): one texture, one fetch a fragment.
+  useEffect(() => {
+    setShoreField(file.seaface.revetment, file.seaface.kerb);
+  }, [file]);
+
   useEffect(() => {
     if (!streaming) return;
     const rest = file.tiles.filter((tile) => !near.some(({ name }) => name === tileName(tile.i, tile.j))).map(tileSpot);
+    // A streamed tile's own count says whether it has stone at all: the `.tet` is fetched for those ten, not for 105.
+    const stones = new Map(file.tiles.map(({ i, j, tetrapods }) => [tileName(i, j), tetrapods]));
     const streamer = createStreamer<Tile>({
       tiles: rest,
-      load: loadTile,
+      load: (key) => loadTile(key, stones.get(key) ?? 0),
       at: () => {
         const car = focus.current;
         return car ? ahead([car[0], car[1]], [car[2], car[3]]) : [file.spawn.position[0], file.spawn.position[2]];

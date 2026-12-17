@@ -1,9 +1,9 @@
 // S2's composition pass (src/world/composition.tsx): a class per exact pixel, a blend of two classes is not a third, and
 // what the pass changes in the scene is put back when it unmounts.
 import { describe, expect, it, vi } from 'vitest'
-import { ACESFilmicToneMapping, BufferGeometry, Color, Fog, Mesh, MeshBasicMaterial, NoToneMapping, Points, PointsMaterial, Scene, ShaderMaterial } from 'three'
-import { applyFlat, CLASS_COLOURS, classOf, COMPOSITION_CLASSES, countClasses, exactClass, flatMaterials, FOAM_BAND, FRAME_CLASSES, restoreFlat, type SceneSave } from './composition'
-import { WATER_LEVEL } from './format'
+import { ACESFilmicToneMapping, BufferGeometry, Color, Fog, InstancedBufferAttribute, InstancedMesh, Mesh, MeshBasicMaterial, NoToneMapping, Points, PointsMaterial, Scene, ShaderMaterial } from 'three'
+import { applyFlat, CLASS_COLOURS, classOf, COMPOSITION_CLASSES, countClasses, exactClass, flatMaterials, FRAME_CLASSES, restoreFlat, type SceneSave } from './composition'
+import { FOAM_CLASS_MODE, FOAM_GLSL } from './runek/foam'
 
 describe('the composition pass', () => {
   it('has a flat colour a class, every channel fully on or off', () => {
@@ -50,6 +50,8 @@ describe('the composition pass', () => {
     // The sitting wall is drawn with the promenade: they are one class of the composition.
     expect(classOf(material('wall'))).toBe('promenade')
     expect(classOf(material('revetment'))).toBe('revetment')
+    // The tetrapods are their own class: they cover the revetment and the water from the car (src/world/Tetrapods.tsx).
+    expect(classOf(material('tetrapod'))).toBe('tetrapod')
     for (const other of ['road', 'marking', 'pavement', 'building', 'roof', 'seawall', 'barrier', '']) expect(classOf(material(other))).toBe('other')
     // The Ocean's shader (its own uniforms) is the water, three's Sky the sky.
     expect(classOf(new ShaderMaterial({ uniforms: { uColorDeep: { value: 0 } } }))).toBe('water')
@@ -57,13 +59,62 @@ describe('the composition pass', () => {
     expect(classOf(new ShaderMaterial({ uniforms: {} }))).toBe('other')
   })
 
-  it('draws the foam where the sea meets the stone, a band either side of the waterline', () => {
-    // The revetment runs from the sitting wall's top down to 2 m under the water, so the band is the part of it the sea
-    // washes: it must sit on the waterline (M3 S1's cross-section, tools/world/seaface.ts).
-    expect(WATER_LEVEL).toBe(-0.5)
-    expect(FOAM_BAND).toBeGreaterThan(0.2)
-    expect(FOAM_BAND).toBeLessThan(1)
-    expect(WATER_LEVEL + FOAM_BAND).toBeLessThan(0.75)
+  it('counts the water and its foam from the sea shader itself, never from a stand-in', () => {
+    // The water keeps its own material and is switched into the class mode the foam is drawn from (runek/foam.ts), so the
+    // foam's pixels are the shipped frame's own foam. The shore the foam breaks on is a polyline of the area's bake.
+    expect(FOAM_GLSL).toContain('foamAt')
+    // The coast's distance is a baked field's one fetch now, not a per-fragment walk of the line (shoreField.ts).
+    expect(FOAM_GLSL).toContain('shoreDistance')
+    expect(FOAM_GLSL).not.toContain('uShore[')
+    const water = new ShaderMaterial({ uniforms: { uColorDeep: { value: 0 }, [FOAM_CLASS_MODE]: { value: 0 } } })
+    const scene = new Scene()
+    const mesh = new Mesh(new BufferGeometry(), water)
+    scene.add(mesh)
+    const gl = { toneMapping: ACESFilmicToneMapping }
+    const flat = flatMaterials()
+    const swaps = new Map()
+    const saved: { current: SceneSave | null } = { current: null }
+    applyFlat(scene, gl, flat, swaps, saved)
+    expect(mesh.material).toBe(water)
+    expect((water.uniforms as Record<string, { value: number }>)[FOAM_CLASS_MODE]!.value).toBe(1)
+    restoreFlat(scene, gl, flat, swaps, saved)
+    expect((water.uniforms as Record<string, { value: number }>)[FOAM_CLASS_MODE]!.value).toBe(0)
+  })
+
+  it('saves the water’s class mode once per uniform record, not once per mesh over it', () => {
+    // The sea's patch and its far plane are two meshes over ONE uniforms record (runek/Ocean.tsx): saving the mode per
+    // mesh read the 1 the first write had just put there, and restore put the sea back in class mode for good.
+    const uniforms: Record<string, { value: number }> = { uColorDeep: { value: 0 }, [FOAM_CLASS_MODE]: { value: 0 } }
+    const scene = new Scene()
+    const materials = [new ShaderMaterial({ uniforms }), new ShaderMaterial({ uniforms })]
+    for (const material of materials) scene.add(new Mesh(new BufferGeometry(), material))
+    const gl = { toneMapping: ACESFilmicToneMapping }
+    const flat = flatMaterials()
+    const swaps = new Map()
+    const saved: { current: SceneSave | null } = { current: null }
+    applyFlat(scene, gl, flat, swaps, saved)
+    expect(uniforms[FOAM_CLASS_MODE]!.value).toBe(1)
+    restoreFlat(scene, gl, flat, swaps, saved)
+    expect(uniforms[FOAM_CLASS_MODE]!.value).toBe(0)
+  })
+
+  it('puts aside a stone’s own tint, so its class is one exact colour', () => {
+    const scene = new Scene()
+    const material = new MeshBasicMaterial({ name: 'tetrapod' })
+    const mesh = new InstancedMesh(new BufferGeometry(), material, 2)
+    const colour = new InstancedBufferAttribute(new Float32Array(6).fill(0.5), 3)
+    mesh.instanceColor = colour
+    scene.add(mesh)
+    const gl = { toneMapping: ACESFilmicToneMapping }
+    const flat = flatMaterials()
+    const swaps = new Map()
+    const saved: { current: SceneSave | null } = { current: null }
+    applyFlat(scene, gl, flat, swaps, saved)
+    expect(mesh.instanceColor).toBeNull()
+    expect(mesh.material).toBe(flat.materials.tetrapod)
+    restoreFlat(scene, gl, flat, swaps, saved)
+    expect(mesh.instanceColor).toBe(colour)
+    expect(mesh.material).toBe(material)
   })
 
   it('puts the scene back as it found it, and disposes its own materials', () => {
@@ -79,7 +130,7 @@ describe('the composition pass', () => {
     scene.add(stars)
     const gl = { toneMapping: ACESFilmicToneMapping }
     const flat = flatMaterials()
-    const spies = [...Object.values(flat.materials), flat.revetment].map((material) => vi.spyOn(material, 'dispose'))
+    const spies = Object.values(flat.materials).map((material) => vi.spyOn(material, 'dispose'))
     const swaps = new Map()
     const saved: { current: SceneSave | null } = { current: null }
 

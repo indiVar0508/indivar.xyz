@@ -68,6 +68,10 @@ export type SeaLook = {
   glintRipple: number;
   /** How much fine ripple varies the surface's normal across the water (C1 fix 7): 0 is the smooth swell alone. */
   ripple: number;
+  /** The white water where the sea meets the sea face's stone (src/world/runek/foam.ts): its colour (linear RGB) and how
+   *  much of it there is. Bright by day, a faint grey-blue at night. */
+  foam: Vec3;
+  foamStrength: number;
 };
 
 export type SkyPreset = {
@@ -161,6 +165,13 @@ const farOf = (fog: FogRange, moonVisible: boolean, dark: number): number =>
 const SEA_DAY = { deep: '#1c4350', shallow: '#5b8886' };
 const SEA_NIGHT = { deep: '#02060d', shallow: '#06121f' };
 const SEA_GOLDEN = { deep: '#142b39', shallow: '#4a6a67' };
+/** The white water's colour (linear RGB): the sun's warmth at golden hour, a bright grey by day, a faint grey-blue at night
+ *  (the moon on broken water, not a white line). */
+const FOAM_GOLDEN: Vec3 = [0.86, 0.82, 0.72];
+const FOAM_DAY: Vec3 = [0.9, 0.91, 0.9];
+// The night's white water, 50% brighter than round 1's [0.035, 0.05, 0.075]: the foam at the stone is a lit thing on a dark
+// sea, and at the old value it was barely a smudge.
+const FOAM_NIGHT: Vec3 = [0.0525, 0.075, 0.1125];
 /** The sky's tint on the water at grazing angles (linear RGB). */
 const TINT_DAY: Vec3 = [0.34, 0.55, 0.72];
 const TINT_NIGHT: Vec3 = [0.004, 0.01, 0.03];
@@ -205,6 +216,8 @@ const golden = (tier: FogTier): SkyPreset => {
       glintStrength: 1.0,
       glintRipple: 0,
       ripple: 0.55,
+      foam: FOAM_GOLDEN,
+      foamStrength: 1,
     },
     env: {
       zenith: '#54759b',
@@ -247,6 +260,8 @@ const day = (tier: FogTier): SkyPreset => {
       glintStrength: 0.85,
       glintRipple: 0,
       ripple: 0.6,
+      foam: FOAM_DAY,
+      foamStrength: 1.05,
     },
     env: {
       zenith: '#4d7fae',
@@ -291,6 +306,8 @@ const night = (tier: FogTier): SkyPreset => {
       glintStrength: moon.visible ? 1.3 + 1.2 * moon.light : 0,
       glintRipple: 0.075,
       ripple: 0.22,
+      foam: FOAM_NIGHT,
+      foamStrength: 1.25,
     },
     env: {
       zenith: '#05070f',
@@ -367,6 +384,8 @@ const live = (now: Date, tier: FogTier): SkyPreset => {
       glintStrength: seaGlint.strength,
       glintRipple: seaGlint.ripple,
       ripple: mix(0.6, 0.22, dark),
+      foam: blend3(blend3(FOAM_DAY, FOAM_GOLDEN, warm), FOAM_NIGHT, dark),
+      foamStrength: mix(1.05, 1.25, dark),
     },
     env: {
       zenith: blend(blend('#4d7fae', '#54759b', warm), '#05070f', dark),

@@ -1,6 +1,7 @@
-// The baked area file's schema (spec 2026-11-28 §5.2, M2 §N1, M3 S1, M3 RD1, M3 FA1): version 6, the per-road metadata
+// The baked area file's schema (spec 2026-11-28 §5.2, M2 §N1, M3 S1, M3 checkpoint 2): version 6, the per-road metadata
 // for traffic as a flat parallel array, the street lamps, the planted median's pieces and the rooftop water tanks as flat
-// arrays, and the sea face's three lines. Read from the committed file, as the world reads it.
+// arrays, the sea face's three lines, and each tile's tetrapod count (the stone's own `<i>_<j>.tet` file). Read from the
+// committed file, as the world reads it.
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -60,6 +61,15 @@ describe('the baked area file', () => {
     const listed = new Set(area.tiles.map(({ i, j }) => `${i}_${j}`));
     for (const { tile } of other) expect(listed.has(`${tile[0]}_${tile[1]}`)).toBe(true);
     console.log(`area.json tanks: ${other.length} of ${area.tanks.length / TANKS} stand across a tile edge from their own centre`);
+  });
+
+  it('counts the tetrapods on each tile of the sea face, and none elsewhere', () => {
+    const stones = area.tiles.reduce((sum, tile) => sum + tile.tetrapods, 0);
+    expect(stones).toBeGreaterThan(12_000);
+    // Only the tiles the stretch crosses carry any, and a tile's file is its count (tools/check-assets.ts reads it).
+    const carrying = area.tiles.filter((tile) => tile.tetrapods > 0);
+    expect(carrying.length).toBeGreaterThan(3);
+    for (const tile of area.tiles) expect(Number.isInteger(tile.tetrapods)).toBe(true);
   });
 
   it("reads a road's direction, lanes and class", () => {

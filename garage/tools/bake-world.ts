@@ -15,7 +15,9 @@
 // of it the shoreline and its sea wall stay as they were, and a return wall stands on the seam each end closes on, from
 // the old sea wall to the new one: no gap at either end, drawn or collided. The sea face's meshes and collision are cut at
 // the tile edges before they are written (tiles.ts's clipByTile), so a streamed tile owns its whole share of the barrier.
-// area.json carries the stretch's kerb, wall and revetment edge.
+// area.json carries the stretch's kerb, wall and revetment edge, and each tile the number of tetrapods on its share of the
+// revetment (their own file, `<i>_<j>.tet`: src/world/tetrapod.ts). They are drawn as instanced meshes, one level of detail
+// a distance, and are not in the GLB.
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -28,13 +30,14 @@ import { closeRing, flat, level, merge, triangleList } from './world/mesh.ts'
 import { readOsm } from './world/osm.ts'
 import { streetLamps } from './world/lamps.ts'
 import { pavements } from './world/pavements.ts'
-import { seaface, seaSideChain } from './world/seaface.ts'
+import { REVETMENT_EDGE_Y, seaface, seaSideChain, tetrapodsByTile } from './world/seaface.ts'
 import { contains, coverage, type Point, type Polygon, type Polyline } from './world/polygon.ts'
 import { AREA, placeOf, projection } from './world/project.ts'
 import { medianPieces, medians } from './world/median.ts'
 import { roadCoords } from './world/roadFrame.ts'
 import { buildRoads } from './world/roads.ts'
 import { DEFAULT_START, findSpawn } from './world/spawn.ts'
+import { TETRAPOD_ARM } from '../src/world/tetrapod.ts'
 import { areaJson } from './world/areaJson.ts'
 import { measured } from './world/measure.ts'
 import { clipByTile, clipToTiles, splitByTile, tileGlb } from './world/tiles.ts'
@@ -165,6 +168,11 @@ for (const [key, part] of clipByTile(face.wallCollision)) tile(key).walls.push(p
 
 rmSync(join(OUT, 'tiles'), { recursive: true, force: true })
 mkdirSync(join(OUT, 'tiles'), { recursive: true })
+// The tetrapods: one file a tile, the units whose centres are in it, and the count in area.json's tile entry.
+const tetrapods = tetrapodsByTile(face.tetrapods)
+const tetrapodBytes = new Map(tetrapods.map(({ key, bytes }) => [key, bytes.byteLength]))
+const tetrapodCounts = new Map(tetrapods.map(({ key, count }) => [key, count]))
+for (const { key, bytes } of tetrapods) writeFileSync(join(OUT, 'tiles', `${key}.tet`), bytes)
 const entries: Omit<Area['tiles'][number], 'land'>[] = []
 let collisionTriangles = 0
 const byMaterial: Partial<Record<WorldMesh, number>> = {}
@@ -179,7 +187,8 @@ for (const [i, j] of keys) {
   writeFileSync(join(OUT, 'tiles', `${i}_${j}.col`), new Uint8Array(col))
   for (const [name, mesh] of Object.entries(merged) as [WorldMesh, Mesh][]) byMaterial[name] = (byMaterial[name] ?? 0) + mesh.indices.length / 3
   const triangles = Object.values(merged).reduce((sum, mesh) => sum + mesh.indices.length / 3, 0)
-  entries.push({ i, j, triangles, bytes: glb.byteLength + col.byteLength })
+  const name = `${i}_${j}`
+  entries.push({ i, j, triangles, bytes: glb.byteLength + col.byteLength + (tetrapodBytes.get(name) ?? 0), tetrapods: tetrapodCounts.get(name) ?? 0 })
   collisionTriangles += (collision.ground.length + collision.kerbs.length + collision.walls.length) / 9
 }
 
@@ -238,6 +247,8 @@ console.log(`${triangles} triangles drawn, ${collisionTriangles} for collision`)
 console.log(`drawn by material: ${Object.entries(byMaterial).map(([name, n]) => `${name} ${n}`).join(', ')}`)
 console.log(`largest tile ${biggest.i}_${biggest.j}: ${(biggest.bytes / MB).toFixed(2)} MB; most triangles ${densest.i}_${densest.j}: ${densest.triangles}`)
 console.log(`sea face: ${face.length.toFixed(0)} m from Nariman Point (ways ${face.ways.join(', ')}), kerb ${face.lines.kerb.length} points`)
+const onBed = face.tetrapods.filter((unit) => unit.y > REVETMENT_EDGE_Y - TETRAPOD_ARM)
+console.log(`tetrapods: ${face.tetrapods.length} on the revetment (${(face.tetrapods.length / face.length).toFixed(1)} a metre of shoreline), ${onBed.length} whose centre is over the bed, in ${tetrapods.length} tiles, ${[...tetrapodBytes.values()].reduce((a, b) => a + b, 0) / 1024} KB`)
 console.log(`${roads.graph.edges.length} roads, ${portals.length} tunnel portals walled off, ${planted.length} median pieces`)
 console.log(`spawn: way ${spawn.way} (${spawn.length.toFixed(0)} m), at x ${sx.toFixed(2)}, z ${sz.toFixed(2)} (${lat.toFixed(6)}, ${lon.toFixed(6)}), heading ${((spawn.heading * 180) / Math.PI).toFixed(1)}° anticlockwise from north`)
 const lampCounts = [0, 0, 0, 0]

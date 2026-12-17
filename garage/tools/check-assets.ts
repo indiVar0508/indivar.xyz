@@ -13,6 +13,7 @@ import { CLUTCH_NODES, DOG_NODES, DRIVE_PIVOTS, driveAssetErrors, ROLLER_NODES }
 import { ENGINE_PARTS, engineAssetErrors, INTERNALS_NODES, internalsAssetErrors, partNode, turboAssetErrors, type Box } from '../src/engine/manifest.ts';
 import type { Vec3 } from '../src/math.ts';
 import { decodeCollision } from '../src/world/format.ts';
+import { decodeTetrapods } from '../src/world/tetrapod.ts';
 import { worldAssetErrors, type WorldTileFacts } from '../src/world/manifest.ts';
 
 const models = resolve(import.meta.dirname, '../public/models');
@@ -123,11 +124,16 @@ async function checkWorld(): Promise<boolean> {
   const tiles: WorldTileFacts[] = [];
   for (const file of readdirSync(join(dir, 'tiles')).filter((name) => name.endsWith('.glb')).sort()) {
     const name = file.slice(0, -'.glb'.length);
-    const [glb, col] = [join(dir, 'tiles', file), join(dir, 'tiles', `${name}.col`)];
+    const [glb, col, tet] = [join(dir, 'tiles', file), join(dir, 'tiles', `${name}.col`), join(dir, 'tiles', `${name}.tet`)];
     const meshes = Object.fromEntries((await io.read(glb)).getRoot().listMeshes().map((mesh) => [mesh.getName(), meshTriangles(mesh)]));
     const data = existsSync(col) ? readFileSync(col) : null;
     const ground = data && decodeCollision(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer).ground.length / 9;
-    tiles.push({ name, bytes: statSync(glb).size + (data?.byteLength ?? 0), meshes, ground });
+    let tetrapods: number | null = null;
+    if (existsSync(tet)) {
+      const units = readFileSync(tet);
+      tetrapods = decodeTetrapods(units.buffer.slice(units.byteOffset, units.byteOffset + units.byteLength) as ArrayBuffer, `${name}.tet`).length;
+    }
+    tiles.push({ name, bytes: statSync(glb).size + (data?.byteLength ?? 0) + (existsSync(tet) ? statSync(tet).size : 0), meshes, ground, tetrapods });
   }
   const errors = worldAssetErrors({ area, tiles });
   if (errors.length > 0) {

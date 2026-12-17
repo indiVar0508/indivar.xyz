@@ -52,6 +52,28 @@ describe("the drive world's compile work", () => {
     expect(deduped.map((item) => item.key)).toContain('program:same-key');
   });
 
+  it('gives the sea face’s patched surfaces a compile entry of their own, behind the loading screen', () => {
+    // The promenade and the wall are standard materials whose source is patched (src/world/surface.ts): grouping them with
+    // the plain world:standard program dropped their link from the schedule, so the patch linked on first sight of the
+    // promenade — late in the drive.
+    const plain = new MeshStandardMaterial({ name: 'road' });
+    const patched = new MeshStandardMaterial({ name: 'promenade' });
+    patched.userData.surfacePatched = true;
+    const wall = new MeshStandardMaterial({ name: 'wall' });
+    wall.userData.surfacePatched = true;
+    const scene = new Group();
+    scene.add(new Mesh(new BufferGeometry(), plain));
+    scene.add(new Mesh(new BufferGeometry(), patched));
+    scene.add(new Mesh(new BufferGeometry(), wall));
+    const { gl } = fakeRenderer(new Map<Material, string>());
+    const programs = sceneWork(gl, scene, new Map()).filter((item) => item.kind === 'program');
+    // Two entries, not one: the plain world program and the patched one (which the promenade and the wall share).
+    expect(programs.map((item) => item.key)).toEqual(['program:world:standard', 'program:world:surface']);
+    expect(programs.map((item) => item.family)).toEqual(['world:standard', 'world:surface']);
+    const surface = programs.find((item) => item.key === 'program:world:surface');
+    expect((surface as { material?: Material }).material).toBe(patched);
+  });
+
   it('queues textures inside shader uniforms, not only direct material maps', () => {
     const map = new Texture();
     map.name = 'direct';

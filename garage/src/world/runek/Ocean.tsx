@@ -5,6 +5,9 @@ import * as THREE from 'three'
 import type { WaterShape } from './nodes/water'
 import { FOG_DEPTH_GLSL } from './fogDepth'
 import { normalGlsl, patchNormalGlsl } from './waveNormal'
+import { FOAM_CLASS_MODE, FOAM_GLSL } from './foam'
+import { SHORE_FIELD_GLSL } from '../shoreField'
+import { shoreUniforms } from '../shoreTexture'
 
 // The WebGPU (TSL) twin of the shader below, loaded only under a node renderer.
 const waterNodes = lazyModule(() => import('./nodes/water'))
@@ -57,6 +60,13 @@ export interface OceanProps {
   /** Local: a flat plane this wide (default 14000) under the patch, in the same colours, so the sea reaches the horizon
    *  when the fog is far (the patch alone ends at its size). 0 for none. */
   farSize?: number
+  /** Local: the shore the white water breaks on, in world [x, z] metres — the revetment's outer edge (area.json's
+   *  `seaface.revetment`). Empty: no foam at all. */
+  shore?: readonly (readonly [number, number])[]
+  /** Local: the foam's colour (raw RGB), and how much of it there is (default 1). The preset gives both: near-white by
+   *  day, a faint grey-blue at night. */
+  foamColor?: Vec3
+  foamStrength?: number
 }
 
 // Long, slow ocean swells (lower frequencies than a Lake's chop), shared by the patch's vertices and the far plane's pixels.
@@ -135,6 +145,10 @@ const FRAGMENT = /* glsl */ `
   varying vec3 vNormal;
   varying float vWave;
 
+  ${SHORE_FIELD_GLSL}
+
+  ${FOAM_GLSL}
+
   #ifdef FAR
   ${WAVES}
   #endif
@@ -175,6 +189,14 @@ const FRAGMENT = /* glsl */ `
     float fresnel = pow(1.0 - max(dot(nd, viewDir), 0.0), 3.0);
     col = mix(col, uSkyColor, fresnel * 0.35);
 
+    // The first 15–25 m of water from the stone is murky: silt and weed churned up at the sea face, blending into the slate
+    // offshore. It is the same baked field the foam reads (shoreField.ts), so it follows the coast exactly, and it stops
+    // before the swell and the glitter, which are a later task's.
+    if (uFieldReady > 0.5) {
+      float murk = 1.0 - smoothstep(8.0, 24.0, shoreDistance(vWorldPos.xz));
+      col = mix(col, uNearShoreColor, murk * uNearShore);
+    }
+
     // sun glint
     vec3 gn = nd;
     if (uGlintRipple > 0.0) {
@@ -195,6 +217,23 @@ const FRAGMENT = /* glsl */ `
     col += pow(max(m - 0.6, 0.0), 2.0) * 0.35;
 
     float alpha = 0.86 + fresnel * 0.14;
+
+    // The white water among the outer tetrapods (foam.ts): a band out from the revetment's edge, broken by the swell's
+    // phase and two octaves of noise, drawn over the water and more opaque than it.
+    float foam = foamAt(vWorldPos.xz, uTime, vWaveF);
+    col = mix(col, uFoamColor, foam * uFoamStrength);
+    alpha = mix(alpha, 1.0, foam * uFoamStrength);
+
+    // The composition pass's class mode (?qa&classes): the very same field, drawn as one exact colour a class, so the foam
+    // the shipped frame shows is the foam that is counted (composition.tsx). No tone mapping, no fog: the pass wants the
+    // palette's bytes.
+    if (uClassMode > 0.5) {
+      // A quarter of the foam's cover is where the water is visibly white: the class counts the foam the frame shows, not
+      // only where it is at its fullest.
+      gl_FragColor = vec4(foam > 0.25 ? vec3(1.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0), 1.0);
+      #include <colorspace_fragment>
+      return;
+    }
 
     gl_FragColor = vec4(col, alpha);
     // The one tone mapping (G1), applied once: the sea is drawn through the same pipeline as the world.
@@ -234,6 +273,9 @@ export function Ocean({
   ripple = 0,
   skyColor = [0.62, 0.78, 0.9],
   farSize = 14000,
+  shore,
+  foamColor = [0.94, 0.93, 0.88],
+  foamStrength = 1,
 }: OceanProps) {
   const { unit, palette, ground } = useWorld()
   const deep = colorDeep ?? palette.waterDeep
@@ -261,6 +303,15 @@ export function Ocean({
       uFogColor: { value: new THREE.Color('#ffffff') },
       uFogNear: { value: 1e6 },
       uFogFar: { value: 1e7 },
+      // The white water's own uniforms (foam.ts): the coast's baked field (shoreTexture.ts) and the class mode.
+      ...shoreUniforms,
+      uFoamColor: { value: new THREE.Color(...(foamColor as [number, number, number])) },
+      // The murky grey-green of the water at the stone (#5f6b5e), and how much of it shows (the presets keep it the same:
+      // it is silt, not light).
+      uNearShoreColor: { value: new THREE.Color('#5f6b5e') },
+      uNearShore: { value: 0.72 },
+      uFoamStrength: { value: foamStrength },
+      uClassMode: { value: 0 },
     }),
     // The colours, the sun and the glint are written each frame (below), so a change of time never rebuilds the
     // material and its program: the dependencies are only what the shader's own constants come from.
@@ -300,12 +351,14 @@ export function Ocean({
     [uniforms],
   )
   useEffect(() => () => farMaterial.dispose(), [farMaterial])
-  const live = { deep, shallow, sunPosition, glintColor, glintPower, glintStrength, glintRipple, ripple, skyColor }
+  const live = { deep, shallow, sunPosition, glintColor, glintPower, glintStrength, glintRipple, ripple, skyColor, foamColor, foamStrength }
   const latest = useRef(live)
   latest.current = live
 
   useFrame((state, delta) => {
-    uniforms.uTime.value += delta
+    // The composition pass draws the sea in its class mode, where the class is a class wherever the swell is: the clock
+    // stops there, so the foam the pass counts is the same foam on every frame and the two counts are comparable runs.
+    if (uniforms.uClassMode.value < 0.5) uniforms.uTime.value += delta
     const now = latest.current
     uniforms.uColorDeep.value.set(now.deep)
     uniforms.uColorShallow.value.set(now.shallow)
@@ -316,6 +369,8 @@ export function Ocean({
     uniforms.uGlintRipple.value = now.glintRipple
     uniforms.uRipple.value = now.ripple
     uniforms.uSkyColor.value.set(...now.skyColor)
+    uniforms.uFoamColor.value.setRGB(...(now.foamColor as [number, number, number]))
+    uniforms.uFoamStrength.value = now.foamStrength
     // Mirror the world's distance fog so the ocean horizon matches everything else.
     const fog = state.scene.fog
     if (fog && 'near' in fog) {

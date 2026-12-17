@@ -34,7 +34,9 @@ export type Median = { x: number; z: number; yaw: number; kind: number; width: n
 export const MEDIAN_KINDS = ['kerb', 'cluster', 'shrub'] as const;
 
 /** The version of `area.json` this code reads. The file is asked for by it (`area.json?v=6`), and so are the tiles
- *  (`tiles/<name>.glb?v=6`): a cached older file is never paired with newer code. */
+ *  (`tiles/<name>.glb?v=6`, `.col`, `.tet`): a cached older file is never paired with newer code. Version 6 (M3
+ *  checkpoint 2) has the road's surface coordinates, the buildings' facade attributes and trim, the median, the rooftop
+ *  tanks and each tile's tetrapod count (its `.tet` file). */
 export const AREA_VERSION = 6;
 
 /** Throws a clear error if the loaded area.json is not the version this code reads. */
@@ -50,8 +52,11 @@ export type Area = {
   tile: typeof TILE;
   /** The bake area's extent. */
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
-  /** The tiles that hold anything (open sea holds nothing). `triangles` are the GLB's; `bytes` are its GLB and .col together; `land` is its land mask, packed (land.ts). */
-  tiles: { i: number; j: number; triangles: number; bytes: number; land: string }[];
+  /**
+   * The tiles that hold anything (open sea holds nothing). `triangles` are the GLB's; `bytes` are its GLB, .col and .tet
+   * together; `land` is its land mask, packed (land.ts); `tetrapods` is how many units its `.tet` file holds (0: none).
+   */
+  tiles: { i: number; j: number; triangles: number; bytes: number; land: string; tetrapods: number }[];
   /**
    * Where the car starts, its body at rest height. `heading` is in radians about +y, anticlockwise seen from above:
    * 0 faces north (-z) and π/2 faces west (-x), so the car faces `forward(heading)`. It is the `rotation.y` of an

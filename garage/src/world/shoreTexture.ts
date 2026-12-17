@@ -1,0 +1,48 @@
+// The coast's field as the shaders read it: one R8 texture, built once from area.json's two lines (src/world/shoreField.ts),
+// and the uniforms that carry its frame. It is the water's (runek/Ocean.tsx, the foam and the murky water at the stone); the
+// paving's kerb strip has been dropped with it (surface.ts: round 1's dark strip was part of what made the promenade busy),
+// so there is one map and one fetch in the frame.
+import { DataTexture, LinearFilter, RedFormat, UnsignedByteType, Vector2, Vector4, type Texture } from 'three'
+import { buildShoreField, SHORE_TEXEL, type Point2, type ShoreField } from './shoreField'
+
+/** The uniforms every patched shader reads (see SHORE_FIELD_GLSL): one map, one frame. */
+export const shoreUniforms = {
+  uFieldMap: { value: null as Texture | null },
+  uFieldOrigin: { value: new Vector4(0, 0, 1, 0) },
+  uFieldTexel: { value: new Vector2(SHORE_TEXEL, SHORE_TEXEL) },
+  uFieldSize: { value: new Vector2(1, 1) },
+  uFieldReady: { value: 0 },
+}
+
+let field: ShoreField | null = null
+
+/** The field this page has baked, for the tests and the QA hooks. */
+export const shoreFieldBuilt = (): ShoreField | null => field
+
+/**
+ * Bakes the coast's field from the area's two lines and hands it to every shader that reads it. Called once an area arrives
+ * (Area.tsx); a second area replaces the map in place.
+ */
+export function setShoreField(shore: readonly Point2[], kerb: readonly Point2[]): ShoreField | null {
+  if (shore.length < 2) {
+    shoreUniforms.uFieldReady.value = 0
+    return null
+  }
+  const built = buildShoreField(shore, kerb)
+  field = built
+  const { frame } = built
+  const texture = new DataTexture(built.data, frame.width, frame.height, RedFormat, UnsignedByteType)
+  // No mips (it is a distance, not a picture), and linear filtering: that is the bilinear sample the field's own test
+  // measures, so the shader reads what the test verified.
+  texture.minFilter = LinearFilter
+  texture.magFilter = LinearFilter
+  texture.generateMipmaps = false
+  texture.needsUpdate = true
+  shoreUniforms.uFieldMap.value?.dispose()
+  shoreUniforms.uFieldMap.value = texture
+  shoreUniforms.uFieldOrigin.value.set(frame.origin[0], frame.origin[1], frame.along[0], frame.along[1])
+  shoreUniforms.uFieldTexel.value.set(frame.texel, frame.texel)
+  shoreUniforms.uFieldSize.value.set(frame.width, frame.height)
+  shoreUniforms.uFieldReady.value = 1
+  return built
+}
