@@ -1,12 +1,19 @@
-// Marine Drive's facades (M3 FA1, extending M2 N2 / M3 G1): the building material's own program draws the 1930s–40s Art
-// Deco row and the rest of the city from three vertex attributes baked into the tiles (buildings.ts) — a building id, the
-// facade's u (metres along the wall, continuous around the footprint) and v (metres above the ground), and the roof
-// height. Everything else is arithmetic on those and the time of day: the palette and its per-building brightness, 3 m
-// storeys, a window grid whose pitch varies by building, a lighter slab band at each floor with the chajja's shadow
-// under it, recessed dark glass in a lighter frame, streaks under the sills, grime at the base, a darker ground floor
-// with larger openings, a parapet band, and the same lit windows at night (25%, warm and varied, `windowLevel`). ONE
-// program, as before: both the vertex and the fragment half are patched in, and only uniforms change between presets.
+// Marine Drive's facades (M3 FA1, fixed in FA1fix): the building material's own program draws the 1930s–40s Art Deco row
+// and the rest of the city from attributes baked into the tiles (buildings.ts) — a building id, the facade's u (metres
+// along the wall, continuous round the footprint) and v (metres above the ground), the roof height, the building's
+// layout and a trim code. Everything else is arithmetic on those and the time of day.
+//
+// The layout (facade.ts) is baked, not hashed here: the bay pitch, the bays in a flat's group, the balconies' cadence and
+// the palette with the window style are the SAME numbers tools/world/trim.ts builds real balconies, chajjas and fins on,
+// so a chajja can never land beside its window. The vertex half keeps the building's colour, so the fragment half pays
+// for no palette lookup and no per-building hashing: its hashes are the weathering's cells, the ground floor's and the
+// night's lit window — five a fragment at the most.
+//
+// The real trim (the sea-facing row within 300 m of the start) arrives as extra triangles in the same mesh, with a
+// nonzero `_TRIM` code: those skip the window grid and take the wall's colour, 8 % lighter for slabs and chajjas. ONE
+// program, as before: both halves are patched in, and only uniforms change between presets.
 import type { Material, MeshStandardMaterial } from 'three';
+import { BAY_PITCH, FACADE_PACK, GROUND_FLOOR, LAYOUTS, PIER, STOREY, WINDOWS } from './facade';
 import { LIT_SHARE, night } from './night';
 
 /** The windows' share that is lit (0 to 1) and its brightness, written by the world when the preset changes (`uLitShare`,
@@ -14,23 +21,66 @@ import { LIT_SHARE, night } from './night';
  *  recompile. */
 export const windowLevel = { share: { value: LIT_SHARE }, glow: { value: 1 } };
 
-/** The shader's copy of `windowHash` (night.ts): float-only, so it gives the same numbers on any GPU. */
+const f = (value: number, digits = 3): string => value.toFixed(digits);
+
+/** The facade's numbers, written into the GLSL from facade.ts so the shader and the bake's trim cannot disagree. */
+const CONSTANTS = /* glsl */ `
+  const float STOREY = ${f(STOREY)};
+  const float GROUND = ${f(GROUND_FLOOR)};
+  const float PIER = ${f(PIER)};
+  // Each layout's window above its floor: half-width, sill and head in metres (facade.ts's WINDOWS).
+  const vec3 WINDOW[${WINDOWS.length}] = vec3[${WINDOWS.length}](${WINDOWS.map((w) => `vec3(${f(w.half, 2)}, ${f(w.sill, 2)}, ${f(w.head, 2)})`).join(', ')});
+`;
+
+/** Linear-light mixes of the palette's sRGB values: ivory, cream, faded mint, dusty pink, pale ochre, pale blue, grey. */
+const PALETTE = /* glsl */ `
+  const vec3 PALETTE[7] = vec3[7](
+    vec3(0.8148, 0.7529, 0.6038),
+    vec3(0.7758, 0.6724, 0.4564),
+    vec3(0.5841, 0.6867, 0.5583),
+    vec3(0.7157, 0.5210, 0.4678),
+    vec3(0.6939, 0.5271, 0.2705),
+    vec3(0.5457, 0.6240, 0.6724),
+    vec3(0.6240, 0.5906, 0.5271)
+  );
+`;
+
+/** A cell hash with no sine and no `fract` of an integer plus a constant: it takes the integer cell itself, so the
+ *  weathering varies from cell to cell (FA1fix 1a). */
 const HASH = /* glsl */ `
-  float windowHash(vec3 id, float salt) {
-    vec3 p = fract((id + salt * vec3(17.31, 5.77, 3.13)) * vec3(0.1031, 0.103, 0.0973));
-    float d = dot(p, p.yzx + 33.33);
-    p += d;
-    return fract((p.x + p.y) * p.z);
+  float cellHash(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
   }
 `;
 
 const VERTEX_DECL = /* glsl */ `
   attribute vec3 _facade;
   attribute float _building;
+  attribute vec4 _layout;
+  attribute float _trim;
   varying vec3 vWinPos;
   varying vec3 vWinNrm;
   varying vec3 vFacade;
+  varying vec4 vLayout;
+  varying vec3 vTint;
   varying float vBuild;
+  varying float vTrim;
+  ${PALETTE}
+`;
+
+const VERTEX_BODY = /* glsl */ `
+  vWinPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+  vWinNrm = normalize(mat3(modelMatrix) * objectNormal);
+  vFacade = _facade;
+  vLayout = _layout;
+  vBuild = _building;
+  vTrim = _trim;
+  // The building's colour, once per vertex instead of once per fragment: its palette colour (the row's order, baked)
+  // and ±4 % of its own brightness.
+  float packed = _layout.w * 8.0;
+  vTint = PALETTE[int(clamp(floor(packed), 0.0, 6.0))] * (0.96 + 0.08 * fract(_building * 7.7));
 `;
 
 const FRAGMENT_DECL = /* glsl */ `
@@ -40,133 +90,151 @@ const FRAGMENT_DECL = /* glsl */ `
   varying vec3 vWinPos;
   varying vec3 vWinNrm;
   varying vec3 vFacade;
+  varying vec4 vLayout;
+  varying vec3 vTint;
   varying float vBuild;
+  varying float vTrim;
+  ${PALETTE}
+  ${CONSTANTS}
   ${HASH}
-  const float STOREY = 3.0;
-  // Linear-light mixes of the palette's sRGB values (ivory, cream, faded mint, dusty pink, pale ochre, pale blue, light
-  // grey): the facade shader replaces the bake's single tan with these.
-  const vec3 FACADE_PALETTE[7] = vec3[7](
-    vec3(0.8148, 0.7529, 0.6038),
-    vec3(0.7758, 0.6724, 0.4564),
-    vec3(0.5841, 0.6867, 0.5583),
-    vec3(0.7157, 0.5210, 0.4678),
-    vec3(0.6939, 0.5271, 0.2705),
-    vec3(0.5457, 0.6240, 0.6724),
-    vec3(0.6240, 0.5906, 0.5271)
-  );
-  // A cheap, bounded hash for the facade's own variation (brightness, pitch, streaks): the argument is wrapped, so it is
-  // stable on every GPU that has a sine.
-  float facadeHash(float x) {
-    return fract(sin(fract(x) * 127.1 + 3.7) * 43758.5453);
-  }
 `;
 
 const FRAGMENT_BODY = /* glsl */ `
   #include <emissivemap_fragment>
   {
     vec3 wn = normalize(vWinNrm);
-    // Vertical faces only: the walls, never a roof or a sliver of one.
-    float wall = 1.0 - smoothstep(0.25, 0.45, abs(wn.y));
-    if (wall > 0.002) {
-      float id = vBuild;
-      float u = vFacade.x * 1024.0;   // metres along the wall (buildings.ts's FACADE.u)
-      float v = vFacade.y * 256.0;    // metres above the ground (FACADE.v)
-      float roof = vFacade.z * 256.0; // the building's roof height
+    vec3 tint = vTint;
+    if (vTrim > 0.25) {
+      // The real trim (tools/world/trim.ts): slabs and chajjas read 8 % lighter than their wall, rails and fins take the
+      // wall's own colour. No window grid: the geometry is the detail.
+      diffuseColor.rgb = tint * (vTrim < 0.75 ? 1.08 : 1.0);
+    } else {
+      // Vertical faces only: the walls, never a roof or a sliver of one.
+      float wall = 1.0 - smoothstep(0.25, 0.45, abs(wn.y));
+      if (wall > 0.002) {
+        float id = vBuild;
+        float u = vFacade.x * ${f(FACADE_PACK.u, 1)};   // metres along the wall (buildings.ts)
+        float v = vFacade.y * ${f(FACADE_PACK.v, 1)};   // metres above the ground
+        float roof = vFacade.z * ${f(FACADE_PACK.v, 1)}; // the building's roof height
+        float pitch = ${f(BAY_PITCH.min, 1)} + ${f(BAY_PITCH.range, 1)} * vLayout.x;
+        float bays = 2.0 + 2.0 * vLayout.y;              // 2, 3 or 4 bays to a flat's group
+        float style = fract(vLayout.w * 8.0);
+        vec3 shape = WINDOW[int(clamp(floor(style * ${f(LAYOUTS, 1)}), 0.0, ${f(LAYOUTS - 1, 1)}))];
+        float halfPane = shape.x;
+        float sill = shape.y;
+        float head = shape.z;
+        float group = bays * pitch + PIER;
 
-      // The palette, a per-building brightness of ±4%, warmed by the low sun at golden hour.
-      float h0 = facadeHash(id * 61.7 + 0.37);
-      vec3 wallColor = FACADE_PALETTE[int(clamp(floor(h0 * 7.0), 0.0, 6.0))] * (0.96 + 0.08 * facadeHash(id * 7.7 + 0.11));
-      float golden = clamp(4.0 * uNight * (1.0 - uNight), 0.0, 1.0);
-      wallColor *= mix(vec3(1.0), vec3(1.09, 0.99, 0.86), golden * 0.8);
+        float au = max(fwidth(u), 1e-4);
+        float av = max(fwidth(v), 1e-4);
+        float px = max(au, av);
+        // Every fine thing fades out before it is smaller than a pixel, in both directions of the facade: the frame, the
+        // sill's shadow, the shutter's ribs, the fin, the streaks and the noise never shimmer at a distance (1c).
+        float fadeFine = 1.0 - smoothstep(0.04, 0.10, px);
+        float fadeMid = 1.0 - smoothstep(0.12, 0.32, px);
+        float fadeCoarse = 1.0 - smoothstep(0.45, 1.10, px);
 
-      float pitch = 2.6 + 0.6 * facadeHash(id * 29.7 + 2.3); // this building's window bay, 2.6 to 3.2 m
-      float au = max(fwidth(u), 1e-4);
-      float av = max(fwidth(v), 1e-4);
+        float ground = 1.0 - smoothstep(GROUND - 0.5, GROUND, v);
+        float parapet = smoothstep(roof - 0.95, roof - 0.85, v);
+        float open = (1.0 - ground) * (1.0 - parapet);
 
-      // The ground floor (below 3.5 m) and the top 0.9 m have no upper-storey grid.
-      float ground = 1.0 - smoothstep(3.0, 3.5, v);
-      float parapet = smoothstep(roof - 0.95, roof - 0.85, v);
-      float open = (1.0 - ground) * (1.0 - parapet);
+        float fv = fract(v / STOREY);
+        float h = fv * STOREY;                    // metres above this floor
+        float storey = floor(v / STOREY);
+        float groupIdx = floor(u / group);
+        float local = u - groupIdx * group;
+        float k = floor(local / pitch);
+        float wu = local - (k + 0.5) * pitch;      // metres from the bay's centre
+        float inBay = 1.0 - step(bays - 0.5, k);   // the wider pier between groups has no window
+        float bayFade = 1.0 - smoothstep(0.18, 0.45, fwidth(u / pitch));
 
-      float cell = u / pitch;
-      float col = floor(cell);
-      float fv = fract(v / STOREY);
-      float storey = floor(v / STOREY);
-      float wu = (fract(cell) - 0.5) * pitch;   // metres from the bay's centre
-      float wv = (fv - 0.5) * STOREY;           // metres from the storey's centre, +0.75 at the window's head
-      // Below a few pixels a bay the grid would shimmer: fade its fine work to the wall's average colour.
-      float detail = 1.0 - smoothstep(0.18, 0.45, fwidth(cell));
+        vec3 wallColor = tint;
 
-      // A 0.25 m band of the slab at every 3 m line, a little lighter than the wall.
-      float slab = min(fv, 1.0 - fv) * STOREY;
-      float band = 1.0 - smoothstep(0.125 - av, 0.125 + av, slab);
-      wallColor = mix(wallColor, min(wallColor * 1.16 + 0.010, vec3(1.0)), band * (1.0 - ground * 0.6));
+        // The slab band at every floor line (0.25 m, a little lighter) and the chajja's shadow just above each window
+        // head, immediately under the upper slab: between them the storeys read (1b).
+        float slabLine = min(fv, 1.0 - fv) * STOREY;
+        float band = 1.0 - smoothstep(0.125 - av, 0.125 + av, slabLine);
+        wallColor = mix(wallColor, min(wallColor * 1.14 + 0.008, vec3(1.0)), band * (1.0 - ground * 0.6));
+        float shadow = smoothstep(head + 0.02, head + 0.16, h) * (1.0 - smoothstep(STOREY - 0.22, STOREY - 0.06, h));
+        wallColor *= 1.0 - 0.32 * shadow * open * (1.0 - uNight * 0.7);
 
-      // The chajja's shadow: the soft darker band just under each slab, over the windows, stronger by day and still
-      // there at golden hour (the low sun throws it long).
-      float chajja = smoothstep(0.03, 0.12, fv) * (1.0 - smoothstep(0.34, 0.52, fv)) * (1.0 - uNight * 0.7);
-      wallColor *= 1.0 - 0.36 * chajja * open;
+        // Weathering: a streak under each sill, measured DOWN from the sill so its 0.85 to 1.6 m fade actually runs;
+        // grime in the bottom metre; and value noise on two scales so no wall is a flat fill. The cells are hashed from
+        // their integer coordinates, and each fades with the facade's own derivatives (1a, 1c).
+        float below = sill - h;
+        float streak = step(0.55, cellHash(vec2(floor(u * 1.6), id * 91.0))) * smoothstep(0.05, 0.28, below) * (1.0 - smoothstep(0.85, 1.6, below));
+        wallColor *= 1.0 - 0.26 * streak * (1.0 - ground) * fadeMid;
+        wallColor *= 1.0 - 0.26 * (1.0 - smoothstep(0.0, 1.3, v)) * fadeCoarse;
+        wallColor *= 1.0 + (0.10 * cellHash(vec2(floor(u * 1.5), floor(v * 1.2) + id * 97.0)) - 0.05) * fadeMid;
+        wallColor *= 1.0 + (0.10 * cellHash(vec2(floor(u * 0.4), floor(v * 0.35) + id * 53.0)) - 0.05) * fadeCoarse;
 
-      // A few vertical fins at the stairwells (some buildings have them, some do not): a lighter face and the shadow
-      // line beside it, which is what breaks the near wall's flat plane.
-      float fin = 0.0;
-      float finShadow = 0.0;
-      if (facadeHash(id * 43.9 + 1.7) < 0.6) {
-        float finSpacing = pitch * 3.0;
-        float fromFin = abs(fract(u / finSpacing + 0.5) - 0.5) * finSpacing;
-        fin = (1.0 - smoothstep(0.14, 0.34, fromFin)) * open;
-        finShadow = smoothstep(0.34, 0.46, fromFin) * (1.0 - smoothstep(0.46, 0.70, fromFin)) * open;
+        // The window: a 10 cm frame a little lighter than the wall, a pale sill under it (the water runs off there), and
+        // a pane whose glass is bright enough to read as glass by day and reflects the sky at a grazing angle.
+        float win = (1.0 - smoothstep(halfPane - au, halfPane + au, abs(wu)))
+          * smoothstep(sill - av, sill + av, h) * (1.0 - smoothstep(head - av, head + av, h)) * open * inBay * bayFade;
+        float frame = (1.0 - smoothstep(halfPane + 0.10 - au, halfPane + 0.10 + au, abs(wu)))
+          * smoothstep(sill - 0.10 - av, sill - 0.10 + av, h) * (1.0 - smoothstep(head + 0.10 - av, head + 0.10 + av, h))
+          * open * inBay * bayFade;
+        wallColor = mix(wallColor, wallColor * 1.16 + 0.010, frame * fadeFine);
+        float sillLine = (1.0 - smoothstep(0.05 - av, 0.09 + av, abs(h - (sill - 0.14)))) * (1.0 - smoothstep(halfPane + 0.02, halfPane + 0.12, abs(wu)));
+        wallColor = mix(wallColor, wallColor * 1.20 + 0.012, sillLine * open * inBay * fadeFine);
+
+        vec3 eye = normalize(cameraPosition - vWinPos);
+        // Fresnel on the wall's normal: a glancing view reflects the sky, a head-on one is mostly the room behind.
+        float fresnel = pow(1.0 - clamp(abs(dot(wn, eye)), 0.0, 1.0), 4.0);
+        float reflect = mix(0.15, 0.30, fresnel) * (1.0 - 0.75 * uNight);
+        vec3 sky = mix(vec3(0.34, 0.44, 0.58), vec3(0.10, 0.14, 0.22), uNight);
+        vec3 pane = mix(vec3(0.075, 0.090, 0.105), vec3(0.155, 0.180, 0.210), clamp((h - sill) / max(head - sill, 0.01), 0.0, 1.0));
+        vec3 glass = mix(pane * (1.0 - 0.5 * uNight), sky, reflect);
+        // Curtains or blinds in about a quarter of the bays, pulled up over the lower 40 to 70% of the pane.
+        float bayKey = fract(id * 37.3 + groupIdx * 0.618 + k * 0.377 + storey * 0.271);
+        float clothTop = 0.4 + 0.3 * fract(bayKey * 7.13);
+        float cloth = step(bayKey, 0.25) * (1.0 - smoothstep(clothTop - 0.08, clothTop, (h - sill) / max(head - sill, 0.01)));
+        glass = mix(glass, vec3(0.58, 0.51, 0.41) * (1.0 - 0.45 * uNight), cloth * 0.8);
+        wallColor = mix(wallColor, glass, win);
+
+        // Night: the same grid, the checkpoint-1 share of windows lit, warm and varied. One hash gives the choice and its
+        // brightness, so the dark half of the day pays for no second one.
+        if (uLitShare > 0.001) {
+          float key = cellHash(vec2(groupIdx * 8.0 + k + storey * 41.0, id * 4096.0));
+          float lit = step(key, uLitShare);
+          float level = 0.28 + 1.08 * pow(fract(key * 23.71), 1.7);
+          totalEmissiveRadiance += mix(vec3(1.0, 0.62, 0.30), vec3(0.80, 0.88, 1.0), step(0.86, fract(key * 7.7))) * level * 1.05 * lit * win * uWinGlow;
+        }
+
+        // The ground floor: darker, 3.6 m bays of which a quarter are rolling shutters, the rest residential entrances
+        // in a 1.5 to 2 m doorway and a 1.2 m compound wall line along the frontage (4).
+        if (ground > 0.002) {
+          float cell = floor(u / 3.6);
+          float gw = u - (cell + 0.5) * 3.6;
+          float gkey = cellHash(vec2(cell, id * 61.0));
+          vec3 base = tint * 0.72 * (0.90 + 0.14 * gkey);
+          base = mix(base, tint * 0.82, (1.0 - smoothstep(1.16 - av, 1.20 + av, v)) * 0.55);
+          base = mix(base, tint * 0.62, (1.0 - smoothstep(0.05 - av, 0.09 + av, abs(v - 1.2))) * 0.7);
+          wallColor = mix(wallColor, base, ground);
+          float shutter = step(0.75, gkey);
+          float door = step(0.42, gkey) * (1.0 - shutter);
+          float opening = (1.0 - smoothstep(1.5 - au, 1.5 + au, abs(gw))) * (1.0 - smoothstep(2.7 - av, 2.7 + av, v)) * ground * bayFade;
+          vec3 shutterColor = mix(vec3(0.020, 0.019, 0.018), vec3(0.10, 0.082, 0.058), shutter);
+          shutterColor *= 0.88 + 0.12 * step(0.5, fract(v * 5.0)) * fadeFine;
+          wallColor = mix(wallColor, shutterColor, opening * shutter);
+          float doorway = (1.0 - smoothstep(0.85 - au, 0.85 + au, abs(gw))) * (1.0 - smoothstep(2.2 - av, 2.2 + av, v)) * ground * bayFade;
+          wallColor = mix(wallColor, vec3(0.085, 0.052, 0.032) * (1.0 - 0.4 * uNight), doorway * door);
+          totalEmissiveRadiance += vec3(1.0, 0.70, 0.38) * 0.30 * shutter * opening * uWinGlow * (1.0 - uNight * 0.2);
+        }
+
+        // The parapet: the top 0.9 m a lighter band, with a darker cap along its edge, and a painted stairwell fin on
+        // the buildings that do not have the real one (the sea-facing row has it in geometry).
+        wallColor = mix(wallColor, wallColor * 1.12 + 0.006, parapet);
+        wallColor = mix(wallColor, wallColor * 0.78, smoothstep(roof - 0.22, roof - 0.12, v) * (1.0 - smoothstep(roof - 0.06, roof, v)));
+        if (style > 0.55) {
+          float fromFin = abs(fract(u / (pitch * 3.0) + 0.5) - 0.5) * pitch * 3.0;
+          wallColor = mix(wallColor, wallColor * 1.10 + 0.006, (1.0 - smoothstep(0.14, 0.34, fromFin)) * open * fadeFine);
+          wallColor *= 1.0 - 0.14 * smoothstep(0.34, 0.46, fromFin) * (1.0 - smoothstep(0.46, 0.70, fromFin)) * open * fadeFine;
+        }
+
+        diffuseColor.rgb = wallColor;
       }
-
-      // Weathering: vertical streaks under the sills (fading down 1.5 m), grime in the bottom 1.2 m, a wash by the
-      // corners, and a little noise so a wall is never a flat fill.
-      float below = (fv - 0.78) * STOREY;
-      float streak = step(0.5, facadeHash(floor(u * 1.6) + id * 37.0)) * smoothstep(0.05, 0.28, below) * (1.0 - smoothstep(0.85, 1.6, below)) * detail;
-      wallColor *= 1.0 - 0.30 * streak * (1.0 - ground);
-      wallColor *= 1.0 - 0.30 * smoothstep(1.25, 0.0, v);
-      wallColor *= 0.93 + 0.13 * facadeHash(floor(u * 2.0) + id * 7.0) * facadeHash(floor(v * 2.0) + id * 3.0);
-      wallColor *= 0.94 + 0.12 * facadeHash(floor(u * 0.45) + id * 53.0) * facadeHash(floor(v * 0.7) + id * 11.0);
-
-      // A recessed window: a lighter frame, a dark pane with a little sky in it, the reveal's shadow at its head, and a
-      // pale sill below it where the water runs off (the streaks start there).
-      float win = (1.0 - smoothstep(0.60 - au, 0.60 + au, abs(wu))) * (1.0 - smoothstep(0.75 - av, 0.75 + av, abs(wv))) * open * detail;
-      float frame = (1.0 - smoothstep(0.68 - au, 0.68 + au, abs(wu))) * (1.0 - smoothstep(0.84 - av, 0.84 + av, abs(wv))) * open * detail;
-      float sill = (1.0 - smoothstep(0.05 - av, 0.09 + av, abs(wv + 0.82))) * (1.0 - smoothstep(0.62, 0.72, abs(wu))) * open * detail;
-      wallColor = mix(wallColor, mix(wallColor, vec3(0.70, 0.69, 0.65), 0.45), frame * 0.9);
-      wallColor = mix(wallColor, wallColor * 1.2 + 0.012, sill * 0.8);
-      wallColor *= 1.0 - 0.10 * smoothstep(0.82, 0.88, wv) * (1.0 - smoothstep(0.88, 0.96, wv)) * open;
-      float up = clamp(wv / 0.75 * 0.5 + 0.6, 0.0, 1.0);
-      vec3 glass = mix(vec3(0.018, 0.024, 0.032), vec3(0.11, 0.14, 0.18), 0.30 * up * (1.0 - 0.45 * uNight));
-      glass *= 1.0 - 0.55 * smoothstep(0.15, 0.75, wv);
-      wallColor = mix(wallColor, glass, win);
-
-      // Night: the same 25% of windows lit, warm and varied, inside this grid.
-      vec3 key = vec3(col, storey, floor(id * 4096.0));
-      float lit = step(windowHash(key, 0.0), uLitShare);
-      float cool = step(windowHash(key, 1.0), 0.12);
-      float level = 0.28 + 1.08 * pow(windowHash(key, 2.0), 1.7);
-      totalEmissiveRadiance += mix(vec3(1.0, 0.62, 0.30), vec3(0.78, 0.88, 1.0), cool) * level * 1.05 * lit * win * uWinGlow;
-
-      // The ground floor: darker, with larger openings (entrances, shutters) and a shopfront now and then.
-      float gcell = u / 3.6;
-      float gw = (fract(gcell) - 0.5) * 3.6;
-      float opening = (1.0 - smoothstep(1.15 - au, 1.15 + au, abs(gw))) * (1.0 - smoothstep(2.70 - av, 2.70 + av, v)) * ground * detail;
-      float shop = step(0.66, facadeHash(floor(gcell) * 2.3 + id * 19.0));
-      vec3 groundWall = wallColor * 0.74 * (0.90 + 0.14 * facadeHash(floor(gcell) * 1.7 + id * 23.0));
-      vec3 shutter = mix(vec3(0.020, 0.019, 0.018), vec3(0.10, 0.082, 0.058), shop);
-      shutter *= 0.86 + 0.14 * step(0.5, fract(v * 5.0)); // a rolling shutter's ribs
-      wallColor = mix(wallColor, groundWall, ground);
-      wallColor = mix(wallColor, shutter, opening);
-      totalEmissiveRadiance += vec3(1.0, 0.70, 0.38) * 0.35 * shop * opening * uWinGlow * (1.0 - uNight * 0.2);
-
-      // The parapet: the top 0.9 m a lighter band, with a darker cap along its top edge, and a thin shadow under it.
-      wallColor = mix(wallColor, wallColor * 1.14 + 0.008, parapet);
-      wallColor = mix(wallColor, wallColor * 0.78, smoothstep(roof - 0.22, roof - 0.12, v) * (1.0 - smoothstep(roof - 0.06, roof, v)));
-
-      if (fin > 0.0) wallColor = mix(wallColor, wallColor * 1.12 + 0.008, fin);
-      wallColor *= 1.0 - 0.14 * finShadow;
-
-      diffuseColor.rgb = wallColor;
     }
   }
 `;
@@ -182,14 +250,14 @@ export function lightWindows(material: Material): void {
     shader.uniforms.uWinGlow = windowLevel.glow;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\n${VERTEX_DECL}`)
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>\n  vWinPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vWinNrm = normalize(mat3(modelMatrix) * objectNormal);\n  vFacade = _facade;\n  vBuild = _building;`,
-      );
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${VERTEX_BODY}`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${FRAGMENT_DECL}`)
       .replace('#include <emissivemap_fragment>', FRAGMENT_BODY);
   };
-  standard.customProgramCacheKey = () => 'garage-facade-2';
+  standard.customProgramCacheKey = () => 'garage-facade-3';
   standard.needsUpdate = true;
 }
+
+/** The fragment half, for the tests that count its work (it is not exported to the world). */
+export const facadeShader = { fragment: FRAGMENT_BODY, vertex: VERTEX_BODY, decl: FRAGMENT_DECL };

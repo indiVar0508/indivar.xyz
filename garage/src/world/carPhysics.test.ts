@@ -177,7 +177,7 @@ describe('the car on its wheels', () => {
 
 describe('placing the car', () => {
   const area: Area = {
-    version: 5,
+    version: 6,
     tile: 256,
     bounds: { minX: -100, maxX: 100, minZ: -100, maxZ: 100 },
     tiles: [],

@@ -18,16 +18,18 @@ export const ROAD_CLASSES = ['motorway', 'primary', 'secondary', 'tertiary', 're
 export const ROAD_INFO = 5;
 /** `lamps` has this many numbers per lamp: x, z, yaw, kind. */
 export const LAMPS = 4;
-/** `tanks` has this many numbers per rooftop water tank: x, z, the roof it stands on, and how weathered its black is (0 to 1). */
-export const TANKS = 4;
+/** `tanks` has this many numbers per rooftop water tank: x, z, the roof it stands on, how weathered its black is (0 to 1),
+ *  and the tile its roof is in (i, j) — so it streams in with the roof under it and never floats on its own. */
+export const TANKS = 6;
 
 /** One road's traffic metadata: `dir` is 1 one-way along its points, 0 two-way; `cls` indexes ROAD_CLASSES; `halfWidth` is the baked carriageway's half-width in decimetres (kerb to kerb, the narrower side, 0 if unknown). */
 export type RoadInfo = { dir: 0 | 1; lanesForward: number; lanesBackward: number; cls: number; halfWidth: number };
 /** A street lamp: `yaw` is the direction its arm points, toward the road, as `forward(yaw)`; `kind` is 0 necklace, 1 median, 2 major road, 3 minor road. */
 export type Lamp = { x: number; z: number; yaw: number; kind: number };
 
-/** The version of `area.json` this code reads. The file is asked for by it (`area.json?v=5`), so a cached older file isn't paired with newer code. */
-export const AREA_VERSION = 5;
+/** The version of `area.json` this code reads. The file is asked for by it (`area.json?v=6`), and so are the tiles
+ *  (`tiles/<name>.glb?v=6`): a cached older file is never paired with newer code. */
+export const AREA_VERSION = 6;
 
 /** Throws a clear error if the loaded area.json is not the version this code reads. */
 export function checkAreaVersion(file: { version?: unknown }): void {
@@ -38,7 +40,7 @@ export function checkAreaVersion(file: { version?: unknown }): void {
 
 /** `area.json`. */
 export type Area = {
-  version: 5;
+  version: 6;
   tile: typeof TILE;
   /** The bake area's extent. */
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
@@ -56,7 +58,8 @@ export type Area = {
   roadInfo: number[];
   /** Street lamps, LAMPS numbers each: x, z, yaw toward the road, and kind. */
   lamps: number[];
-  /** Rooftop water tanks, TANKS numbers each: x, z, the roof height it stands on, and its weather (0 black, 1 grey). */
+  /** Rooftop water tanks, TANKS numbers each: x, z, the roof height it stands on, its weather (0 black, 1 grey), and the
+   *  tile (i, j) its roof is in. */
   tanks: number[];
   /**
    * The classic sea face's cross-section, from Nariman Point north, as [x, z] polylines (tools/world/seaface.ts): the
@@ -79,13 +82,14 @@ export function lampAt(area: Pick<Area, 'lamps'>, index: number): Lamp {
   return { x: area.lamps[at], z: area.lamps[at + 1], yaw: area.lamps[at + 2], kind: area.lamps[at + 3] };
 }
 
-/** A rooftop water tank: its centre in plan, the roof it stands on, and how weathered its black is (0 new, 1 grey). */
-export type Tank = { x: number; z: number; y: number; tone: number };
+/** A rooftop water tank: its centre in plan, the roof it stands on, how weathered its black is (0 new, 1 grey) and the
+ *  tile (i, j) of the roof triangle under it. */
+export type Tank = { x: number; z: number; y: number; tone: number; tile: [number, number] };
 
 /** One tank from `tanks`. */
 export function tankAt(area: Pick<Area, 'tanks'>, index: number): Tank {
   const at = index * TANKS;
-  return { x: area.tanks[at], z: area.tanks[at + 1], y: area.tanks[at + 2], tone: area.tanks[at + 3] };
+  return { x: area.tanks[at], z: area.tanks[at + 1], y: area.tanks[at + 2], tone: area.tanks[at + 3], tile: [area.tanks[at + 4], area.tanks[at + 5]] };
 }
 
 export const tileName = (i: number, j: number): string => `${i}_${j}`;

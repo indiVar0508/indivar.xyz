@@ -377,7 +377,7 @@ test.describe('streaming the city', () => {
 
   test('shows a notice and keeps driving when a far tile cannot be loaded', async ({ page }) => {
     const { far } = await tilesOf(page);
-    await page.route(`**/world/mumbai/tiles/${far[3]}.col`, (route) => route.fulfill({ status: 404, body: 'missing' }));
+    await page.route(`**/world/mumbai/tiles/${far[3]}.col*`, (route) => route.fulfill({ status: 404, body: 'missing' }));
     const errors = await open(page);
     await expect(page.getByRole('status').filter({ hasText: 'Part of the city didn’t load' })).toBeVisible({ timeout: 60_000 });
     expect((await tiles(page)).failed).toEqual([far[3]]);
@@ -423,7 +423,7 @@ test.describe('streaming the city', () => {
 
   test('a tile that failed for good keeps its ground', async ({ page }) => {
     const { far } = await tilesOf(page);
-    await page.route(`**/world/mumbai/tiles/${far[3]}.col`, (route) => route.fulfill({ status: 404, body: 'missing' }));
+    await page.route(`**/world/mumbai/tiles/${far[3]}.col*`, (route) => route.fulfill({ status: 404, body: 'missing' }));
     await open(page);
     await expect(page.getByRole('status').filter({ hasText: 'Part of the city didn’t load' })).toBeVisible({ timeout: 60_000 });
     const [i, j] = far[3]!.split('_').map(Number) as [number, number];
@@ -735,7 +735,7 @@ test.describe('out of the door and back', () => {
     test.setTimeout(300_000);
     // A tile near the spawn: the world is not ready without it.
     const tile = (await tilesOf(page)).near[0]!;
-    await page.route(`**/world/mumbai/tiles/${tile}.col`, (route) => route.fulfill({ status: 404, body: 'missing' }));
+    await page.route(`**/world/mumbai/tiles/${tile}.col*`, (route) => route.fulfill({ status: 404, body: 'missing' }));
     const errors = await openGarage(page, async () => page.addInitScript(watchDraws));
     await driveOutButton(page).click();
     await expect(page.getByText('Couldn’t load Mumbai')).toBeVisible({ timeout: 120_000 });
@@ -744,7 +744,7 @@ test.describe('out of the door and back', () => {
     await expect(page.locator('.drive-dash')).toHaveCount(0);
     // The failure is logged with the file that failed.
     expect(errors.some((error) => error.includes(`${tile}.col`))).toBe(true);
-    await page.unroute(`**/world/mumbai/tiles/${tile}.col`);
+    await page.unroute(`**/world/mumbai/tiles/${tile}.col*`);
     await driveOut(page);
     // The garage's kept canvas and the world's (L3), and the world's is the one actually drawing.
     await expect(page.locator('canvas')).toHaveCount(2);
@@ -844,7 +844,7 @@ test.describe('out of the door and back', () => {
     await expect(page.getByText('Couldn’t load Mumbai')).toBeVisible({ timeout: 120_000 });
     await expect(driveOutButton(page)).toBeEnabled();
     await expect(page.locator('canvas')).toHaveCount(1);
-    expect(asked[0]).toBe('?v=5');
+    expect(asked[0]).toBe('?v=6');
     expect(errors.some((error) => error.includes('area.json is version 1'))).toBe(true);
     await page.unroute('**/world/mumbai/area.json*');
     await driveOut(page);

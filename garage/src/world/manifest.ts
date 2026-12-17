@@ -67,6 +67,13 @@ export function worldAssetErrors({ area, tiles }: WorldAssetFacts): string[] {
   if (area.lamps && area.lamps.length % LAMPS) errors.push(`area.json has ${area.lamps.length} lamp values; they are ${LAMPS} per lamp`);
   if (!area.tanks || area.tanks.length % TANKS || area.tanks.some((value) => !Number.isFinite(value))) {
     errors.push(`area.json has ${area.tanks?.length ?? 0} tank values; they are ${TANKS} numbers per tank`);
+  } else {
+    // Each tank names the tile its roof is in (its last two numbers): a tank whose tile is not listed would never stream.
+    for (let k = 0; k + TANKS <= area.tanks.length; k += TANKS) {
+      const name = tileName(area.tanks[k + 4]!, area.tanks[k + 5]!);
+      if (!listed.has(name)) errors.push(`area.json has a tank on tile ${name}, which is not listed`);
+      else if (Number.isInteger(area.tanks[k + 4]!) !== true || Number.isInteger(area.tanks[k + 5]!) !== true) errors.push(`area.json has a tank whose tile is not a pair of tile indices`);
+    }
   }
   // The sea face's three lines are parallel offsets of the same kerb: one point each, or the cross-section is broken.
   const face = area.seaface;

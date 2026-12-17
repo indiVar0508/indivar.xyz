@@ -29,7 +29,7 @@ import { readOsm } from './world/osm.ts'
 import { streetLamps } from './world/lamps.ts'
 import { pavements } from './world/pavements.ts'
 import { seaface, seaSideChain } from './world/seaface.ts'
-import { coverage, type Point, type Polyline } from './world/polygon.ts'
+import { contains, coverage, type Point, type Polygon, type Polyline } from './world/polygon.ts'
 import { AREA, placeOf, projection } from './world/project.ts'
 import { buildRoads } from './world/roads.ts'
 import { DEFAULT_START, findSpawn } from './world/spawn.ts'
@@ -62,20 +62,25 @@ const raw = buildingWalls(osm, proj, [])
 const roads = buildRoads(osm, proj, AREA, raw)
 if (inGraph(UNDER_HQ)) throw new Error(`way ${UNDER_HQ}, beneath Western Railways' headquarters, is in the road graph: were the footprints passed to buildRoads?`)
 const centrelines = roads.graph.edges.map((edge) => edge.points)
-const buildings = extrudeBuildings(osm, proj, centrelines)
+// The footprints the car meets, the sea face and the start's road position all come before the buildings themselves: the
+// sea-facing row's real trim (item 2) is placed on the walls within 300 m of the start, facing the water, and must not
+// poke into a road or another building (see `blockedIn`).
 const footprints = buildingWalls(osm, proj, centrelines)
 const shore = seaWall(osm, proj)
 const face = seaface(seaSideChain(osm, proj), roads.kerbs, shore)
+// The start's road position, before its lane is known: the measured carriageway's half-width is only read back from the
+// tiles below, and the traffic's lane layout needs it (spawn.ts). The final pose is resolved after `measured()`.
+const center = findSpawn(osm, proj, { way: DEFAULT_START.way, at: DEFAULT_START.at })
+const blocked = blockedIn([...roads.surfaces, ...footprints])
+const buildings = extrudeBuildings(osm, proj, centrelines, AREA, {
+  trim: { spawn: [center.position[0], center.position[2]], sea: face.lines.wall, blocked },
+})
 // The land is cut back to the sea face's wall along the stretch: one shoreline feeds the ground, the masks and collision.
 const land = landPolygon(osm, proj, AREA, face.boundary)
 const edges = edgeWalls(osm, proj)
 const portals = portalWalls(osm, proj, roads)
 const onRoad = coverage(roads.surfaces)
 const lamps = streetLamps(osm, proj, roads, footprints, land)
-
-// The start's road position, before its lane is known: the measured carriageway's half-width is only read back from the
-// tiles below, and the traffic's lane layout needs it (spawn.ts). The final pose is resolved after `measured()`.
-const center = findSpawn(osm, proj, { way: DEFAULT_START.way, at: DEFAULT_START.at })
 
 // Every ring is checked to be simple and to turn its way before it is triangulated: buildings.ts checks the
 // buildings' outlines and courtyards as it makes them, and flat() the roads, markings and land.
@@ -163,7 +168,7 @@ const edge = Array.from({ length: 101 }, (_, k) => k / 100).flatMap((t) => {
 })
 const lines = (line: [number, number][]) => line.map(([x, z]): [number, number] => [round(x, 1), round(z, 1)])
 const baked = {
-  version: 5 as const,
+  version: 6 as const,
   tile: TILE,
   bounds: {
     minX: round(Math.min(...edge.map((p) => p[0]))),
@@ -176,7 +181,10 @@ const baked = {
   roads: centrelines.map((line) => line.map(([x, z]): [number, number] => [round(x), round(z)])),
   roadInfo: roads.graph.edges.flatMap((edge) => [edge.dir, edge.lanesForward, edge.lanesBackward, edge.cls]),
   lamps: lamps.flatMap((lamp) => [round(lamp.x, 1), round(lamp.z, 1), round(lamp.yaw), lamp.kind]),
-  tanks: buildings.tanks.flatMap((tank) => [round(tank.x, 1), round(tank.z, 1), round(tank.y, 2), round(tank.tone, 2)]),
+  tanks: buildings.tanks.flatMap((tank) => {
+    const [i, j] = tank.tile.split('_').map(Number)
+    return [round(tank.x, 1), round(tank.z, 1), round(tank.y, 2), round(tank.tone, 2), i!, j!]
+  }),
   seaface: { kerb: lines(face.lines.kerb), wall: lines(face.lines.wall), revetment: lines(face.lines.revetment) },
   credit: CREDIT as typeof CREDIT,
 }
@@ -215,6 +223,30 @@ console.log(`${lamps.length} lamps: ${lampCounts[0]} necklace, ${lampCounts[1]} 
 console.log(`baked in ${((performance.now() - started) / 1000).toFixed(1)} s`)
 
 execFileSync('node', [join(root, 'tools/check-assets.ts')], { stdio: 'inherit' })
+
+/**
+ * Anything a projection may not poke into (a road surface, another building's footprint): a grid of polygons, so a probe
+ * only tests the few whose cells it is in. The trim's own building is not in the way — every probe is outside its walls.
+ */
+function blockedIn(rings: Polygon[], cell = 32): (p: Point) => boolean {
+  const grid = new Map<string, Polygon[]>()
+  for (const ring of rings) {
+    const [xs, zs] = [ring.map((p) => p[0]), ring.map((p) => p[1])]
+    const [x0, x1, z0, z1] = [Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs)]
+    for (let gx = Math.floor(x0 / cell); gx <= Math.floor(x1 / cell); gx++) {
+      for (let gz = Math.floor(z0 / cell); gz <= Math.floor(z1 / cell); gz++) {
+        const key = `${gx},${gz}`
+        const list = grid.get(key)
+        if (list) list.push(ring)
+        else grid.set(key, [ring])
+      }
+    }
+  }
+  return (p) => {
+    const near = grid.get(`${Math.floor(p[0] / cell)},${Math.floor(p[1] / cell)}`)
+    return !!near && near.some((ring) => contains(ring, p))
+  }
+}
 
 /** The road whose centreline is nearest a point. */
 function nearestRoad(roads: [number, number][][], point: Point): number {

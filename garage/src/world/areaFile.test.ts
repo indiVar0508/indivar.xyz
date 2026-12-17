@@ -1,17 +1,17 @@
-// The baked area file's schema (spec 2026-11-28 §5.2, M2 §N1, M3 S1, M3 FA1): version 5, the per-road metadata for
+// The baked area file's schema (spec 2026-11-28 §5.2, M2 §N1, M3 S1, M3 FA1, M3 FA1fix): version 6, the per-road metadata for
 // traffic as a flat parallel array, the street lamps and the rooftop water tanks as flat arrays, and the sea face's three
-// lines. Read from the committed file, as the world reads it.
+// lines. Read from the committed file, as the world reads it. Version 6 (FA1fix) adds the tanks' tiles.
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { decodeLand, landEdges, landRuns, landShare } from './land';
-import { lampAt, LAMPS, ROAD_CLASSES, roadInfoOf, ROAD_INFO, TANKS, tankAt, type Area } from './format';
+import { lampAt, LAMPS, ROAD_CLASSES, roadInfoOf, ROAD_INFO, TANKS, tankAt, tileName, type Area } from './format';
 
 const area: Area = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../public/world/mumbai/area.json'), 'utf8'));
 
 describe('the baked area file', () => {
-  it('is version 5, with road info parallel to the roads', () => {
-    expect(area.version).toBe(5);
+  it('is version 6, with road info parallel to the roads', () => {
+    expect(area.version).toBe(6);
     expect(area.tile).toBe(256);
     expect(area.roads.length).toBeGreaterThan(0);
     expect(area.roadInfo).toHaveLength(area.roads.length * ROAD_INFO);
@@ -19,15 +19,33 @@ describe('the baked area file', () => {
     expect(area.tanks.length % TANKS).toBe(0);
   });
 
-  it('has rooftop tanks, each a place on a roof', () => {
+  it('has rooftop tanks, each a place on a roof in its own tile', () => {
     expect(area.tanks.length / TANKS).toBeGreaterThan(100);
+    const listed = new Set(area.tiles.map(({ i, j }) => tileName(i, j)));
     for (let tank = 0; tank < area.tanks.length / TANKS; tank++) {
-      const { x, z, y, tone } = tankAt(area, tank);
+      const { x, z, y, tone, tile } = tankAt(area, tank);
       expect([x, z, y, tone].every(Number.isFinite)).toBe(true);
       expect(y).toBeGreaterThan(2.5); // a roof (even a one-storey shed's), not the ground
       expect(tone).toBeGreaterThanOrEqual(0);
       expect(tone).toBeLessThanOrEqual(1);
+      // The tile is the one its roof triangles are in, and it is a tile the area lists, so the world can group it.
+      expect(listed.has(tileName(tile[0], tile[1]))).toBe(true);
     }
+  });
+
+  it('keeps a tank with the tile of its roof, not with the tile its own centre falls in', () => {
+    // The bake stores the tile of the roof triangle a tank stands on. For the tanks within a metre or two of a tile edge
+    // those two differ, and those are exactly the ones that used to stream in before their roof and float.
+    const other = []
+    for (let tank = 0; tank < area.tanks.length / TANKS; tank++) {
+      const { x, z, tile } = tankAt(area, tank);
+      const own = `${Math.floor(x / 256)}_${Math.floor(z / 256)}`;
+      if (`${tile[0]}_${tile[1]}` !== own) other.push({ own, tile });
+    }
+    expect(other.length).toBeGreaterThan(50);
+    const listed = new Set(area.tiles.map(({ i, j }) => `${i}_${j}`));
+    for (const { tile } of other) expect(listed.has(`${tile[0]}_${tile[1]}`)).toBe(true);
+    console.log(`area.json tanks: ${other.length} of ${area.tanks.length / TANKS} stand across a tile edge from their own centre`);
   });
 
   it("reads a road's direction, lanes and class", () => {

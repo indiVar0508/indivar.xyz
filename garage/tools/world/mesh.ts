@@ -41,12 +41,13 @@ export function merge(meshes: Mesh[]): Mesh {
     p += mesh.positions.length
   }
   // The buildings' own attributes ride along with their vertices (a tile merges one material's parts).
-  const facade = meshes.some((m) => m.facade) ? new Float32Array(meshes.reduce((n, m) => n + (m.facade?.length ?? 0), 0)) : undefined
-  const building = meshes.some((m) => m.building) ? new Float32Array(meshes.reduce((n, m) => n + (m.building?.length ?? 0), 0)) : undefined
-  let [f, b] = [0, 0]
+  const attrs = (['facade', 'building', 'layout', 'trim'] as const).map((name) => (meshes.some((m) => m[name]) ? new Float32Array(meshes.reduce((n, m) => n + (m[name]?.length ?? 0), 0)) : undefined))
+  const [facade, building, layout, trim] = attrs
+  let [f, b, l, t] = [0, 0, 0, 0]
   for (const mesh of meshes) {
-    if (facade && !mesh.facade) throw new Error('merge: a mesh has no facade attributes while another does')
-    if (building && !mesh.building) throw new Error('merge: a mesh has no building ids while another does')
+    for (const [attribute, value] of [['facade', facade], ['building', building], ['layout', layout], ['trim', trim]] as const) {
+      if (value && !mesh[attribute]) throw new Error(`merge: a mesh has no ${attribute} attributes while another does`)
+    }
     if (facade && mesh.facade) {
       facade.set(mesh.facade, f)
       f += mesh.facade.length
@@ -55,8 +56,23 @@ export function merge(meshes: Mesh[]): Mesh {
       building.set(mesh.building, b)
       b += mesh.building.length
     }
+    if (layout && mesh.layout) {
+      layout.set(mesh.layout, l)
+      l += mesh.layout.length
+    }
+    if (trim && mesh.trim) {
+      trim.set(mesh.trim, t)
+      t += mesh.trim.length
+    }
   }
-  return { positions, indices, ...(facade ? { facade } : {}), ...(building ? { building } : {}) }
+  return {
+    positions,
+    indices,
+    ...(facade ? { facade } : {}),
+    ...(building ? { building } : {}),
+    ...(layout ? { layout } : {}),
+    ...(trim ? { trim } : {}),
+  }
 }
 
 // Flat polygons at height y, facing up. Each must be simple and counter-clockwise; anything else fails the bake,
@@ -84,4 +100,11 @@ export function triangleList(mesh: Mesh): Float32Array {
 }
 
 // The same mesh at another height, for one that is flat.
-export const level = (mesh: Mesh, y: number): Mesh => ({ positions: mesh.positions.map((v, k) => (k % 3 === 1 ? y : v)), indices: mesh.indices, facade: mesh.facade, building: mesh.building })
+export const level = (mesh: Mesh, y: number): Mesh => ({
+  positions: mesh.positions.map((v, k) => (k % 3 === 1 ? y : v)),
+  indices: mesh.indices,
+  facade: mesh.facade,
+  building: mesh.building,
+  layout: mesh.layout,
+  trim: mesh.trim,
+})

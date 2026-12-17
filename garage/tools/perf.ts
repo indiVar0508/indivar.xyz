@@ -640,7 +640,8 @@ function printLoadTable(results: LoadResults): void {
 type Frames = { median: number; p95: number; max: number; n: number };
 type Counts = { calls: number; triangles: number; programs: number; position: number[] | null };
 
-const TILE_FILE = /\/world\/mumbai\/tiles\/([^/]+)\.(glb|col)$/;
+// A tile's URL carries the area's version as a query (`?v=6`), so the query is allowed after the extension.
+const TILE_FILE = /\/world\/mumbai\/tiles\/([^/?]+)\.(glb|col)(?:$|\?)/;
 
 /** The tiles in flight and the ones that came in, counted against area.json's own list: the streaming queue is only
  *  readable with `?qa`, and the measured runs have none. */
