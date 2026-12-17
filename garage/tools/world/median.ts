@@ -1,12 +1,14 @@
 // Marine Drive's planted median (spec 2026-12-14 §5, "The road"): the sea-side and land-side carriageways are split by a
-// low kerbed strip with a clipped hedge and small shrubs. The bake finds it in the road surfaces it already has — the
+// low kerbed strip with a bed of overlapping foliage. The bake finds it in the road surfaces it already has — the
 // landward walk from the sea-side carriageway's own line finds its kerb, a gap with no road on it, and the far
 // carriageway's kerb — and writes instanced pieces (position, heading, kind, size) into area.json. The world draws them
 // with one instanced MeshLambertMaterial (src/world/Median.tsx), so they add no shader program.
 //
 // A median is only a median where the gap runs between two carriageways: at a junction the road fills it, the walk finds
-// no gap, and the run breaks there (which is where a real median has its gaps, too). The hedge is inset from both kerbs,
-// so nothing of it stands on a carriageway.
+// no gap, and the run breaks there (which is where a real median has its gaps, too). The planted mass is kept 1.4-2.0 m
+// wide inside the strip and well inside both kerbs (RD1 fix 9): what is left of a 3-4 m strip is two painted kerbs and a
+// bed, not a box hedge filling it. Every piece is checked corner by corner after rounding (RD1 fix 3): nothing hangs
+// over a carriageway.
 
 import type { Point, Polyline } from './polygon.ts'
 import { pointAlong, seawardAt, type Chain } from './seaface.ts'
@@ -20,19 +22,22 @@ export const MEDIAN_MIN = 1.2
 export const MEDIAN_MAX = 6
 /** A run of median shorter than this is not planted (a stray gap at a driveway). */
 export const MEDIAN_RUN = 12
-/** The hedge's setback from each kerb, and the kerb blocks' own (a piece never hangs over a carriageway: the walk
- *  measures the gap in quarter metres, so a margin covers its error), the hedge's height and the kerb strip's (m). */
-export const HEDGE_INSET = 0.5
+/** The kerb blocks' setback from the kerb (m), the kerb strip's height, and how far the planted bed is kept from it. */
 export const KERB_INSET = 0.4
-export const HEDGE_HEIGHT = 0.8
 export const KERB_HEIGHT = 0.18
-/** Pieces are placed this often along a run: one hedge block, one lighter top, one kerb block a side, a shrub every other. */
-const PIECE = 4
+export const BED_INSET = 0.5
+/** The planted mass's width inside the strip (m): never wider than this, and only as wide as the strip leaves room. */
+export const PLANT_WIDTH = [1.4, 2.0] as const
+/** The kerb blocks' length: one a metre, so a strip reads black and yellow the length of it. */
+const KERB_BLOCK = 1.02
+/** A cluster of foliage every 0.7-1.0 m (2-3 per 2 m), overlapping; a taller shrub every 3-11 m. */
+const CLUSTER = [0.7, 1.0] as const
+const SHRUB = [3, 11] as const
 
 /** One instanced piece: where it stands, which way it runs, what it is, and how wide and long it is (m). */
 export type MedianPiece = { x: number; z: number; yaw: number; kind: number; width: number; length: number }
 /** The kinds `median` in area.json carries, in the order the world builds them. */
-export const MEDIAN_KINDS = ['kerb', 'hedge', 'hedgeTop', 'shrub'] as const
+export const MEDIAN_KINDS = ['kerb', 'cluster', 'shrub'] as const
 
 /** A median's centre line along the chain, with its half-width where it was measured and the direction it was measured
  *  across (landward, the walk's own): pieces are laid out on that line, so none of them can slide off the kerbs. */
@@ -101,55 +106,102 @@ export function medians(chain: Chain, onRoad: (p: Point) => boolean, end = chain
   return strips
 }
 
-/** The pieces a strip is drawn with: kerb blocks on both edges, a hedge, its lighter top, and shrubs along it. */
+/** A number in 0..1 from an integer-ish seed: the bake's own jitter, the same on every machine (`Math.sin` is not). */
+function hash(seed: number): number {
+  const v = Math.sin(seed * 12.9898) * 43758.5453
+  return v - Math.floor(v)
+}
+/** A number in [lo, hi] from a seed. */
+const between = (seed: number, lo: number, hi: number): number => lo + (hi - lo) * hash(seed)
+
+/**
+ * The pieces a strip is drawn with: a kerb block a metre along both edges, and a bed of overlapping foliage clusters
+ * (with a taller shrub every few metres) in the middle. The clusters jitter along the strip and across its bed, so no two
+ * metres of it are the same shape.
+ */
 export function piecesOf(strip: MedianStrip): MedianPiece[] {
   const pieces: MedianPiece[] = []
   const stations = strip.points.length
   const length = strip.s1 - strip.s0
-  const blocks = Math.max(1, Math.round(length / PIECE))
-  for (let k = 0; k < blocks; k++) {
-    const t = (k + 0.5) / blocks
-    const i = Math.min(stations - 1, Math.floor(t * (stations - 1)))
-    const [x, z] = strip.points[i]
-    // The narrowest the strip is under this piece: a piece must not overhang a kerb the strip pulls in for.
-    const first = Math.max(0, Math.floor((k / blocks) * (stations - 1)))
-    const last = Math.min(stations - 1, Math.ceil(((k + 1) / blocks) * (stations - 1)))
+  if (stations < 2 || length <= 0) return pieces
+  // The strip's own place at `d` metres from its start: its point, its across direction, and the narrowest half-width in
+  // the metre either side (a piece must not overhang a kerb the strip pulls in for).
+  const at = (d: number) => {
+    const i = Math.min(stations - 1, Math.max(0, Math.round(d / ALONG)))
+    const first = Math.max(0, Math.min(i - 1, stations - 1))
+    const last = Math.min(stations - 1, i + 1)
     const half = Math.min(...strip.halfWidths.slice(first, last + 1))
-    // The strip's own frame at this station: across it is the landward direction the walk measured, so the pieces stand
-    // on the line between the kerbs, not on a chord of it (a bend's chord can overshoot a kerb).
     const across = strip.across[i]
+    return { x: strip.points[i][0], z: strip.points[i][1], across, half, i }
+  }
+  // A piece's place, rounded to the decimetre area.json carries (RD1 fix 3): the corners are checked on the numbers the
+  // file holds, so no piece can be moved onto a carriageway by the write.
+  const place = (d: number, across: Point, offset: number): [x: number, z: number] => {
+    const i = Math.min(stations - 1, Math.max(0, Math.round(d / ALONG)))
+    return [round(strip.points[i][0] + across[0] * offset, 1), round(strip.points[i][1] + across[1] * offset, 1)]
+  }
+
+  // The kerb blocks: one a metre on each edge, so the strip is black and yellow the whole way (the world alternates them).
+  for (let d = 0; d + KERB_BLOCK / 2 <= length; d += 1) {
+    const { across, half } = at(d)
     const yaw = Math.atan2(-across[1], across[0])
-    const span = (length / blocks) * 1.02
-    // The kerb blocks stand on the strip's two edges, the hedge between them.
     for (const side of [-1, 1]) {
-      pieces.push({ x: round(x + across[0] * side * (half - KERB_INSET)), z: round(z + across[1] * side * (half - KERB_INSET)), yaw: round(yaw, 3), kind: 0, width: 0.24, length: round(Math.min(span, 2.1), 2) })
+      const [x, z] = place(d, across, side * (half - KERB_INSET))
+      pieces.push({ x, z, yaw: round(yaw, 3), kind: 0, width: 0.24, length: round(Math.min(KERB_BLOCK, length - d + 0.02), 2) })
     }
-    // A narrow strip keeps a thinner hedge rather than one that overhangs a kerb.
-    const inset = Math.min(HEDGE_INSET, Math.max(0.12, half * 0.3))
-    const hedgeHalf = Math.max(0.06, half - inset)
-    pieces.push({ x: round(x), z: round(z), yaw: round(yaw, 3), kind: 1, width: round(hedgeHalf * 2, 2), length: round(span, 2) })
-    pieces.push({ x: round(x), z: round(z), yaw: round(yaw, 3), kind: 2, width: round(Math.max(0.1, hedgeHalf * 2 - 0.1), 2), length: round(span * 0.96, 2) })
-    if (k % 2 === 0) pieces.push({ x: round(x), z: round(z), yaw: round(yaw, 3), kind: 3, width: round(Math.min(hedgeHalf * 1.6, 0.8), 2), length: round(Math.min(hedgeHalf * 1.6, 0.8), 2) })
+  }
+
+  // The planted bed: 1.4-2.0 m wide where the strip leaves it that much room, and half a metre inside both kerbs.
+  const bedOf = (half: number): number => Math.min(PLANT_WIDTH[1], Math.max(0.6, 2 * (half - BED_INSET)))
+
+  // Foliage clusters, 2-3 per 2 m, overlapping and jittered across the bed.
+  let cluster = 0
+  for (let d = 0.35; d < length; d += between(cluster * 3.7 + strip.s0, CLUSTER[0], CLUSTER[1]), cluster++) {
+    const { across, half, i } = at(d)
+    const bed = bedOf(half)
+    const width = Math.min(bed, between(cluster * 5.1 + i, 1.3, 1.9))
+    const along = between(cluster * 8.3 + i, 0.9, 1.5)
+    const offset = (hash(cluster * 2.9 + i) - 0.5) * Math.max(0, bed - width)
+    const [x, z] = place(d, across, offset)
+    const yaw = Math.atan2(-across[1], across[0]) + (hash(cluster * 4.4 + i) - 0.5) * 0.5
+    pieces.push({ x, z, yaw: round(yaw, 3), kind: 1, width: round(width, 2), length: round(along, 2) })
+  }
+
+  // A taller shrub every 3-11 m: the same blobs, a size up, so the bed's top is uneven.
+  let shrub = 0
+  for (let d = 1.5; d < length; d += between(shrub * 6.1 + strip.s0, SHRUB[0], SHRUB[1]), shrub++) {
+    const { across, half, i } = at(d)
+    const bed = bedOf(half)
+    const width = Math.min(bed, between(shrub * 3.3 + i, 1.5, 1.9))
+    const along = Math.min(bed, between(shrub * 7.7 + i, 1.0, 1.6))
+    const offset = (hash(shrub * 5.5 + i) - 0.5) * Math.max(0, bed - width)
+    const [x, z] = place(d, across, offset)
+    const yaw = Math.atan2(-across[1], across[0]) + (hash(shrub * 9.1 + i) - 0.5) * 0.6
+    pieces.push({ x, z, yaw: round(yaw, 3), kind: 2, width: round(width, 2), length: round(along, 2) })
   }
   return pieces
 }
 
-/** Every strip's pieces, with any piece that would stand on the carriageway left out (`onRoad` is the bake's own
- *  coverage of the road surfaces): a kerb the walk measured a little wide loses its block there, not its margin. */
+/**
+ * Every strip's pieces, with any piece that would stand on the carriageway left out (`onRoad` is the bake's own coverage
+ * of the road surfaces). All four corners are checked, and the centre, on the rounded numbers the file carries (RD1 fix
+ * 3): a kerb the walk measured a little wide loses its block there, not its margin.
+ */
 export function medianPieces(strips: MedianStrip[], onRoad?: (p: Point) => boolean): MedianPiece[] {
   const pieces = strips.flatMap(piecesOf)
   if (!onRoad) return pieces
   const clear = (piece: MedianPiece): boolean => {
-    const [ux, uz] = [-Math.sin(piece.yaw), -Math.cos(piece.yaw)]
-    const centre: Point = [piece.x, piece.z]
-    const ends = [-1, 1].map((side): Point => [piece.x + (ux * side * piece.length) / 2, piece.z + (uz * side * piece.length) / 2])
-    return ![centre, ...ends].some((p) => onRoad(p))
+    const [ux, uz] = [-Math.sin(piece.yaw), -Math.cos(piece.yaw)] // along the piece
+    const [ax, az] = [Math.cos(piece.yaw), -Math.sin(piece.yaw)] // across it
+    const corners: Point[] = []
+    for (const along of [-1, 1]) {
+      for (const across of [-1, 1]) {
+        corners.push([piece.x + (ux * along * piece.length) / 2 + (ax * across * piece.width) / 2, piece.z + (uz * along * piece.length) / 2 + (az * across * piece.width) / 2])
+      }
+    }
+    return ![...corners, [piece.x, piece.z] as Point].some((p) => onRoad(p))
   }
-  const kept = pieces.filter(clear)
-  // A hedge's top and shrub stand on the hedge: where a hedge went, they go too (the kerb blocks are their own).
-  const at = (piece: MedianPiece) => `${piece.x.toFixed(1)},${piece.z.toFixed(1)}`
-  const hedges = new Set(kept.filter((piece) => piece.kind === 1).map(at))
-  return kept.filter((piece) => piece.kind === 0 || piece.kind === 1 || hedges.has(at(piece)))
+  return pieces.filter(clear)
 }
 
 const round = (v: number, digits = 2) => Number(v.toFixed(digits))

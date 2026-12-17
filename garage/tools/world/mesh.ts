@@ -56,14 +56,15 @@ export function merge(meshes: Mesh[]): Mesh {
 }
 
 // Flat polygons at height y, facing up. Each must be simple and counter-clockwise; anything else fails the bake,
-// saying what it was and where.
-export function flat(polygons: Polygon[], y: number, what: string, where: (p: Point) => string, st?: (p: Point) => [number, number, number] | null): Mesh {
+// saying what it was and where. `st` gives each vertex its surface coordinates and is also told the polygon it is
+// triangulating: a road surface's frame is its polygon's (roadFrame.ts), not its nearest way's per vertex.
+export function flat(polygons: Polygon[], y: number, what: string, where: (p: Point) => string, st?: (p: Point, polygon: Polygon) => [number, number, number] | null): Mesh {
   const b = builder()
   if (st) b.uvs = []
   for (const polygon of polygons) {
     checkRing(polygon, what, where)
     const base = b.positions.length / 3
-    for (const p of polygon) vertex(b, p, y, st ? (st(p) ?? [0, 0, 0]) : undefined)
+    for (const p of polygon) vertex(b, p, y, st ? (st(p, polygon) ?? [0, 0, 0]) : undefined)
     // Earcut's triangles are counter-clockwise with its y up, so it is given (east, north) = (x, -z).
     for (const i of earcut(polygon.flatMap(([x, z]) => [x, -z]))) b.indices.push(base + i)
   }

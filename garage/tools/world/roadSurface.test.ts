@@ -7,6 +7,8 @@ import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { MEDIAN, type Area } from '../../src/world/format.ts'
+import { LANE_WIDTH } from '../../src/world/lane.ts'
+import { CONCRETE_LOOK, kerbDistanceOf } from '../../src/world/surfaceMaterial.ts'
 import { buildingWalls } from './buildings.ts'
 import { MEDIAN_MAX, MEDIAN_MIN, medians, medianPieces } from './median.ts'
 import { readOsm, type Osm } from './osm.ts'
@@ -156,24 +158,32 @@ describe('the carriageway’s own coordinates', () => {
     expect(checked).toBeGreaterThan(500)
   })
 
-  it('reads k as metres inside the kerb on the lane strips, and negative only off them', () => {
+  it('bakes half the strip’s width: nought metres to the kerb at a kerb, more than 1.5 m at a lane centre', () => {
+    // RD1 fix 1: the third baked number is the half-width (so the shader can compute `half - abs(t)` per fragment), not
+    // the distance to the kerb folded to nothing at both edges.
     let onStrip = 0
+    let narrowest = Infinity
     for (const edge of roads.graph.edges) {
+      const expected = (Math.max(1, edge.lanes) * LANE_WIDTH) / 2
       for (let i = 1; i < edge.points.length; i++) {
         const [a, b] = [edge.points[i - 1], edge.points[i]]
         const length = Math.hypot(b[0] - a[0], b[1] - a[1])
         if (length < 1) continue
         const across: Point = [-(b[1] - a[1]) / length, (b[0] - a[0]) / length]
-        const [half] = [frame([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2])[2]]
-        for (const u of [-0.5, 0, 0.5]) {
-          const p: Point = [(a[0] + b[0]) / 2 + across[0] * u, (a[1] + b[1]) / 2 + across[1] * u]
-          const k = frame(p)[2]
-          expect(k, `k at the middle of an edge`).toBeGreaterThan(half - 1)
-          onStrip++
-        }
+        const mid: Point = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+        const [s0, t0, half] = frame(mid)
+        expect(half, 'half the carriageway, from its own lanes').toBeCloseTo(expected, 6)
+        // The frame's t is 0 on the centreline, so the kerb distance there is the whole half-width ...
+        expect(t0).toBeLessThan(0.05)
+        narrowest = Math.min(narrowest, kerbDistanceOf([s0, t0, half]))
+        // ... and nought at either kerb (the baked strips' own kerb vertices are checked in roadFrame.test.ts, on the tiles).
+        for (const u of [-half, half]) expect(Math.abs(kerbDistanceOf([s0, u, half]))).toBeLessThan(1e-9)
+        onStrip++
       }
     }
+    console.log(`the kerb distance on ${onStrip} carriageway edges: ${narrowest.toFixed(2)} m at the centreline, 0 at either kerb`)
     expect(onStrip).toBeGreaterThan(2000)
+    expect(narrowest).toBeGreaterThan(1.5)
   })
 })
 
@@ -217,17 +227,17 @@ describe('the planted median', () => {
     }
   })
 
-  it('plants a hedge inside the kerbs, with a lighter top and shrubs', () => {
-    const hedge = pieces.filter((piece) => piece.kind === 1)
-    const tops = pieces.filter((piece) => piece.kind === 2)
-    const shrubs = pieces.filter((piece) => piece.kind === 3)
+  it('plants a bed of foliage clusters and shrubs inside the kerbs, with no pale tops', () => {
+    const clusters = pieces.filter((piece) => piece.kind === 1)
+    const shrubs = pieces.filter((piece) => piece.kind === 2)
     const kerbs = pieces.filter((piece) => piece.kind === 0)
-    expect(hedge.length).toBeGreaterThan(200)
-    expect(tops.length).toBe(hedge.length)
+    expect(clusters.length).toBeGreaterThan(400)
     expect(shrubs.length).toBeGreaterThan(50)
-    // One kerb block on each edge of each hedge, give or take the few blocks a narrowed strip drops its hedge for.
-    expect(Math.abs(kerbs.length - hedge.length * 2)).toBeLessThanOrEqual(10)
-    for (const piece of hedge) {
+    // Three kinds, not four: the round-1 hedge's pale crest pieces (the "rocks") are gone.
+    expect(pieces.every((piece) => [0, 1, 2].includes(piece.kind))).toBe(true)
+    // A kerb block a metre on each edge, so there are more of them than there are clusters.
+    expect(kerbs.length).toBeGreaterThan(clusters.length)
+    for (const piece of clusters) {
       // The hedge keeps its own setback from both kerbs, so nothing of it overhangs the carriageway.
       // The station the hedge stands on (its centre is that point, to the centimetre the bake rounds to), and the widest
       // the strip is within its own block: the hedge is inset from it, and never overhangs a kerb.
@@ -239,12 +249,37 @@ describe('the planted median', () => {
         }
       }
       expect(half).toBeGreaterThan(0)
-      // The hedge stands at least 10 cm inside the kerb line, so the painted kerb blocks stay visible.
-      expect(piece.width / 2, `hedge at ${piece.x}, ${piece.z}`).toBeLessThanOrEqual(half - 0.1 + 0.02)
+      // The bed stands at least 10 cm inside the kerb line, so the painted kerb blocks stay visible.
+      expect(piece.width / 2, `cluster at ${piece.x}, ${piece.z}`).toBeLessThanOrEqual(half - 0.1 + 0.02)
+      // And the planted mass is the brief's 1.4-2.0 m wide (narrower only where the strip itself is narrower).
+      expect(piece.width, `a planted mass ${piece.width} m wide`).toBeLessThanOrEqual(2.02)
     }
+    // The shrubs are the same bed, a size up, and never a box on top of it.
+    for (const piece of shrubs) expect(piece.width).toBeLessThanOrEqual(2.02)
     // area.json carries them at their own stride, and the committed file's pieces are the bake's own.
     expect(baked.median.length % MEDIAN).toBe(0)
     expect(baked.median.length / MEDIAN).toBe(pieces.length)
+  })
+
+  it('checks all four corners of every committed piece against the carriageway (RD1 fix 3)', () => {
+    // The corners are what round 1's centre-and-ends check missed: 19 committed pieces had a corner on the road.
+    let checked = 0
+    const over: string[] = []
+    for (let i = 0; i < baked.median.length; i += MEDIAN) {
+      const [x, z, yaw, kind, width, length] = baked.median.slice(i, i + MEDIAN) as [number, number, number, number, number, number]
+      const [ux, uz] = [-Math.sin(yaw), -Math.cos(yaw)]
+      const [ax, az] = [Math.cos(yaw), -Math.sin(yaw)]
+      for (const along of [-1, 1]) {
+        for (const across of [-1, 1]) {
+          const corner: Point = [x + (ux * along * length) / 2 + (ax * across * width) / 2, z + (uz * along * length) / 2 + (az * across * width) / 2]
+          if (onRoad(corner)) over.push(`piece ${i / MEDIAN} (kind ${kind}) corner ${corner[0].toFixed(2)}, ${corner[1].toFixed(2)}`)
+        }
+      }
+      checked++
+    }
+    console.log(`median pieces: ${checked} committed, ${over.length} corners on the carriageway${over.length ? `: ${over.slice(0, 5).join('; ')}` : ''}`)
+    expect(checked).toBeGreaterThan(1000)
+    expect(over).toEqual([])
   })
 })
 

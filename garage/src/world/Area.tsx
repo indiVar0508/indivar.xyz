@@ -127,7 +127,12 @@ function loadTile(name: string): Promise<Tile> {
   let load = tileLoads.get(name);
   if (!load) {
     load = tracked(async (signal) => {
-      const [glb, bytes] = await Promise.all([fetched(`${ROOT}tiles/${name}.glb`, signal).then((r) => r.arrayBuffer()), fetched(`${ROOT}tiles/${name}.col`, signal).then((r) => r.arrayBuffer())]);
+      // Asked for by the area's version, as area.json is: a browser with round 1's tiles cached never mixes a tile whose
+      // `_ST` third number is a kerb distance with a shader that reads it as a half-width.
+      const [glb, bytes] = await Promise.all([
+        fetched(`${ROOT}tiles/${name}.glb?v=${AREA_VERSION}`, signal).then((r) => r.arrayBuffer()),
+        fetched(`${ROOT}tiles/${name}.col?v=${AREA_VERSION}`, signal).then((r) => r.arrayBuffer()),
+      ]);
       const gltf = await loader.parseAsync(glb, `${ROOT}tiles/`);
       const { ground, kerbs, walls } = decodeCollision(bytes, `${name}.col`);
       return { name, scene: gltf.scene, surface: trimesh(ground, kerbs), walls: trimesh(walls) };

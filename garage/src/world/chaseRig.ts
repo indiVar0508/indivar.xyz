@@ -169,12 +169,18 @@ export function lagAt(accel: number): number {
   return clamp(accel * LAG.perAccel, -LAG.most, LAG.most);
 }
 
+/** The shake's size at `speed` (m/s), m: none below 80 km/h, a smoothstep of speed up to `SHAKE.most` at 200 (RD1 fix 5: the
+ *  amplitude round 1 used was the square of the speed's share, which is not the smoothstep the brief asked for). */
+export const shakeSize = (speed: number): number => {
+  const x = clamp((speed - SHAKE.from) / (SHAKE.full - SHAKE.from), 0, 1);
+  return x > 0 ? SHAKE.most * x * x * (3 - 2 * x) : 0;
+};
+
 /** The shake at `speed` (m/s) and `time` (s), as the camera's own offset in x and y (m): none below 80 km/h, up to a
  *  few millimetres at 200, and smoothed noise rather than a jitter, so it reads as the road's surface, not as a fault. */
 export function shakeAt(speed: number, time: number): [number, number] {
-  const x = clamp((speed - SHAKE.from) / (SHAKE.full - SHAKE.from), 0, 1);
-  if (!(x > 0)) return [0, 0];
-  const size = SHAKE.most * x * x;
+  const size = shakeSize(speed);
+  if (!(size > 0)) return [0, 0];
   const phase = time * SHAKE.hz;
   return [size * smoothNoise(phase), size * smoothNoise(phase + 41.7)];
 }
@@ -208,21 +214,30 @@ export function chase(rig: ChaseRig, car: CarMotion, dt: number, place: { back: 
   // damping follows the turn, not the jump (the camera would otherwise be flung the long way round through the seam).
   const target = rig.at ? rig.yawTo + shortest(rig.yawTo, yawTo) : yawTo;
   const fovTo = fovAt(speed);
-  const lagTo = lagAt(dt > 0 ? (along - rig.along) / dt : 0);
-  if (!rig.at || rig.at.distanceTo(car.at) > JUMP) {
+  // The camera goes with a car that jumped (a reset, the start of the drive), and neither keeps its lag nor takes the
+  // jump's own deceleration as a new one (RD1 fix 5: the reset target was overwritten a few lines below). A car standing
+  // still has no acceleration to hang back from, so its lag is cleared at once rather than eased out over a third of a
+  // second: stopping used to leave the camera hanging back, or leaning in, after the car had stopped.
+  const snap = !rig.at || rig.at.distanceTo(car.at) > JUMP;
+  const rest = speed < STILL;
+  const lagTo = snap || rest ? 0 : lagAt(dt > 0 ? (along - rig.along) / dt : 0);
+  if (snap) {
     rig.yaw = target;
     rig.fov = fovTo;
-    rig.lag = 0;
-    rig.lagTo = 0;
     rig.time = 0;
   } else {
     rig.yaw = damp(rig.yaw, rig.yawTo, target, dt, SWING);
     rig.fov = damp(rig.fov, rig.fovTo, fovTo, dt, WIDEN);
-    rig.lag = damp(rig.lag, rig.lagTo, lagTo, dt, LAG.seconds);
     rig.time = clamp(rig.time + dt, 0, 1e6);
   }
+  if (snap || rest) {
+    rig.lag = 0;
+    rig.lagTo = 0;
+  } else {
+    rig.lag = damp(rig.lag, rig.lagTo, lagTo, dt, LAG.seconds);
+    rig.lagTo = lagTo;
+  }
   rig.along = along;
-  rig.lagTo = lagTo;
   rig.yawTo = target;
   rig.fovTo = fovTo;
   const [sin, cos] = [Math.sin(rig.yaw), Math.cos(rig.yaw)];

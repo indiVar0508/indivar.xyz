@@ -1,5 +1,5 @@
 // Reads the baked tiles' collision back for what area.json adds: each tile's land mask and each road's carriageway
-// half-width. Its version is the area's own (v5 at M3 RD1, with the planted median's pieces).
+// half-width. Its version is the area's own (v6 at M3 RD1 fix 1: `_ST`'s third number is the carriageway's half-width).
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { decodeCollision, TILE, tileName, type Area } from '../../src/world/format.ts'
@@ -19,5 +19,5 @@ export function measured(area: Base, dir: string, stride: number): Area {
   })
   const widths = halfWidths(area.roads, surfaceOf(rasters))
   const roadInfo = widths.flatMap((w, road) => [...area.roadInfo.slice(road * stride, road * stride + 4), w])
-  return { ...area, version: 5, tile: TILE, tiles, roadInfo }
+  return { ...area, version: 6, tile: TILE, tiles, roadInfo }
 }

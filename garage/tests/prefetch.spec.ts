@@ -30,13 +30,14 @@ const timing = (page: Page): Promise<Timing> =>
       const found = entries.filter((entry) => test(entry.name)).sort((a, b) => a.startTime - b.startTime)[0];
       return found ? Math.round(found.startTime - ready) : null;
     };
-    const glb = entries.filter((entry) => /\/world\/mumbai\/tiles\/[^/]+\.glb$/.test(entry.name));
+    // Tiles are asked for by the area's version (`?v=`), so the test reads the path, not the whole URL.
+    const glb = entries.filter((entry) => /\/world\/mumbai\/tiles\/[^/]+\.glb(\?|$)/.test(entry.name));
     return {
       ready,
       chunk: first((url) => /\/assets\/world-[^/]*\.js(\?|$)/.test(url)),
       area: first((url) => url.includes('/world/mumbai/area.json')),
       tiles: glb.map((entry) => Math.round(entry.startTime - ready)),
-      starts: Object.fromEntries(glb.map((entry) => [entry.name.split('/').at(-1)!.replace(/\.glb$/, ''), Math.round(entry.startTime - ready)])),
+      starts: Object.fromEntries(glb.map((entry) => [entry.name.split('/').at(-1)!.replace(/\.glb.*$/, ''), Math.round(entry.startTime - ready)])),
       world: entries.filter((entry) => entry.name.includes('/world/') || entry.name.includes('/models/') || /\/assets\/world-/.test(entry.name)).map((entry) => entry.name),
     };
   });
@@ -58,7 +59,7 @@ const watchFrames = () => {
 const driveOutButton = (page: Page) => page.getByRole('button', { name: 'Drive out', exact: true });
 const nearTileRequests = (page: Page) => {
   const asked: string[] = [];
-  page.on('request', (request) => /\/world\/mumbai\/tiles\/[^/]+\.(glb|col)$/.test(request.url()) && asked.push(new URL(request.url()).pathname));
+  page.on('request', (request) => /\/world\/mumbai\/tiles\/[^/]+\.(glb|col)(\?|$)/.test(request.url()) && asked.push(new URL(request.url()).pathname));
   return asked;
 };
 

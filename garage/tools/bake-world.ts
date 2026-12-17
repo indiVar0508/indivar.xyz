@@ -29,7 +29,7 @@ import { readOsm } from './world/osm.ts'
 import { streetLamps } from './world/lamps.ts'
 import { pavements } from './world/pavements.ts'
 import { seaface, seaSideChain } from './world/seaface.ts'
-import { coverage, type Point, type Polyline } from './world/polygon.ts'
+import { coverage, type Point, type Polygon, type Polyline } from './world/polygon.ts'
 import { AREA, placeOf, projection } from './world/project.ts'
 import { medianPieces, medians } from './world/median.ts'
 import { roadCoords } from './world/roadFrame.ts'
@@ -88,19 +88,31 @@ const reversed = (line: Polyline) => [...line].reverse()
 const inland = edges.map(reversed) // the edge walls keep the land on their left; these have it on their right
 const behind = portals.map(reversed) // portal walls face the road on their right; these have the tunnel there
 const edgeFaces = inland.map((line) => offset(line, BARRIER_THICKNESS)) // the edge barrier's land face
-// The carriageway's own metres: s along the way, t across it, and metres from the kerb, baked into the geometry as `_ST`
-// (roadFrame.ts) for the concrete shader (src/world/surfaceMaterial.ts). The markings get the same coordinates, so their
-// wear follows the road's own.
+// The carriageway's own metres: s along the way, t across it, and half its width, baked into the geometry as `_ST`
+// (roadFrame.ts) for the concrete shader (src/world/surfaceMaterial.ts): the shader computes the distance to the kerb
+// per fragment as `half - abs(t)`. Each surface polygon gets its own way's frame, not the nearest way's per vertex.
 const frame = roadCoords(osm, roads, local)
-const stOf = (p: Point): [number, number, number] => frame(p)
+const stOf = (p: Point, ring?: Polygon): [number, number, number] => frame(p, ring)
 const roadMesh = flat(roads.surfaces, ROAD_Y, 'a road surface', where, stOf)
 // Pavements stop at the shore, at the barrier's land face, and at the area's edge (for a kerb that ends under the barrier).
 // The promenade takes over the seaward kerb along the stretch, so no 3 m pavement is laid there.
 const pavement = pavements(face.pavementKerbs, { roads: roads.surfaces, buildings: footprints, shore: [...face.boundary, ...edgeFaces, ...edges], aside: [face.promenadePlan] })
-const markingRings = roads.markings.map((marking) => marking.ring)
+// The markings' third baked number is the metres inside the marking's own edge (its centreline and half-width from its
+// own vertices), so the shader chips the paint's edge (surfaceMaterial.ts's MARKING_BODY) rather than fading it whole.
+const markingMesh = merge(
+  roads.markings.map(({ ring }) => {
+    const places = ring.map((p) => frame(p, ring))
+    const centre = places.reduce((sum, place) => sum + place[1], 0) / places.length
+    const reach = places.reduce((widest, place) => Math.max(widest, Math.abs(place[1] - centre)), 0)
+    return flat([ring], MARKING_Y, 'a lane marking', where, (p) => {
+      const place = frame(p, ring)
+      return [place[0], place[1], Math.max(0, reach - Math.abs(place[1] - centre))]
+    })
+  }),
+)
 const render: [WorldMesh, Mesh][] = [
   ['road', roadMesh],
-  ['marking', flat(markingRings, MARKING_Y, 'a lane marking', where, stOf)],
+  ['marking', markingMesh],
   ['pavement', pavement.render],
   ['building', buildings.walls],
   ['roof', buildings.roofs],
@@ -173,7 +185,7 @@ const edge = Array.from({ length: 101 }, (_, k) => k / 100).flatMap((t) => {
 })
 const lines = (line: [number, number][]) => line.map(([x, z]): [number, number] => [round(x, 1), round(z, 1)])
 const baked = {
-  version: 5 as const,
+  version: 6 as const,
   tile: TILE,
   bounds: {
     minX: round(Math.min(...edge.map((p) => p[0]))),
