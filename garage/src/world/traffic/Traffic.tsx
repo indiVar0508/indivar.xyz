@@ -736,7 +736,8 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
           const [x, z, yaw, kind] = [out[o + F.x]!, out[o + F.z]!, out[o + F.yaw]!, KINDS[out[o + F.kind]!]!];
           if (Math.hypot(x - at.x, z - at.z) > range) continue;
           vehicles++;
-          const { length, width } = SIZE[kind];
+          const { model } = lookOf(kind, out[o + F.variant]!, out[o + F.id]!);
+          const { length, width } = MODEL_SIZE[model];
           const [fx, fz] = [-Math.sin(yaw), -Math.cos(yaw)];
           const over = [[1, 1], [1, -1], [-1, 1], [-1, -1]].some(([a, b]) => {
             const [cx, cz] = [x + fx * a * (length / 2) - fz * b * (width / 2), z + fz * a * (length / 2) + fx * b * (width / 2)];

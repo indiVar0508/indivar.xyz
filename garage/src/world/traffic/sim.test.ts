@@ -490,6 +490,43 @@ describe('the real area', () => {
     expect(elapsed).toBeLessThan(1500);
   });
 
+  it('opens with a kaali-peeli that comes up alongside and passes in the first few seconds (TR1)', () => {
+    const spawn: Player = { x: area.spawn.position[0], z: area.spawn.position[2], heading: area.spawn.heading, speed: 0 };
+    const traffic = createTraffic(graph, { seed: 20261214, target: 60, seedInView: true });
+    traffic.step(1 / 30, spawn);
+    const [fx, fz] = forward(spawn.heading);
+    const along = (v: Vehicle) => (v.x - spawn.x) * fx + (v.z - spawn.z) * fz;
+    const lateral = (v: Vehicle) => Math.abs((v.x - spawn.x) * fz - (v.z - spawn.z) * fx);
+    // The opening kaali-peeli is the population's first vehicle (it is placed before the seeder fills the rest): behind
+    // the player in the next lane, clear of the reveal's 20 m.
+    const taxi = traffic.vehicles[0];
+    expect(taxi, 'no taxi seeded behind the start').toBeDefined();
+    expect(taxi!.kind).toBe('taxi');
+    expect(along(taxi!)).toBeLessThan(-25);
+    expect(Math.hypot(taxi!.x - spawn.x, taxi!.z - spawn.z)).toBeGreaterThan(20);
+    // It closes, comes alongside (within 4 m along, and a lane away sideways), then goes on ahead.
+    let alongside = 0;
+    let nearest = Infinity;
+    for (let step = 0; step < 30 * 6; step++) {
+      const vehicle = traffic.vehicles.find((v) => v.id === taxi!.id);
+      if (!vehicle) break;
+      // Only once it is up beside the player: far behind, the two lanes' lines have not diverged yet.
+      if (Math.abs(along(vehicle)) < 15) nearest = Math.min(nearest, lateral(vehicle));
+      if (Math.abs(along(vehicle)) < 4) {
+        alongside++;
+        // Never nearer than the lane allows: it keeps to its own lane's line.
+        expect(lateral(vehicle)).toBeGreaterThan(2);
+      }
+      traffic.step(1 / 30, spawn);
+    }
+    // Beside the player for a few steps in the first six seconds, and it never came into the player's lane.
+    expect(alongside).toBeGreaterThan(0);
+    expect(nearest).toBeGreaterThan(2);
+    const after = traffic.vehicles.find((v) => v.id === taxi!.id);
+    expect(after, 'the taxi was dropped in the six seconds').toBeDefined();
+    expect(along(after!)).toBeGreaterThan(4);
+  });
+
   it('spawns buses only in lane index 0 of primary, secondary and link lanes, and about 55% taxis', () => {
     const far: Player = { x: 1e6, z: 1e6, heading: 0, speed: 0 };
     const traffic = createTraffic(graph, {
@@ -509,7 +546,8 @@ describe('the real area', () => {
     for (const vehicle of traffic.vehicles) {
       const lane = graph.lanes[vehicle.lane];
       expect(vehicle.variant).toBeGreaterThanOrEqual(0);
-      expect(vehicle.variant).toBeLessThanOrEqual(7);
+      // Ten variants since TR1 (ten paints for the cars, and each model has its own look).
+      expect(vehicle.variant).toBeLessThanOrEqual(9);
       expect(Number.isInteger(vehicle.variant)).toBe(true);
       if (vehicle.kind === 'taxi') taxis++;
       if (vehicle.kind === 'bus') {

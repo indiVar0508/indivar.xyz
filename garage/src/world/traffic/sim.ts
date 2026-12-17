@@ -81,10 +81,16 @@ const ADOPT_REACH = 12;
 const ADOPT_SETTLE = 5;
 /** Sweeps of the seeder's random lane picks, before a population is taken as full when the view cannot seat one more. */
 const SEED_SWEEPS = 5;
-/** The opening moment (TR1): how far (m) back down the next lane the seeded kaali-peeli starts. */
-const OPENING_BACK = 40;
+/** The opening moment (TR1): how far (m) back down the next lane the seeded kaali-peeli starts. Far enough that the
+ *  reveal's 20 m clearance holds for the first second and a half, close enough that it is alongside in about four. */
+const OPENING_BACK = 55;
 /** Its speed as a multiple of its lane's, so it still comes up alongside a player who pulls away at once. */
 const OPENING_SPEED = 1.2;
+/** How far (m) past the player it drops that advantage: from there it is an ordinary taxi in its lane's traffic. */
+const OPENING_SETTLE = 4;
+/** The pace it settles to, as a multiple of its lane's: the seeder starts its own vehicles at 0.7 and lets them pull
+ *  away, so a kaali-peeli that has just overtaken eases off to that pace and is an ordinary taxi from then on. */
+const OPENING_SETTLED = 0.7;
 /** How far (m) the next lane's line runs from the player's: nearer than a lane is the player's own, farther is another road. */
 const OPENING_LATERAL = { min: 2.4, max: 6 };
 /** A lane counts as going the player's way within this much of its heading (cos of 15 degrees). */
@@ -108,6 +114,8 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
   let vehicles: Vehicle[] = [];
   let nextId = 1;
   let firstStep = true;
+  /** The opening kaali-peeli's id while it still drives faster than its lane, or -1 (it settles once it has passed). */
+  let openingId = -1;
 
   // Per-vehicle state indexed by id; ids are assigned in order and never reused.
   const factor: number[] = [];
@@ -375,7 +383,11 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
     if (!spawnClear(best.lane.id, back)) return null;
     const at = pointAt(best.lane, back);
     const id = nextId++;
-    factor[id] = 1;
+    // Its personal speed factor, not just its opening speed: the step re-derives every speed from the lane's, so a
+    // faster first frame alone would last one step. At 1.2 it keeps closing on the player; once it is past (see step)
+    // it drops to the lane's pace and is an ordinary taxi.
+    factor[id] = OPENING_SPEED;
+    openingId = id;
     route[id] = chooseNext(best.lane.id);
     return {
       id,
@@ -385,6 +397,7 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       s: back,
       // Faster than the lane's traffic (but not absurdly), so it comes up alongside even if the player drives off at once.
       speed: Math.min(16, best.lane.speed * OPENING_SPEED),
+      // Its own collider is sized from MODEL_SIZE when the page places it; these are the sim's spacing envelope.
       length: SIZE.taxi.length,
       width: SIZE.taxi.width,
       x: at.x,
@@ -504,6 +517,18 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
     const count = vehicles.length;
     if (!count) return;
     grow(count);
+
+    // The opening kaali-peeli has come up alongside and passed: it settles into its lane's pace, so the traffic behind
+    // it (and the player driving into it) sees an ordinary taxi, not one that runs away.
+    if (openingId >= 0) {
+      const escort = vehicles.find((vehicle) => vehicle.id === openingId);
+      const [pfx, pfz] = forward(player.heading);
+      const ahead = escort ? (escort.x - player.x) * pfx + (escort.z - player.z) * pfz : 0;
+      if (!escort || ahead > OPENING_SETTLE) {
+        if (escort) factor[openingId] = OPENING_SETTLED;
+        openingId = -1;
+      }
+    }
 
     for (let i = 0; i < count; i++) ensureRoute(vehicles[i].id, vehicles[i].lane);
 

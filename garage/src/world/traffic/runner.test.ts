@@ -44,10 +44,14 @@ describe('the traffic runner (what the worker runs)', () => {
     const runner = createRunner(graph, 7, 15);
     runner.setPlayer(player);
     let snap = runner.advance(STEP_MS)!;
+    // The reveal's 20 m clearance holds for the opening population.
+    for (const v of decode(snap)) expect(Math.hypot(v.x - sx, v.z - sz)).toBeGreaterThan(20);
     for (let i = 0; i < 60; i++) snap = runner.advance(STEP_MS) ?? snap;
     const near = decode(snap).filter((v) => Math.hypot(v.x - sx, v.z - sz) <= 450);
     expect(near.length).toBeGreaterThanOrEqual(10);
-    for (const v of decode(snap)) expect(Math.hypot(v.x - sx, v.z - sz)).toBeGreaterThan(20);
+    // Two seconds on, the seeded kaali-peeli has come up alongside by design (sim.test's opening test): a vehicle may
+    // pass the start, but none may sit on it.
+    for (const v of decode(snap)) expect(Math.hypot(v.x - sx, v.z - sz)).toBeGreaterThan(2);
     runner.setTarget(0);
     snap = runner.advance(STEP_MS)!;
     // Thinned out of sight: only what is within 150 m in front of the car may stay, and drives on.
