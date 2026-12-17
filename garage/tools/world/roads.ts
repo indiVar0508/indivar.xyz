@@ -39,6 +39,7 @@ export interface RoadEdge {
   from: number
   to: number
   way: number // the OSM way it came from (some ways are split into pieces with negative ids)
+  parent: number // the OSM way's own id, even when the edge is a split piece (tools/world/roadFrame.ts stations along it)
   highway: string
   name?: string
   lanes: number
@@ -118,6 +119,7 @@ interface Way {
   id: number
   nodes: number[]
   tags: Tags
+  parent?: number
 }
 
 // The drivable ways, split where a way comes back to a node it has already passed (osm2streets skips such a
@@ -134,7 +136,7 @@ function drivableWays(osm: Osm, leaveOut: (way: Way) => boolean): Way[] {
       if (piece.includes(id)) pieces.push((piece = [piece[piece.length - 1]]))
       piece.push(id)
     }
-    pieces.filter((p) => p.length >= 2).forEach((nodes, i) => ways.push({ id: i ? --fresh : way.id, nodes, tags: way.tags }))
+    pieces.filter((p) => p.length >= 2).forEach((nodes, i) => ways.push({ id: i ? --fresh : way.id, nodes, tags: way.tags, parent: way.id }))
   }
   return ways
 }
@@ -334,6 +336,7 @@ function graphOf(ways: Way[], osm: Osm, proj: Projection, area: Area, onRoad: (p
           from,
           to,
           way: way.id,
+          parent: way.parent ?? way.id,
           highway: way.tags.highway,
           name: way.tags.name,
           lanes,

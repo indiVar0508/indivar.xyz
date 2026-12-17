@@ -21,8 +21,19 @@ export const CHASE = { back: 6.2, up: 2.5, ahead: 6.0, lift: 1.0 } as const;
 export const CHASE_PORTRAIT = { ...CHASE, back: 6.9, up: 2.85 } as const;
 
 /** The field of view: runek's <World> gives the canvas a 60° perspective camera, and the chase camera widens it by `gain`
- *  degrees by the time the car is at `full` m/s (200 km/h). */
-export const CHASE_FOV = { base: 60, gain: 6, full: 200 / 3.6 } as const;
+ *  degrees by the time the car is at `full` m/s (200 km/h). The widening is eased (smoothstep), so it is gentle at a
+ *  crawl and does most of its work between 60 and 160 km/h, where the road starts to stream; at rest it is exactly
+ *  runek's 60°, so the opening view's composition does not move. */
+export const CHASE_FOV = { base: 60, gain: 8, full: 200 / 3.6 } as const;
+
+/** How far the camera hangs back per m/s² of acceleration along the car's nose (s), how far it may (m), and the time
+ *  constant it eases in and out with (s). At a steady speed, and at rest, it is 0: a car at a constant speed is watched
+ *  from the same place it always was. */
+export const LAG = { perAccel: 0.09, most: 0.9, seconds: 0.35 } as const;
+
+/** The fine shake at speed: none below `from` m/s (80 km/h), a few millimetres at `full`, and never more than `most`. It
+ *  is smoothed noise over the rig's own clock, so it is the same at any frame rate and it stops when the car does. */
+export const SHAKE = { from: 80 / 3.6, full: 200 / 3.6, hz: 26, most: 0.005 } as const;
 
 /** In a slide, how far toward the direction of travel the camera's yaw goes, and the speeds (m/s) the blend fades in
  *  between: none below `from`, all of it above `to`. Half way at about 10 m/s. */
@@ -70,6 +81,17 @@ export type ChaseRig = {
   at: Vector3 | null;
   fov: number;
   fovTo: number;
+  /** How far behind the placement the camera hangs, from the car's acceleration along its nose (m), eased, and the
+   *  target it is easing toward. */
+  lag: number;
+  lagTo: number;
+  /** The speed along the nose last frame (m/s), for this frame's acceleration. */
+  along: number;
+  /** The rig's own clock (s): the shake's phase, so it is the same at any frame rate. */
+  time: number;
+  /** The fine shake this frame, in the camera's own frame (m, right and up): the camera adds it, the pose does not
+   *  carry it, so the rig's own position stays the exact one the tests pin. */
+  shake: [number, number];
   position: Vector3;
   lookAt: Vector3;
 };
@@ -80,6 +102,11 @@ export const createRig = (): ChaseRig => ({
   at: null,
   fov: CHASE_FOV.base,
   fovTo: CHASE_FOV.base,
+  lag: 0,
+  lagTo: 0,
+  along: 0,
+  time: 0,
+  shake: [0, 0],
   position: new Vector3(),
   lookAt: new Vector3(),
 });
@@ -129,8 +156,47 @@ export function blendOf(car: CarMotion): number {
   return BLEND.yaw * clamp((Math.hypot(x, z) - BLEND.from) / (BLEND.to - BLEND.from), 0, 1);
 }
 
-/** The chase camera's field of view at `speed` (m/s): runek's 60°, widening by degrees up to `CHASE_FOV.full`. */
-export const fovAt = (speed: number): number => CHASE_FOV.base + CHASE_FOV.gain * clamp(speed / CHASE_FOV.full, 0, 1);
+/** The chase camera's field of view at `speed` (m/s): runek's 60° widened, eased, by up to `CHASE_FOV.gain` degrees at
+ *  `CHASE_FOV.full`. */
+export const fovAt = (speed: number): number => {
+  const x = clamp(speed / CHASE_FOV.full, 0, 1);
+  return CHASE_FOV.base + CHASE_FOV.gain * x * x * (3 - 2 * x);
+};
+
+/** How far the camera hangs back this frame (m): the acceleration along the car's nose, over `LAG`, held to `LAG.most`
+ *  while it eases in and out over `LAG.seconds`. `along` is this frame's speed along the nose, `before` last frame's. */
+export function lagAt(accel: number): number {
+  return clamp(accel * LAG.perAccel, -LAG.most, LAG.most);
+}
+
+/** The shake's size at `speed` (m/s), m: none below 80 km/h, a smoothstep of speed up to `SHAKE.most` at 200 (RD1 fix 5: the
+ *  amplitude round 1 used was the square of the speed's share, which is not the smoothstep the brief asked for). */
+export const shakeSize = (speed: number): number => {
+  const x = clamp((speed - SHAKE.from) / (SHAKE.full - SHAKE.from), 0, 1);
+  return x > 0 ? SHAKE.most * x * x * (3 - 2 * x) : 0;
+};
+
+/** The shake at `speed` (m/s) and `time` (s), as the camera's own offset in x and y (m): none below 80 km/h, up to a
+ *  few millimetres at 200, and smoothed noise rather than a jitter, so it reads as the road's surface, not as a fault. */
+export function shakeAt(speed: number, time: number): [number, number] {
+  const size = shakeSize(speed);
+  if (!(size > 0)) return [0, 0];
+  const phase = time * SHAKE.hz;
+  return [size * smoothNoise(phase), size * smoothNoise(phase + 41.7)];
+}
+
+/** Smoothed value noise in -1..1: a hash at each whole step, eased between them. */
+function smoothNoise(x: number): number {
+  const i = Math.floor(x);
+  const f = x - i;
+  const u = f * f * (3 - 2 * f);
+  return hash(i) * (1 - u) + hash(i + 1) * u;
+}
+
+const hash = (n: number): number => {
+  const v = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return (v - Math.floor(v)) * 2 - 1;
+};
 
 /**
  * One frame of the chase camera: `rig` moved `dt` seconds on after `car`, writing the next position, look-at point and
@@ -140,23 +206,46 @@ export const fovAt = (speed: number): number => CHASE_FOV.base + CHASE_FOV.gain 
  */
 export function chase(rig: ChaseRig, car: CarMotion, dt: number, place: { back: number; up: number; ahead: number; lift: number } = CHASE): ChaseRig {
   const speed = Math.hypot(car.velocity.x, car.velocity.z);
+  // The speed along the car's nose: what the camera hangs back from when the car is gathering pace.
+  const along = car.velocity.x * Math.sin(car.heading) + car.velocity.z * Math.cos(car.heading);
   const travel = Math.atan2(car.velocity.x, car.velocity.z);
   const yawTo = car.heading + shortest(car.heading, travel) * blendOf(car);
   // The target, unwrapped from the last one: a car turning through ±180° gives a heading that jumps a whole turn, and the
   // damping follows the turn, not the jump (the camera would otherwise be flung the long way round through the seam).
   const target = rig.at ? rig.yawTo + shortest(rig.yawTo, yawTo) : yawTo;
   const fovTo = fovAt(speed);
-  if (!rig.at || rig.at.distanceTo(car.at) > JUMP) {
+  // The camera goes with a car that jumped (a reset, the start of the drive), and neither keeps its lag nor takes the
+  // jump's own deceleration as a new one (RD1 fix 5: the reset target was overwritten a few lines below). A car standing
+  // still has no acceleration to hang back from, so its lag is cleared at once rather than eased out over a third of a
+  // second: stopping used to leave the camera hanging back, or leaning in, after the car had stopped.
+  const snap = !rig.at || rig.at.distanceTo(car.at) > JUMP;
+  const rest = speed < STILL;
+  const lagTo = snap || rest ? 0 : lagAt(dt > 0 ? (along - rig.along) / dt : 0);
+  if (snap) {
     rig.yaw = target;
     rig.fov = fovTo;
+    rig.time = 0;
   } else {
     rig.yaw = damp(rig.yaw, rig.yawTo, target, dt, SWING);
     rig.fov = damp(rig.fov, rig.fovTo, fovTo, dt, WIDEN);
+    rig.time = clamp(rig.time + dt, 0, 1e6);
   }
+  if (snap || rest) {
+    rig.lag = 0;
+    rig.lagTo = 0;
+  } else {
+    rig.lag = damp(rig.lag, rig.lagTo, lagTo, dt, LAG.seconds);
+    rig.lagTo = lagTo;
+  }
+  rig.along = along;
   rig.yawTo = target;
   rig.fovTo = fovTo;
   const [sin, cos] = [Math.sin(rig.yaw), Math.cos(rig.yaw)];
-  rig.position.set(car.at.x - place.back * sin, car.at.y + place.up, car.at.z - place.back * cos);
+  // A few millimetres of shake, in the camera's own frame, none when the car is stopped. ChaseCamera applies it: the
+  // rig's own pose stays the one a composition is pinned to.
+  rig.shake = shakeAt(speed, rig.time);
+  const back = place.back + rig.lag;
+  rig.position.set(car.at.x - back * sin, car.at.y + place.up, car.at.z - back * cos);
   rig.lookAt.set(car.at.x + place.ahead * sin, car.at.y + place.lift, car.at.z + place.ahead * cos);
   (rig.at ??= new Vector3()).copy(car.at);
   return rig;

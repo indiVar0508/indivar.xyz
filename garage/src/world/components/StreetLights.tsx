@@ -51,6 +51,11 @@ export const createLampState = (): LampState => ({ grid: null, live: new Set() }
  *  sRGB #ffd27a reads as warm yellow-white; set as a linear `Color` for the shaders, which tone-map once at the end. */
 export const LAMP_COLOR = '#ffd27a';
 const LAMP_TINT = new Color(LAMP_COLOR);
+/** The pools' colour (RD1 fix 11): a little paler than the heads, so the light on the road reads as light and not as sand.
+ *  Its gain is a third less than round 1's: the asphalt is lifted toward #242735 between the pools (surfaceMaterial.ts),
+ *  so the pools no longer have to carry the night on their own. */
+export const POOL_COLOR = '#ffe0ac';
+export const POOL_GAIN = 0.09;
 
 // ---- the post: one geometry of 40 triangles, with vertex colours (a head is bright, so it glows) ----
 
@@ -161,7 +166,7 @@ const makeGlowMaterial = () => new ShaderMaterial({
 // ---- pools: a soft round decal of light on the road under a lamp ----
 
 const makePoolMaterial = () => new ShaderMaterial({
-  uniforms: { uLamps: lampLevel, uColor: { value: LAMP_TINT }, uRange: { value: 250 }, uGain: { value: 0.155 } },
+  uniforms: { uLamps: lampLevel, uColor: { value: new Color(POOL_COLOR) }, uRange: { value: 250 }, uGain: { value: POOL_GAIN } },
   vertexShader: /* glsl */ `
     uniform float uRange;
     varying vec2 vUv;

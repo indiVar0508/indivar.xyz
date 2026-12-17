@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { forward, TILE, tileName, type Area } from '../src/world/format';
+import { AREA_VERSION, forward, TILE, tileName, type Area } from '../src/world/format';
 import { decodeLand } from '../src/world/land';
 import { fogTierFor, readyReach } from '../src/world/haze';
 import { CAMERA_NEAR, openingTiles, startCamera } from '../src/world/startView';
@@ -99,7 +99,7 @@ async function slowTiles(page: Page, near: string[], ms: number) {
   const slow = new Set<() => void>();
   let released = false;
   await page.route('**/world/mumbai/tiles/*', async (route) => {
-    const name = route.request().url().split('/').at(-1)!.replace(/\.(glb|col)$/, '');
+    const name = new URL(route.request().url()).pathname.split('/').at(-1)!.replace(/\.(glb|col)$/, '');
     if (!near.includes(name) && !released) await new Promise<void>((resolve) => { const done = () => resolve(); slow.add(done); setTimeout(done, ms); });
     await route.continue().catch(() => undefined);
   });
@@ -377,7 +377,8 @@ test.describe('streaming the city', () => {
 
   test('shows a notice and keeps driving when a far tile cannot be loaded', async ({ page }) => {
     const { far } = await tilesOf(page);
-    await page.route(`**/world/mumbai/tiles/${far[3]}.col`, (route) => route.fulfill({ status: 404, body: 'missing' }));
+    // Tiles are asked for by the area's version (`?v=`), so the route matches the query too.
+    await page.route(`**/world/mumbai/tiles/${far[3]}.col*`, (route) => route.fulfill({ status: 404, body: 'missing' }));
     const errors = await open(page);
     await expect(page.getByRole('status').filter({ hasText: 'Part of the city didn’t load' })).toBeVisible({ timeout: 60_000 });
     expect((await tiles(page)).failed).toEqual([far[3]]);
@@ -423,7 +424,8 @@ test.describe('streaming the city', () => {
 
   test('a tile that failed for good keeps its ground', async ({ page }) => {
     const { far } = await tilesOf(page);
-    await page.route(`**/world/mumbai/tiles/${far[3]}.col`, (route) => route.fulfill({ status: 404, body: 'missing' }));
+    // Tiles are asked for by the area's version (`?v=`), so the route matches the query too.
+    await page.route(`**/world/mumbai/tiles/${far[3]}.col*`, (route) => route.fulfill({ status: 404, body: 'missing' }));
     await open(page);
     await expect(page.getByRole('status').filter({ hasText: 'Part of the city didn’t load' })).toBeVisible({ timeout: 60_000 });
     const [i, j] = far[3]!.split('_').map(Number) as [number, number];
@@ -735,7 +737,7 @@ test.describe('out of the door and back', () => {
     test.setTimeout(300_000);
     // A tile near the spawn: the world is not ready without it.
     const tile = (await tilesOf(page)).near[0]!;
-    await page.route(`**/world/mumbai/tiles/${tile}.col`, (route) => route.fulfill({ status: 404, body: 'missing' }));
+    await page.route(`**/world/mumbai/tiles/${tile}.col*`, (route) => route.fulfill({ status: 404, body: 'missing' }));
     const errors = await openGarage(page, async () => page.addInitScript(watchDraws));
     await driveOutButton(page).click();
     await expect(page.getByText('Couldn’t load Mumbai')).toBeVisible({ timeout: 120_000 });
@@ -744,7 +746,7 @@ test.describe('out of the door and back', () => {
     await expect(page.locator('.drive-dash')).toHaveCount(0);
     // The failure is logged with the file that failed.
     expect(errors.some((error) => error.includes(`${tile}.col`))).toBe(true);
-    await page.unroute(`**/world/mumbai/tiles/${tile}.col`);
+    await page.unroute(`**/world/mumbai/tiles/${tile}.col*`);
     await driveOut(page);
     // The garage's kept canvas and the world's (L3), and the world's is the one actually drawing.
     await expect(page.locator('canvas')).toHaveCount(2);
@@ -844,7 +846,8 @@ test.describe('out of the door and back', () => {
     await expect(page.getByText('Couldn’t load Mumbai')).toBeVisible({ timeout: 120_000 });
     await expect(driveOutButton(page)).toBeEnabled();
     await expect(page.locator('canvas')).toHaveCount(1);
-    expect(asked[0]).toBe('?v=4');
+    // The request carries the version this code reads, so a cached older file is never paired with it.
+    expect(asked[0]).toBe(`?v=${AREA_VERSION}`);
     expect(errors.some((error) => error.includes('area.json is version 1'))).toBe(true);
     await page.unroute('**/world/mumbai/area.json*');
     await driveOut(page);

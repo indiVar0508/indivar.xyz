@@ -1,21 +1,35 @@
-// The baked area file's schema (spec 2026-11-28 §5.2, M2 §N1, M3 S1): version 4, the per-road metadata for traffic as
-// a flat parallel array, the street lamps as a flat array, and the sea face's three lines. Read from the committed
-// file, as the world reads it.
+// The baked area file's schema (spec 2026-11-28 §5.2, M2 §N1, M3 S1, M3 RD1): version 5, the per-road metadata for
+// traffic as a flat parallel array, the street lamps and the planted median's pieces as flat arrays, and the sea face's
+// three lines. Read from the committed file, as the world reads it.
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { decodeLand, landEdges, landRuns, landShare } from './land';
-import { lampAt, LAMPS, ROAD_CLASSES, roadInfoOf, ROAD_INFO, type Area } from './format';
+import { lampAt, LAMPS, MEDIAN, MEDIAN_KINDS, medianAt, ROAD_CLASSES, roadInfoOf, ROAD_INFO, type Area } from './format';
 
 const area: Area = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../public/world/mumbai/area.json'), 'utf8'));
 
 describe('the baked area file', () => {
-  it('is version 4, with road info parallel to the roads', () => {
-    expect(area.version).toBe(4);
+  it('is version 6, with road info parallel to the roads', () => {
+    expect(area.version).toBe(6);
     expect(area.tile).toBe(256);
     expect(area.roads.length).toBeGreaterThan(0);
     expect(area.roadInfo).toHaveLength(area.roads.length * ROAD_INFO);
     expect(area.lamps.length % LAMPS).toBe(0);
+    expect(area.median.length % MEDIAN).toBe(0);
+    expect(area.median.length).toBeGreaterThan(0);
+  });
+
+  it('reads a median piece, and has kerb blocks, foliage clusters and shrubs', () => {
+    const kinds = [0, 0, 0];
+    for (let piece = 0; piece < area.median.length / MEDIAN; piece++) {
+      const { x, z, yaw, kind, width, length } = medianAt(area, piece);
+      expect([x, z, yaw, kind, width, length].every(Number.isFinite)).toBe(true);
+      expect(MEDIAN_KINDS[kind]).toBeTypeOf('string');
+      kinds[kind]++;
+    }
+    expect(kinds.filter((n) => n > 0)).toHaveLength(3);
+    console.log(`area.json median: ${kinds[0]} kerb blocks, ${kinds[1]} clusters, ${kinds[2]} shrubs`);
   });
 
   it("reads a road's direction, lanes and class", () => {

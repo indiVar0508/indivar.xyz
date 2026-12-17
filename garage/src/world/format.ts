@@ -18,14 +18,20 @@ export const ROAD_CLASSES = ['motorway', 'primary', 'secondary', 'tertiary', 're
 export const ROAD_INFO = 5;
 /** `lamps` has this many numbers per lamp: x, z, yaw, kind. */
 export const LAMPS = 4;
+/** `median` has this many numbers per planted piece: x, z, yaw, kind, width, length (tools/world/median.ts). */
+export const MEDIAN = 6;
 
 /** One road's traffic metadata: `dir` is 1 one-way along its points, 0 two-way; `cls` indexes ROAD_CLASSES; `halfWidth` is the baked carriageway's half-width in decimetres (kerb to kerb, the narrower side, 0 if unknown). */
 export type RoadInfo = { dir: 0 | 1; lanesForward: number; lanesBackward: number; cls: number; halfWidth: number };
 /** A street lamp: `yaw` is the direction its arm points, toward the road, as `forward(yaw)`; `kind` is 0 necklace, 1 median, 2 major road, 3 minor road. */
 export type Lamp = { x: number; z: number; yaw: number; kind: number };
+/** One piece of a planted median: `kind` indexes MEDIAN_KINDS (median.ts); `width` is across the median and `length` along it. */
+export type Median = { x: number; z: number; yaw: number; kind: number; width: number; length: number };
+/** The median pieces' kinds, in the order tools/world/median.ts places them. */
+export const MEDIAN_KINDS = ['kerb', 'cluster', 'shrub'] as const;
 
-/** The version of `area.json` this code reads. The file is asked for by it (`area.json?v=4`), so a cached older file isn't paired with newer code. */
-export const AREA_VERSION = 4;
+/** The version of `area.json` this code reads. The file is asked for by it (`area.json?v=6`), so a cached older file isn't paired with newer code. */
+export const AREA_VERSION = 6;
 
 /** Throws a clear error if the loaded area.json is not the version this code reads. */
 export function checkAreaVersion(file: { version?: unknown }): void {
@@ -36,7 +42,7 @@ export function checkAreaVersion(file: { version?: unknown }): void {
 
 /** `area.json`. */
 export type Area = {
-  version: 4;
+  version: 6;
   tile: typeof TILE;
   /** The bake area's extent. */
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
@@ -54,6 +60,8 @@ export type Area = {
   roadInfo: number[];
   /** Street lamps, LAMPS numbers each: x, z, yaw toward the road, and kind. */
   lamps: number[];
+  /** The planted medians' pieces, MEDIAN numbers each: x, z, yaw, kind, width, length. */
+  median: number[];
   /**
    * The classic sea face's cross-section, from Nariman Point north, as [x, z] polylines (tools/world/seaface.ts): the
    * seaward kerb the promenade starts at, the wall's seaward face where the revetment starts and the land ends, and the
@@ -73,6 +81,12 @@ export function roadInfoOf(area: Pick<Area, 'roadInfo'>, road: number): RoadInfo
 export function lampAt(area: Pick<Area, 'lamps'>, index: number): Lamp {
   const at = index * LAMPS;
   return { x: area.lamps[at], z: area.lamps[at + 1], yaw: area.lamps[at + 2], kind: area.lamps[at + 3] };
+}
+
+/** One median piece from `median`. */
+export function medianAt(area: Pick<Area, 'median'>, index: number): Median {
+  const at = index * MEDIAN;
+  return { x: area.median[at], z: area.median[at + 1], yaw: area.median[at + 2], kind: area.median[at + 3], width: area.median[at + 4], length: area.median[at + 5] };
 }
 
 export const tileName = (i: number, j: number): string => `${i}_${j}`;

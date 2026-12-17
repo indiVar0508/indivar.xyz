@@ -163,7 +163,7 @@ test('the loading bar counts the view the world opened on, not an earlier prefet
       const garage = w.garage;
       if (!garage) return requestAnimationFrame(start);
       const fetched = () =>
-        (performance.getEntriesByType('resource') as PerformanceResourceTiming[]).filter((entry) => /\/world\/mumbai\/tiles\/[^/]+\.glb$/.test(entry.name) && wanted.has(entry.name.split('/').at(-1)!.replace(/\.glb$/, '')) && entry.responseEnd > 0).length;
+        (performance.getEntriesByType('resource') as PerformanceResourceTiming[]).filter((entry) => /\/world\/mumbai\/tiles\/[^/]+\.glb(\?|$)/.test(entry.name) && wanted.has(entry.name.split('/').at(-1)!.replace(/\.glb.*$/, '')) && entry.responseEnd > 0).length;
       garage.subscribe((state: { loadProgress: { label: string } }) => {
         const label = state.loadProgress.label;
         const last = w.__said.at(-1);

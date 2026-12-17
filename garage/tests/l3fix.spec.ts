@@ -166,7 +166,7 @@ test('the opening tile set follows the screen at the click: a prefetch in portra
   expect(world.view!.aspect).toBeCloseTo(839 / 412, 2);
   expect([...world.near].sort()).toEqual([...landscape].sort());
   // Every tile the opening view needs came in before the reveal: none is left to stream in after it.
-  const asked = await page.evaluate(() => (performance.getEntriesByType('resource') as PerformanceResourceTiming[]).filter((entry) => /\/world\/mumbai\/tiles\/[^/]+\.glb$/.test(entry.name)).map((entry) => [entry.name.split('/').at(-1)!.replace(/\.glb$/, ''), entry.startTime] as const));
+  const asked = await page.evaluate(() => (performance.getEntriesByType('resource') as PerformanceResourceTiming[]).filter((entry) => /\/world\/mumbai\/tiles\/[^/]+\.glb(\?|$)/.test(entry.name)).map((entry) => [entry.name.split('/').at(-1)!.replace(/\.glb.*$/, ''), entry.startTime] as const));
   const starts = new Map(asked);
   for (const name of landscape) expect(starts.has(name), `tile ${name} was fetched`).toBe(true);
   const late = landscape.filter((name) => starts.get(name)! > world.reveal);

@@ -51,18 +51,22 @@ interface Ray {
   origin: Point
   dir: Point // unit, to the kerb's right
   width: number // along dir
+  s: number // metres along the kerb, for the painted blocks (the surface shader's own coordinate)
 }
 interface Stretch {
   a: Point
   dir: Point
   normal: Point // the right of dir
   length: number
+  s0: number // metres along the kerb at a
 }
 type Reach = (from: Point, dir: Point, most?: number) => number
 
 export function pavements(kerbs: Polyline[], obstacles: Obstacles): Pavements {
   const reach = reacher(obstacles)
+  // The tops, the kerb faces and the outer edges carry the kerb's own metres (see `emit`): the paint reads them.
   const [tops, kerbFaces, edges] = [builder(), builder(), builder()]
+  for (const b of [tops, kerbFaces, edges]) b.uvs = []
   for (const kerb of kerbs) {
     const { strips, joined } = stripsOf(kerb, reach)
     for (const strip of strips) emit(strip, joined, tops, kerbFaces, edges)
@@ -141,12 +145,15 @@ function stripsOf(kerb: Polyline, reach: Reach): { strips: Ray[][]; joined: Set<
   const line = kerb.filter((p, i) => i === 0 || !close(p, kerb[i - 1]))
   const closed = line.length > 3 && close(line[0], line[line.length - 1])
   if (closed) line[line.length - 1] = line[0]
+  let walked = 0
   const stretches: Stretch[] = line.slice(1).flatMap((b, i) => {
     const a = line[i]
     const length = Math.hypot(b[0] - a[0], b[1] - a[1])
     if (length < SAME) return []
     const dir: Point = [(b[0] - a[0]) / length, (b[1] - a[1]) / length]
-    return [{ a, dir, normal: [-dir[1], dir[0]], length }]
+    const stretch = { a, dir, normal: [-dir[1], dir[0]] as Point, length, s0: walked }
+    walked += length
+    return [stretch]
   })
   const strips: Ray[][] = []
   const joined = new Set<Ray>()
@@ -185,7 +192,7 @@ function join(from: Stretch, to: Stretch, before: Ray[], after: Ray[], reach: Re
   if (turn <= BEND) {
     const [mx, mz] = [from.normal[0] + to.normal[0], from.normal[1] + to.normal[1]]
     const dir: Point = [mx / Math.hypot(mx, mz), mz / Math.hypot(mx, mz)]
-    const mitre = { origin: v, dir, width: reach(v, dir, PAVEMENT_WIDTH / Math.cos(turn / 2)) }
+    const mitre = { origin: v, dir, width: reach(v, dir, PAVEMENT_WIDTH / Math.cos(turn / 2)), s: to.s0 }
     if (!folds(before[before.length - 2], mitre) && !folds(mitre, after[1])) return { mitre }
   }
   if (area([from.a, v, [v[0] + to.dir[0], v[1] + to.dir[1]]]) <= 0) return {}
@@ -195,7 +202,7 @@ function join(from: Stretch, to: Stretch, before: Ray[], after: Ray[], reach: Re
   const fan = Array.from({ length: steps - 1 }, (_, k): Ray => {
     const angle = start - (turn * (k + 1)) / steps
     const dir: Point = [Math.cos(angle), Math.sin(angle)]
-    return { origin: v, dir, width: reach(v, dir) }
+    return { origin: v, dir, width: reach(v, dir), s: to.s0 }
   })
   return { fan }
 }
@@ -213,7 +220,7 @@ interface Sample {
 }
 
 // The rays along one stretch of kerb.
-function rays({ a, dir, normal, length }: Stretch, reach: Reach): Ray[] {
+function rays({ a, dir, normal, length, s0 }: Stretch, reach: Reach): Ray[] {
   const at = (t: number): Point => [a[0] + dir[0] * t, a[1] + dir[1] * t]
   const inset = Math.min(INSET, length / 2)
   const cast = (t: number): Sample => ({ t, width: reach(at(Math.min(Math.max(t, inset), length - inset)), normal) })
@@ -238,22 +245,28 @@ function rays({ a, dir, normal, length }: Stretch, reach: Reach): Ray[] {
     if (Math.abs(s.width - (p.width + ((q.width - p.width) * (s.t - p.t)) / (q.t - p.t))) > STRAIGHT / 2) kept.push(s)
   })
   kept.push(samples[samples.length - 1])
-  return kept.map((s) => ({ origin: at(s.t), dir: normal, width: s.width }))
+  return kept.map((s) => ({ origin: at(s.t), dir: normal, width: s.width, s: s0 + s.t }))
 }
 
 // A strip's top, its kerb face (one quad per straight run of kerb), its outer edge, and its ends unless they join
-// another strip.
+// another strip. Every vertex carries (metres along the kerb, metres out from it, 0), which the kerb paint reads.
 function emit(strip: Ray[], joined: Set<Ray>, tops: Builder, kerb: Builder, edges: Builder): void {
   const H = PAVEMENT_HEIGHT
-  const ids = strip.map((r) => [vertex(tops, r.origin, H), vertex(tops, outer(r), H)])
+  // The tops' own coordinates: metres along the kerb, and metres out from it (0 at the kerb, the strip's width at its
+  // outer edge). The kerb faces are at 0; the paint shader reads the band where the second number is under ~0.3 m.
+  const ids = strip.map((r) => [vertex(tops, r.origin, H, [r.s, 0, 0]), vertex(tops, outer(r), H, [r.s, r.width, 0])])
   const up = (corners: number[], points: Point[]) => {
     if (area(points) > 1e-6) tops.indices.push(...corners)
   }
-  let run: [from: Point, to: Point] | undefined
-  const kerbFace = (next?: [Point, Point]) => {
-    if (run) face(kerb, run[1], run[0], 0, H)
+  // A kerb face's own coordinates: metres along the kerb at each end, 0 out from it. `from` is the earlier ray and `to`
+  // the later one; the quad runs to→from, so the face is the road side.
+  type Run = { from: Point; to: Point; sFrom: number; sTo: number }
+  let run: Run | undefined
+  const kerbFace = (next?: Run) => {
+    if (run) face(kerb, run.to, run.from, 0, H, [[run.sTo, 0, 0], [run.sFrom, 0, 0]])
     run = next
   }
+  const kerbRun = (r: Ray, s: Ray): Run => ({ from: r.origin, to: s.origin, sFrom: r.s, sTo: s.s })
   for (let k = 0; k + 1 < strip.length; k++) {
     const [r, s] = [strip[k], strip[k + 1]]
     if (r.width === 0 && s.width === 0) {
@@ -263,15 +276,17 @@ function emit(strip: Ray[], joined: Set<Ray>, tops: Builder, kerb: Builder, edge
     const [o0, q0, o1, q1] = [r.origin, outer(r), s.origin, outer(s)]
     up([ids[k][0], ids[k][1], ids[k + 1][1]], [o0, q0, q1])
     up([ids[k][0], ids[k + 1][1], ids[k + 1][0]], [o0, q1, o1])
-    if (!close(q0, q1)) face(edges, q0, q1, 0, H)
+    if (!close(q0, q1)) face(edges, q0, q1, 0, H, [[r.s, r.width, 0], [s.s, s.width, 0]])
     if (close(o0, o1)) kerbFace()
-    else if (run && run[1] === o0 && straightOn(run[0], o0, o1)) run[1] = o1
-    else kerbFace([o0, o1])
+    else if (run && run.to === o0 && straightOn(run.from, o0, o1)) {
+      run.to = o1
+      run.sTo = s.s
+    } else kerbFace(kerbRun(r, s))
   }
   kerbFace()
   const [first, last] = [strip[0], strip[strip.length - 1]]
-  if (first.width > 0 && !joined.has(first)) face(edges, first.origin, outer(first), 0, H)
-  if (last.width > 0 && !joined.has(last)) face(edges, outer(last), last.origin, 0, H)
+  if (first.width > 0 && !joined.has(first)) face(edges, first.origin, outer(first), 0, H, [[first.s, 0, 0], [first.s, first.width, 0]])
+  if (last.width > 0 && !joined.has(last)) face(edges, outer(last), last.origin, 0, H, [[last.s, last.width, 0], [last.s, 0, 0]])
 }
 
 // Whether b-c carries straight on from a-b.

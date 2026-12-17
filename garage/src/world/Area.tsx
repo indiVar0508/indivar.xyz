@@ -17,6 +17,8 @@ import { coarse } from './ChaseCamera';
 import { started } from './startQa';
 import { bucketLamps, StreetLights, type LampState } from './components/StreetLights';
 import type { NightTier } from './night';
+import { surfaceOf, SURFACE_KIND, CONCRETE, MARKING, type SurfaceKind } from './surfaceMaterial';
+import { Median } from './Median';
 import { lightWindows } from './windows';
 import { AREA_VERSION, LAMPS, checkAreaVersion, decodeCollision, TILE, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
 import { pinWorldView, setWorldViewKey, type WorldView } from './worldView';
@@ -86,6 +88,10 @@ async function fetched(url: string, signal: AbortSignal): Promise<Response> {
 
 const shared = new Map<string, Material>();
 
+/** Which of the street's surfaces a tile material is (surfaceMaterial.ts): the road is concrete, the markings paint, and
+ *  the pavements' and the promenade's kerbs are painted black and yellow. Everything else keeps its colour. */
+const SURFACE: Partial<Record<string, SurfaceKind>> = { road: SURFACE_KIND.concrete, marking: SURFACE_KIND.marking, pavement: SURFACE_KIND.kerb, promenade: SURFACE_KIND.kerb };
+
 /** A tile's meshes drawn with the first tile's material of their name (road, building, …): eight in all. */
 function shareMaterials(scene: Object3D): void {
   scene.traverse((object) => {
@@ -96,8 +102,13 @@ function shareMaterials(scene: Object3D): void {
     if (!first) {
       shared.set(material.name, material);
       if (material.name === 'building') lightWindows(material);
-      // The baked asphalt (0x303035) reads almost black in daylight (display luminance 9): a mid-dark grey.
-      if (material.name === 'road') (material as MeshStandardMaterial).color.setHex(0x5c5c62);
+      // The street's own surfaces (surfaceMaterial.ts): concrete, worn markings, and the black-and-yellow kerbs. Every
+      // tile material takes the same patch, so the world still links one program for all of them: the kind is a uniform.
+      // The building keeps its own window patch (windows.ts), which is the world's other program.
+      if (material.name !== 'building') surfaceOf(material, SURFACE[material.name] ?? SURFACE_KIND.none);
+      // The carriageway is concrete (0x8d8b86), not the baked asphalt stand-in: it fills half of every frame.
+      if (material.name === 'road') (material as MeshStandardMaterial).color.setHex(CONCRETE);
+      if (material.name === 'marking') (material as MeshStandardMaterial).color.setHex(MARKING);
     } else if (first !== material) {
       material.dispose();
       mesh.material = first;
@@ -116,7 +127,12 @@ function loadTile(name: string): Promise<Tile> {
   let load = tileLoads.get(name);
   if (!load) {
     load = tracked(async (signal) => {
-      const [glb, bytes] = await Promise.all([fetched(`${ROOT}tiles/${name}.glb`, signal).then((r) => r.arrayBuffer()), fetched(`${ROOT}tiles/${name}.col`, signal).then((r) => r.arrayBuffer())]);
+      // Asked for by the area's version, as area.json is: a browser with round 1's tiles cached never mixes a tile whose
+      // `_ST` third number is a kerb distance with a shader that reads it as a half-width.
+      const [glb, bytes] = await Promise.all([
+        fetched(`${ROOT}tiles/${name}.glb?v=${AREA_VERSION}`, signal).then((r) => r.arrayBuffer()),
+        fetched(`${ROOT}tiles/${name}.col?v=${AREA_VERSION}`, signal).then((r) => r.arrayBuffer()),
+      ]);
       const gltf = await loader.parseAsync(glb, `${ROOT}tiles/`);
       const { ground, kerbs, walls } = decodeCollision(bytes, `${name}.col`);
       return { name, scene: gltf.scene, surface: trimesh(ground, kerbs), walls: trimesh(walls) };
@@ -537,6 +553,8 @@ export function Area({ streaming, focus, lights }: { streaming: boolean; focus: 
       {streamed.map((tile) => (
         <TileView key={tile.name} tile={tile} lamps={posts.get(tile.name)} />
       ))}
+      {/* The planted median between the carriageways, as the bake placed it (MEDIAN numbers a piece). */}
+      <Median pieces={file.median} />
     </>
   );
 }

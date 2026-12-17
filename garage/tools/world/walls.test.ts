@@ -20,6 +20,7 @@ const edge = (from: Point, to: Point): RoadEdge => ({
   from: 0,
   to: 0,
   way: 10,
+  parent: 10,
   highway: 'residential',
   lanes: 2,
   oneway: false,

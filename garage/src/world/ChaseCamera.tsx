@@ -47,7 +47,9 @@ export function ChaseCamera({ target, mode }: { target: RefObject<CarHandle | nu
     } else {
       const velocity = car.body.linvel();
       chase(rig, { at: AT, heading: headingOf(TURN, rig.yaw), velocity: VELOCITY.set(velocity.x, 0, velocity.z) }, dt, place);
-      camera.position.copy(rig.position);
+      // The rig's pose, then the road's own shake (a few millimetres at speed) in the camera's frame: right and up.
+      const yaw = rig.yaw;
+      camera.position.set(rig.position.x + rig.shake[0] * Math.cos(yaw), rig.position.y + rig.shake[1], rig.position.z - rig.shake[0] * Math.sin(yaw));
       camera.lookAt(rig.lookAt);
       setFov(camera, rig.fov);
     }

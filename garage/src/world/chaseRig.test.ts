@@ -1,6 +1,6 @@
 import { Euler, Object3D, Quaternion, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { BLEND, BUMPER, BUMPER_FOV, CHASE, CHASE_FOV, CHASE_PORTRAIT, blendOf, bumper, chase, createBumper, createRig, damp, fovAt, headingOf, placedFor, shortest, type CarMotion, type ChaseRig } from './chaseRig';
+import { BLEND, BUMPER, BUMPER_FOV, CHASE, CHASE_FOV, CHASE_PORTRAIT, LAG, SHAKE, blendOf, bumper, chase, createBumper, createRig, damp, fovAt, headingOf, lagAt, placedFor, shakeAt, shakeSize, shortest, type CarMotion, type ChaseRig } from './chaseRig';
 
 const FRAME = 1 / 60;
 /** A 20° slide: the car's travel, off its nose. */
@@ -117,11 +117,129 @@ describe('the blend toward the direction of travel', () => {
 });
 
 describe('the field of view', () => {
-  it('is runek’s 60° at rest, and 66° at 200 km/h', () => {
+  it('is runek’s 60° at rest, and 68° at 200 km/h', () => {
     expect(fovAt(0)).toBe(CHASE_FOV.base);
+    expect(CHASE_FOV.gain).toBe(8);
     expect(fovAt(200 / 3.6)).toBe(CHASE_FOV.base + CHASE_FOV.gain);
     expect(fovAt(80)).toBe(CHASE_FOV.base + CHASE_FOV.gain); // and no wider past it
     expect(settle(car([0, 0, 0], 0, [0, 0, 200 / 3.6])).fov).toBeCloseTo(CHASE_FOV.base + CHASE_FOV.gain, 6);
+  });
+
+  it('eases the widening: gentle at a crawl, most of it between 60 and 160 km/h', () => {
+    const at = (kmh: number) => fovAt(kmh / 3.6) - CHASE_FOV.base;
+    // Smoothstep: a quarter of the speed is 0.15625 of the widening, not a quarter of it (1.25°, not 2°).
+    expect(at(50)).toBeCloseTo(CHASE_FOV.gain * 0.15625, 2);
+    expect(at(100)).toBeCloseTo(CHASE_FOV.gain / 2, 2);
+    expect(at(160)).toBeGreaterThan(CHASE_FOV.gain * 0.8);
+    // Truthfully: 160 km/h is 0.8 of the way, smoothstepped to 0.896, so the field of view is 67.17 degrees, not the
+    // 66.9 round 1's report claimed.
+    expect(at(160)).toBeCloseTo(7.17, 2);
+    expect(fovAt(160 / 3.6)).toBeCloseTo(67.17, 2);
+    // Steadily wider with speed, never narrower.
+    let last = -1;
+    for (let kmh = 0; kmh <= 220; kmh += 10) {
+      const now = fovAt(kmh / 3.6);
+      expect(now).toBeGreaterThanOrEqual(last);
+      last = now;
+    }
+  });
+});
+
+describe('the camera at speed (RD1)', () => {
+  it('hangs back from acceleration along the nose, and not from a steady speed', () => {
+    expect(lagAt(0)).toBe(0);
+    expect(lagAt(3)).toBeCloseTo(3 * LAG.perAccel, 6);
+    expect(lagAt(-3)).toBeCloseTo(-3 * LAG.perAccel, 6); // braking leans the camera in
+    expect(lagAt(60)).toBe(LAG.most); // and it is held to a small distance
+    expect(lagAt(-60)).toBe(-LAG.most);
+  });
+
+  it('drops the lag once the car holds its speed, and keeps none at rest', () => {
+    const still = settle(car([0, 0, 0], 0, [0, 0, 0]));
+    expect(still.lag).toBe(0);
+    const cruising = settle(car([0, 0, 0], 0, [22, 0, 0].map((v, k) => (k === 2 ? 22 : 0)) as [number, number, number]));
+    expect(cruising.lag).toBeLessThan(0.001);
+    // Accelerating: the camera slides back over a few frames (the first frame after a reset clears the target, RD1 fix 5),
+    // and never further than its most.
+    const rig = chase(createRig(), car([0, 0, 0], 0, [0, 0, 2]), FRAME);
+    for (let n = 1; n <= 8; n++) chase(rig, car([0, 0, n * 0.05], 0, [0, 0, 2 + n]), FRAME);
+    expect(rig.lag).toBeGreaterThan(0.03);
+    expect(rig.lag).toBeLessThan(LAG.most);
+  });
+
+  it('clears the lag the moment the car stops, rather than carrying it on', () => {
+    // Rounded up through acceleration: the camera hangs back.
+    const rig = settle(car([0, 0, 0], 0, [0, 0, 20]), 2);
+    for (let n = 0; n < 20; n++) chase(rig, car([0, 0, n * 0.1], 0, [0, 0, 22 + n * 0.5]), FRAME);
+    expect(rig.lag).toBeGreaterThan(0.02);
+    // The car stops dead: this frame the lag is gone, and it stays gone (it used to ease out over LAG.seconds, and a
+    // brake read as an acceleration the other way while it did).
+    chase(rig, car([0, 0, 4], 0, [0, 0, 0]), FRAME);
+    expect(rig.lag).toBe(0);
+    expect(rig.lagTo).toBe(0);
+    for (let n = 0; n < 10; n++) chase(rig, car([0, 0, 4], 0, [0, 0, 0]), FRAME);
+    expect(rig.lag).toBe(0);
+  });
+
+  it('takes a reset without a lag target of its own', () => {
+    // A car put 80 m up the road, standing still: the jump is a reset, and the deceleration it implies is not a brake.
+    const rig = settle(car([0, 0, 0], 0, [0, 0, 20]));
+    chase(rig, car([0, 0, 80], 0, [0, 0, 0]), FRAME);
+    expect([rig.lag, rig.lagTo]).toEqual([0, 0]);
+    // And a reset while still moving fast, where the target used to be overwritten with the jump's own acceleration.
+    const moving = settle(car([0, 0, 0], 0, [0, 0, 30]));
+    chase(moving, car([0, 0, 90], 0, [0, 0, 45]), FRAME);
+    expect([moving.lag, moving.lagTo]).toEqual([0, 0]);
+  });
+
+  it('grows the shake as a smoothstep from 80 to 200 km/h, not as the square of speed', () => {
+    expect(shakeSize(0)).toBe(0);
+    expect(shakeSize(79 / 3.6)).toBe(0);
+    expect(shakeSize(80 / 3.6)).toBe(0);
+    expect(shakeSize(200 / 3.6)).toBeCloseTo(SHAKE.most, 12);
+    expect(shakeSize(220 / 3.6)).toBeCloseTo(SHAKE.most, 12);
+    // Half the way (140 km/h) is half the amplitude; the square round 1 used gave a quarter.
+    expect(shakeSize(140 / 3.6)).toBeCloseTo(SHAKE.most / 2, 12);
+    expect(shakeSize(140 / 3.6)).toBeGreaterThan(SHAKE.most * 0.4);
+    // Monotone the whole way, so the shake never eases off as the car goes faster.
+    let last = -1;
+    for (let kmh = 0; kmh <= 220; kmh += 5) {
+      const size = shakeSize(kmh / 3.6);
+      expect(size).toBeGreaterThanOrEqual(last);
+      last = size;
+    }
+  });
+
+  it('shakes a few millimetres at speed, never at rest, and less the slower it goes', () => {
+    expect(shakeAt(0, 3.1)).toEqual([0, 0]);
+    expect(shakeAt(80 / 3.6, 3.1)).toEqual([0, 0]); // nothing at the threshold ...
+    const fast = shakeAt(200 / 3.6, 3.1);
+    for (const offset of fast) {
+      expect(Math.abs(offset)).toBeLessThanOrEqual(SHAKE.most);
+      expect(Math.abs(offset)).toBeGreaterThan(0.0005);
+    }
+    const half = shakeAt(140 / 3.6, 3.1);
+    for (let k = 0; k < 2; k++) expect(Math.abs(half[k])).toBeLessThanOrEqual(Math.abs(fast[k]) + 1e-12);
+    // It moves about: not one offset held.
+    const offsets = [0, 0.05, 0.1, 0.15, 0.2, 0.25].map((t) => shakeAt(200 / 3.6, t)[0]);
+    expect(Math.max(...offsets) - Math.min(...offsets)).toBeGreaterThan(0.001);
+    // And its clock is the rig's own: a second of driving is a second of shake at any frame rate, to within one frame.
+    const clock = (fps: number) => {
+      const rig = createRig();
+      const step = 1 / fps;
+      for (let n = 0; n < fps; n++) chase(rig, car([0, 0, 0], 0, [0, 0, 60]), step);
+      return rig.time;
+    };
+    expect(clock(30)).toBeCloseTo(29 / 30, 6); // the first frame snaps the rig, and the clock starts with it
+    expect(Math.abs(clock(30) - clock(144))).toBeLessThan(1 / 30);
+    // The same clock and speed give the same shake, so nothing depends on the frame rate.
+    expect(shakeAt(60, clock(30))).toEqual(shakeAt(60, clock(30)));
+  });
+
+  it('leaves the opening view exactly where it was: no lag, no shake, runek’s 60°', () => {
+    const rig = chase(createRig(), car([0, 0, 0], 0), FRAME);
+    expect([rig.fov, rig.lag]).toEqual([CHASE_FOV.base, 0]);
+    about(rig.position, [0, CHASE.up, -CHASE.back]);
   });
 });
 

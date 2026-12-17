@@ -31,7 +31,7 @@
 
 import type { Mesh } from './buildings.ts'
 import { SEA_SIDE_WAYS } from './lamps.ts'
-import { builder, face, merge, toMesh, type Builder } from './mesh.ts'
+import { builder, face, merge, projectSt, toMesh, type Builder } from './mesh.ts'
 import type { Osm } from './osm.ts'
 import { distanceToSegment, type Point, type Polyline } from './polygon.ts'
 import type { Projection } from './project.ts'
@@ -356,7 +356,9 @@ export function seaface(chain: Chain, kerbs: Polyline[], shore: Polyline[], end 
     inner,
     ways: chain.ways.filter((id) => STRETCH_WAYS.includes(id)),
     length,
-    promenade: promenadeMesh(lines.kerb, inner),
+    // The kerb paint reads the promenade's own metres: along the seaward kerb, and out from it (so its kerb face and the
+    // first 0.3 m of its top are one band of blocks).
+    promenade: projectSt(promenadeMesh(lines.kerb, inner), lines.kerb),
     wall: merge([wallMesh(inner, lines.wall), wallEnds(inner, lines.wall), returns.render]),
     revetment: band(lines.wall, WALL_TOP, lines.revetment, REVETMENT_EDGE_Y, [0, 1, 0]),
     promenadeCollision: promenadeCollision(lines.kerb, inner),
