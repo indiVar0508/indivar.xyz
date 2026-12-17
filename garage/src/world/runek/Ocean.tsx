@@ -6,11 +6,21 @@ import type { WaterShape } from './nodes/water'
 import { FOG_DEPTH_GLSL } from './fogDepth'
 import { normalGlsl, patchNormalGlsl } from './waveNormal'
 import { FOAM_CLASS_MODE, FOAM_GLSL } from './foam'
+import { SWELL_AMPLITUDE, SWELL_GLSL } from './swell'
+import { warpedPlane } from './nearMesh'
 import { SHORE_FIELD_GLSL } from '../shoreField'
 import { shoreUniforms } from '../shoreTexture'
 
 // The WebGPU (TSL) twin of the shader below, loaded only under a node renderer.
 const waterNodes = lazyModule(() => import('./nodes/water'))
+
+/**
+ * The tide (SF2): how far the surface is lifted above the bake's own level (WATER_LEVEL, format.ts). Mid-to-high tide is what
+ * the spec asks for — high enough that the swell's crests break among the outer tetrapods (their crests are 0.45 m above the
+ * bake's level, and the swell rises 0.33 m) and low enough that the promenade and the stones' bed stay dry: the water tops
+ * out just below the outer row, and the troughs stay well under it.
+ */
+export const TIDE = 0.15
 const WATER: WaterShape = {
   freq: [0.045, 0.035, 0.018, 0.06, 0.09],
   chop: 1.4,
@@ -38,6 +48,7 @@ export interface OceanProps {
   colorShallow?: string
   /** Direction the sun glint comes from; pair with your Sky's `sunPosition`. */
   sunPosition?: Vec3
+  /** Local: the scale on the swell's own amplitudes (swell.ts: 0.33 m in all, crest to trough). 1 is the real swell. */
   waveHeight?: number
   waveSpeed?: number
   segments?: number
@@ -70,14 +81,8 @@ export interface OceanProps {
 }
 
 // Long, slow ocean swells (lower frequencies than a Lake's chop), shared by the patch's vertices and the far plane's pixels.
-const WAVES = /* glsl */ `
-  float waveH(vec2 q, float t) {
-    float w1 = sin(q.x * 0.045 + t) * cos(q.y * 0.035 + t * 0.8);
-    float w2 = sin(q.x * 0.018 - t * 0.7) * sin(q.y * 0.06 + t);
-    float w3 = sin((q.x + q.y) * 0.09 + t * 1.4) * 0.25;
-    return (w1 + w2 + w3) * 0.5;
-  }
-`
+// The sum itself is swell.ts's (four Gerstner waves, one source, tested); this file only uses it.
+const WAVES = SWELL_GLSL
 
 const VERTEX = /* glsl */ `
   uniform float uTime;
@@ -94,15 +99,23 @@ const VERTEX = /* glsl */ `
     // World-space horizontal coords of the undisplaced vertex, so the swells stay put in the
     // world even as the mesh follows the camera (no swimming).
     vec2 wxz = (modelMatrix * vec4(position.x, position.y, 0.0, 1.0)).xz;
-    float h = waveH(wxz, t);
+    // How far this vertex is from the camera: each wave fades out where the warped grid (nearMesh.ts) is too coarse to
+    // carry it, so the geometry never aliases; the far sea's per-pixel normals carry the whole swell out there.
+    float dist = distance(cameraPosition.xz, wxz);
+    float h = waveLodH(wxz, t, dist);
     vWave = h;
 
+    // Gerstner: the surface also shifts sideways along each wave's own direction, which sharpens the crests. The plane is
+    // turned -90 deg about x, so a world +z shift is a local -y shift.
+    vec2 shift = waveShift(wxz, t, dist);
     vec3 p = position;
+    p.x += shift.x;
+    p.y -= shift.y;
     p.z += h * uWaveHeight;
 
     float eps = 1.5;
-    float hx = waveH(wxz + vec2(eps, 0.0), t);
-    float hy = waveH(wxz + vec2(0.0, eps), t);
+    float hx = waveLodH(wxz + vec2(eps, 0.0), t, dist);
+    float hy = waveLodH(wxz + vec2(0.0, eps), t, dist);
     // The plane's local y runs along the world's -z (it is turned -90 deg about x), so the world's z slope enters the
     // local normal with the opposite sign: (-dh/dx, +dh/dz, 1), which patchNormalGlsl writes (its test guards it).
     vec3 n = ${patchNormalGlsl('(hx - h) * uWaveHeight / eps', '(hy - h) * uWaveHeight / eps')};
@@ -147,24 +160,32 @@ const FRAGMENT = /* glsl */ `
 
   ${SHORE_FIELD_GLSL}
 
+  // The swell first: the foam's own crest (foam.ts) is the long swell's phase from this same sum, and GLSL wants a
+  // function declared before it is called.
+  ${WAVES}
+
   ${FOAM_GLSL}
 
-  #ifdef FAR
-  ${WAVES}
-  #endif
-
   void main() {
-    #ifdef FAR
-    // The far plane has no vertices to carry the swells: the same waves, per pixel.
+    // The swell at this pixel, from the same sum the near mesh's vertices are displaced by (swell.ts): the slopes over
+    // 1.5 m of water, which is the surface's own analytic tilt, whatever the mesh's spacing is where the pixel lies.
     float ft = uTime * uWaveSpeed;
     float fh = waveH(vWorldPos.xz, ft);
     float fx = waveH(vWorldPos.xz + vec2(1.5, 0.0), ft);
     float fy = waveH(vWorldPos.xz + vec2(0.0, 1.5), ft);
-    vec3 n = ${normalGlsl('(fx - fh) * uWaveHeight / 1.5', '(fy - fh) * uWaveHeight / 1.5')};
-    float vWaveF = fh;
+    vec3 nPixel = ${normalGlsl('(fx - fh) * uWaveHeight / 1.5', '(fy - fh) * uWaveHeight / 1.5')};
+    float vWaveF;
+    vec3 n;
+    #ifdef FAR
+    // The far plane has no vertices to carry the swells: the per-pixel sum, and nothing else.
+    n = nPixel;
+    vWaveF = fh;
     #else
-    vec3 n = normalize(vNormal);
-    float vWaveF = vWave;
+    // The near patch's vertices carry the swell where the warped grid is dense enough; beyond that the per-pixel sum does.
+    // Both are the same sum, so the two meet without a change of wave, only of who evaluates it.
+    float dist = distance(cameraPosition, vWorldPos);
+    n = normalize(mix(normalize(vNormal), nPixel, smoothstep(30.0, 110.0, dist)));
+    vWaveF = vWave;
     #endif
     vec3 viewDir = normalize(cameraPosition - vWorldPos);
 
@@ -181,7 +202,9 @@ const FRAGMENT = /* glsl */ `
       nd = normalize(n + vec3(rx, 0.0, rz) * uRipple * 0.055 * (0.3 + 0.7 * closeness));
     }
 
-    float m = smoothstep(-1.0, 1.0, vWaveF);
+    // The swell's own crest and trough, normalised by its amplitude: 0 in a trough, 1 on a crest. The colour reads the
+    // depth of the water it is over, the crest reads the light on it.
+    float m = smoothstep(-1.0, 1.0, vWaveF / max(0.05, uWaveHeight * ${SWELL_AMPLITUDE.toFixed(3)}));
     vec3 col = mix(uColorDeep, uColorShallow, m);
 
     // sky tint at grazing angles: 0.35 rather than 0.5, so the water keeps its blue-green instead of turning into the
@@ -190,12 +213,27 @@ const FRAGMENT = /* glsl */ `
     col = mix(col, uSkyColor, fresnel * 0.35);
 
     // The first 15–25 m of water from the stone is murky: silt and weed churned up at the sea face, blending into the slate
-    // offshore. It is the same baked field the foam reads (shoreField.ts), so it follows the coast exactly, and it stops
-    // before the swell and the glitter, which are a later task's.
+    // offshore. It is the same baked field the foam reads (shoreField.ts), so it follows the coast exactly.
     if (uFieldReady > 0.5) {
       float murk = 1.0 - smoothstep(8.0, 24.0, shoreDistance(vWorldPos.xz));
       col = mix(col, uNearShoreColor, murk * uNearShore);
     }
+
+    // A lighter band at the horizon (SF2): the sea's own distance, not the fog's — the far water takes the sky's light and
+    // reads paler than the water at the car, which is what gives the bay its depth. Derived from the sky's tint, so night
+    // keeps it (a faint grey-blue line under the stars) and the low sun warms it.
+    vec3 horizonColor = mix(uColorDeep, uSkyColor + vec3(0.07, 0.075, 0.085), 0.6);
+    float reach = smoothstep(160.0, 750.0, distance(cameraPosition, vWorldPos));
+    col = mix(col, horizonColor, reach * 0.6);
+
+    // The light through a crest that faces it (SF2): at golden hour the sun is low over the bay, and the crests that lean
+    // toward it glow a warm green-gold from the inside — the one thing that says "sea" rather than "sheet". Gated by the
+    // light's altitude, so only a low sun (or a low moon) lights the water this way.
+    vec3 lightFlat = normalize(vec3(uSunDir.x, 0.0, uSunDir.z) + vec3(1e-5, 0.0, 0.0));
+    vec3 normalFlat = normalize(vec3(nd.x, 0.0, nd.z) + vec3(1e-5, 0.0, 0.0));
+    float facing = max(dot(normalFlat, lightFlat), 0.0);
+    float low = 1.0 - smoothstep(0.12, 0.5, uSunDir.y);
+    col += (uColorShallow * 0.85 + uGlintColor * 0.5) * (smoothstep(0.35, 0.95, m) * facing * facing * low * 0.5);
 
     // sun glint
     vec3 gn = nd;
@@ -210,8 +248,20 @@ const FRAGMENT = /* glsl */ `
       gn = normalize(nd + vec3(rp.x, 0.0, rp.y) * uGlintRipple * (1.0 - smoothstep(40.0, 250.0, distance(cameraPosition, vWorldPos))));
     }
     vec3 r = reflect(-uSunDir, gn);
-    float glint = pow(max(dot(r, viewDir), 0.0), uGlintPower);
-    col += uGlintColor * glint * uGlintStrength;
+    float lobe = max(dot(r, viewDir), 0.0);
+    float glint = pow(lobe, uGlintPower);
+    // The light's path (SF2): the band of sparkles on the swell's own normals. It is anisotropic — the sparkles are long
+    // along the line from the water to the eye and narrow across it, so the band is a road of light toward the viewer and
+    // not a wash — and it is strongest down the light's own azimuth, where the moon's (or the sun's) path lies on the bay.
+    vec2 lightFlat2 = normalize(uSunDir.xz + vec2(1e-5, 0.0));
+    vec2 viewerFlat = normalize(cameraPosition.xz - vWorldPos.xz + vec2(1e-5, 0.0));
+    float path = pow(max(dot(lightFlat2, viewerFlat), 0.0), 4.0);
+    vec2 across = vec2(-viewerFlat.y, viewerFlat.x);
+    vec2 spt = vec2(dot(vWorldPos.xz, viewerFlat) * 2.2, dot(vWorldPos.xz, across) * 12.0) - vec2(uTime * 0.55, uTime * 0.19);
+    float sparkle = smoothstep(0.66, 0.93, foamNoise(spt) * 0.62 + foamNoise(spt * 2.3 + 17.0) * 0.38);
+    // The sheen: the broad lobe around the reflected direction, so a sparkle only shows where the light could reach the eye.
+    float sheen = pow(lobe, max(4.0, uGlintPower * 0.16));
+    col += uGlintColor * (glint * uGlintStrength * (0.4 + 0.8 * path) + sheen * (0.2 + 0.8 * path) * sparkle * uGlintStrength * 1.15);
 
     // crest brighten
     col += pow(max(m - 0.6, 0.0), 2.0) * 0.35;
@@ -262,8 +312,8 @@ export function Ocean({
   colorDeep,
   colorShallow,
   sunPosition = [80, 30, 40],
-  waveHeight = 0.4,
-  waveSpeed = 0.6,
+  waveHeight = 1,
+  waveSpeed = 1,
   segments = 160,
   follow = true,
   glintColor = [1, 0.95, 0.85],
@@ -280,11 +330,14 @@ export function Ocean({
   const { unit, palette, ground } = useWorld()
   const deep = colorDeep ?? palette.waterDeep
   const shallow = colorShallow ?? palette.waterShallow
-  const y = position?.[1] ?? ground
+  const y = (position?.[1] ?? ground) + TIDE
   const w = size[0] * unit
   const d = size[1] * unit
   const meshRef = useRef<THREE.Mesh>(null)
   const farRef = useRef<THREE.Mesh>(null)
+  // The near water's mesh (nearMesh.ts): the same 200 x 200 quads, warped so the vertices are dense where the water is seen
+  // from the car and coarse at the rim under the haze. The swell is displaced in these vertices (VERTEX) and in none else.
+  const near = useMemo(() => warpedPlane(w, segments), [w, segments])
 
   const uniforms = useMemo(
     () => ({
@@ -338,6 +391,7 @@ export function Ocean({
     [uniforms],
   )
   useEffect(() => () => glslMaterial.dispose(), [glslMaterial])
+  useEffect(() => () => near.dispose(), [near])
   // The far plane: the same shader, its swells worked out per pixel, over the same uniforms.
   const farMaterial = useMemo(
     () =>
@@ -401,12 +455,13 @@ export function Ocean({
         position={[initX, y, initZ]}
         rotation={[-Math.PI / 2 + rotation[0], rotation[1], rotation[2]]}
       >
-        <planeGeometry args={[w, d, segments, segments]} />
+        <primitive object={near} attach="geometry" />
         <primitive object={nodeMaterial ?? glslMaterial} attach="material" />
       </mesh>
       {farSize > 0 && !nodeMaterial && (
-        // Half a metre under the swells' troughs, drawn first, so the patch's wave-tops never meet it.
-        <mesh ref={farRef} position={[initX, y - 0.5 - waveHeight * unit, initZ]} rotation={[-Math.PI / 2, 0, 0]} renderOrder={-1} frustumCulled={false}>
+        // Half a metre under the swells' troughs (the swell's own amplitude below them), drawn first, so the patch's
+        // wave-tops never meet it. It carries the same swell as per-pixel normals out to the horizon.
+        <mesh ref={farRef} position={[initX, y - 0.5 - SWELL_AMPLITUDE * waveHeight * unit, initZ]} rotation={[-Math.PI / 2, 0, 0]} renderOrder={-1} frustumCulled={false}>
           <planeGeometry args={[farSize * unit, farSize * unit, 1, 1]} />
           <primitive object={farMaterial} attach="material" />
         </mesh>

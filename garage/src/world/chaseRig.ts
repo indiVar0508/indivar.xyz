@@ -39,6 +39,23 @@ export const SHAKE = { from: 80 / 3.6, full: 200 / 3.6, hz: 26, most: 0.005 } as
  *  between: none below `from`, all of it above `to`. Half way at about 10 m/s. */
 export const BLEND = { yaw: 0.3, from: 8, to: 12 } as const;
 
+/**
+ * The opening view's sea bias (M3 SF2): the sea is the point of this drive and from the car it was a thin band at the top
+ * left, so while the car is slow enough that the view is a view rather than a lane, the camera sits `up` metres higher
+ * (it looks over the sitting wall and down onto the water) and turns up to `yaw` radians TOWARD THE SEA. Both ease out by
+ * `full` m/s (40 km/h) — at speed the camera is the driving camera and nothing else — and ease back in as the car stops.
+ *
+ * `bearing` is the sea's own bearing as this module's yaw (a heading with 0 facing +z). It is the shore normal of the sea
+ * face near the start, about (-0.994, -0.112) — measured from area.json's own revetment line by `swell.test.ts` and
+ * `chaseRig.test.ts`, not chosen by hand: the bay faces roughly west-south-west here, and the road runs north along it.
+ */
+export const SEA = { up: 0.8, yaw: (8 * Math.PI) / 180, bearing: Math.atan2(-0.994, -0.112), full: 40 / 3.6, seconds: 0.7 } as const;
+
+/** The turn the sea bias adds to the camera's `yaw` at `bias` (0..1): up to `SEA.yaw` toward the sea's bearing, whichever
+ *  side of the nose it is on — so the view leans seaward whichever way the car is pointed along the shore, and sits still
+ *  when the car already looks at the sea. */
+export const seaTurn = (yaw: number, bias: number): number => clamp(shortest(yaw, SEA.bearing), -SEA.yaw, SEA.yaw) * bias;
+
 /** The camera's time constants (s): how quickly its yaw swings round after the car, and its field of view after the speed. */
 export const SWING = 0.3;
 export const WIDEN = 0.6;
@@ -87,6 +104,9 @@ export type ChaseRig = {
   lagTo: number;
   /** The speed along the nose last frame (m/s), for this frame's acceleration. */
   along: number;
+  /** How much of the sea bias the camera has now, and the share it is easing toward (SF2): 1 at rest, 0 at 40 km/h. */
+  sea: number;
+  seaTo: number;
   /** The rig's own clock (s): the shake's phase, so it is the same at any frame rate. */
   time: number;
   /** The fine shake this frame, in the camera's own frame (m, right and up): the camera adds it, the pose does not
@@ -105,6 +125,8 @@ export const createRig = (): ChaseRig => ({
   lag: 0,
   lagTo: 0,
   along: 0,
+  sea: 0,
+  seaTo: 0,
   time: 0,
   shake: [0, 0],
   position: new Vector3(),
@@ -162,6 +184,18 @@ export const fovAt = (speed: number): number => {
   const x = clamp(speed / CHASE_FOV.full, 0, 1);
   return CHASE_FOV.base + CHASE_FOV.gain * x * x * (3 - 2 * x);
 };
+
+/**
+ * How much of the sea bias the camera has at `speed` (m/s), with `along` its speed along its own nose: all of it at rest,
+ * eased out by `SEA.full` (40 km/h), none above, and none at all while the car reverses (there the view stays along the
+ * nose the driver is looking down, and a camera that turned seaward would be looking away from where the car is going).
+ * A curve rather than a step: smoothstep on the speed, so nothing jumps as the car rolls back below 40.
+ */
+export function seaBias(speed: number, along: number): number {
+  if (along < -STILL) return 0;
+  const x = clamp(speed / SEA.full, 0, 1);
+  return 1 - x * x * (3 - 2 * x);
+}
 
 /** How far the camera hangs back this frame (m): the acceleration along the car's nose, over `LAG`, held to `LAG.most`
  *  while it eases in and out over `LAG.seconds`. `along` is this frame's speed along the nose, `before` last frame's. */
@@ -240,12 +274,19 @@ export function chase(rig: ChaseRig, car: CarMotion, dt: number, place: { back: 
   rig.along = along;
   rig.yawTo = target;
   rig.fovTo = fovTo;
-  const [sin, cos] = [Math.sin(rig.yaw), Math.cos(rig.yaw)];
+  // The sea bias (SF2), eased: it is all there at rest, gone by 40 km/h, and eases back in over `SEA.seconds` when the car
+  // stops, so a stop does not snap the view sideways. A car that jumped (a reset, the start) takes it at once.
+  const seaTo = seaBias(speed, along);
+  if (snap) rig.sea = seaTo;
+  else rig.sea = damp(rig.sea, rig.seaTo, seaTo, dt, SEA.seconds);
+  rig.seaTo = seaTo;
+  const yaw = rig.yaw + seaTurn(rig.yaw, rig.sea);
+  const [sin, cos] = [Math.sin(yaw), Math.cos(yaw)];
   // A few millimetres of shake, in the camera's own frame, none when the car is stopped. ChaseCamera applies it: the
   // rig's own pose stays the one a composition is pinned to.
   rig.shake = shakeAt(speed, rig.time);
   const back = place.back + rig.lag;
-  rig.position.set(car.at.x - back * sin, car.at.y + place.up, car.at.z - back * cos);
+  rig.position.set(car.at.x - back * sin, car.at.y + place.up + SEA.up * rig.sea, car.at.z - back * cos);
   rig.lookAt.set(car.at.x + place.ahead * sin, car.at.y + place.lift, car.at.z + place.ahead * cos);
   (rig.at ??= new Vector3()).copy(car.at);
   return rig;

@@ -10,8 +10,8 @@
 // `TILE_SPILL` before the frustum looks at it: the reveal must not miss a tile whose geometry pokes into the view.
 
 import { Box3, Frustum, Matrix4, PerspectiveCamera, Vector3 } from 'three';
-import { CHASE_FOV, placedFor } from './chaseRig';
-import { forward, TILE } from './format';
+import { CHASE_FOV, placedFor, SEA, seaBias, seaTurn } from './chaseRig';
+import { TILE } from './format';
 
 /** The world camera's near plane (m): runek's camera, set by the world before anything is compiled (DriveWorld). */
 export const CAMERA_NEAR = 0.25;
@@ -33,13 +33,22 @@ export type StartCamera = { position: [number, number, number]; lookAt: [number,
  * (chaseRig's `chase` for a standing car: its yaw is the heading, with no travel to blend toward). The placement is the
  * screen's own (`placedFor`): a portrait screen's camera is further back and higher, so the ready set is measured from
  * the camera that will draw it (C1 fix 10).
+ *
+ * At rest the sea bias is full (SF2), so the opening camera sits `SEA.up` higher and looks `SEA.yaw` toward the sea, exactly
+ * as chaseRig's `chase` puts it on the first frame: the ready set is measured from the camera that draws the opening view,
+ * and `startView.test.ts` holds the two to the same pose.
  */
 export function startCamera(spawn: { position: [number, number, number]; heading: number }, aspect: number, near: number, coarse = false): StartCamera {
   const [x, y, z] = spawn.position;
-  const [fx, fz] = forward(spawn.heading);
+  // The chase rig's own yaw for a car at the spawn, at rest: the area's headings are round from -z and the rig's are round
+  // from +z. At rest the sea bias is full, so the camera sits `SEA.up` higher and looks `seaTurn` further seaward, which is
+  // exactly what `chase` does on the first frame.
+  const rigYaw = spawn.heading + Math.PI;
+  const look = rigYaw + seaTurn(rigYaw, seaBias(0, 0));
+  const [fx, fz] = [Math.sin(look), Math.cos(look)];
   const place = placedFor(aspect, coarse);
   return {
-    position: [x - place.back * fx, y + place.up, z - place.back * fz],
+    position: [x - place.back * fx, y + place.up + SEA.up, z - place.back * fz],
     lookAt: [x + place.ahead * fx, y + place.lift, z + place.ahead * fz],
     fov: CHASE_FOV.base,
     aspect,

@@ -3,10 +3,12 @@
 // tile ahead that the near set misses is 0_-1; its buildings stand past the near set but inside the desktop's haze.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { TILE, tileName, type Area } from './format';
 import { readyReach } from './haze';
 import { DAY_FOG, presetFor } from './sky/presets';
+import { chase, createRig, SEA, seaTurn } from './chaseRig';
 import { openingTiles, startCamera, TILE_SPILL } from './startView';
 import { nearSet } from './streaming';
 
@@ -19,14 +21,31 @@ describe('the opening view', () => {
   it('puts the chase camera behind the spawn, looking where the car faces', () => {
     const camera = startCamera(area.spawn, 16 / 9, 0.25);
     const [x, y, z] = area.spawn.position;
-    const [fx, fz] = [-Math.sin(area.spawn.heading), -Math.cos(area.spawn.heading)];
-    // Behind and above the car (the chase rig's own 6.2 m back, 2.5 m up), looking ahead of it.
+    // At rest the sea bias is full (SF2): the camera sits `SEA.up` higher and looks `SEA.yaw` toward the sea, so it is the
+    // chase rig's own 6.2 m back and 2.5 m up with that turn and lift on it.
+    const rigYaw = area.spawn.heading + Math.PI;
+    const look = rigYaw + seaTurn(rigYaw, 1);
+    const [fx, fz] = [Math.sin(look), Math.cos(look)];
     expect(camera.position[0]).toBeCloseTo(x - 6.2 * fx, 6);
-    expect(camera.position[1]).toBeCloseTo(y + 2.5, 6);
+    expect(camera.position[1]).toBeCloseTo(y + 2.5 + SEA.up, 6);
     expect(camera.position[2]).toBeCloseTo(z - 6.2 * fz, 6);
     expect(camera.lookAt[0] - camera.position[0]).toBeCloseTo(12.2 * fx, 6);
     expect(camera.lookAt[2] - camera.position[2]).toBeCloseTo(12.2 * fz, 6);
     expect(camera.fov).toBe(60);
+  });
+
+  it('is exactly the pose the chase rig draws on the opening frame, sea bias and all', () => {
+    // chaseRig's yaw is a heading round from +z; the area's headings are round from -z, so the spawn's is +π from it.
+    const rig = chase(
+      createRig(),
+      { at: new Vector3(...area.spawn.position), heading: area.spawn.heading + Math.PI, velocity: new Vector3() },
+      1 / 60,
+    );
+    const camera = startCamera(area.spawn, 16 / 9, 0.25);
+    const axes = ['x', 'y', 'z'] as const;
+    for (const [k, axis] of axes.entries()) expect(rig.position[axis]).toBeCloseTo(camera.position[k]!, 6);
+    for (const [k, axis] of axes.entries()) expect(rig.lookAt[axis]).toBeCloseTo(camera.lookAt[k]!, 6);
+    expect(rig.fov).toBe(camera.fov);
   });
 
   it('holds a tile ahead that the 300 m near set misses', () => {
