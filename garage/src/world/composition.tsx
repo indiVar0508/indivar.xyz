@@ -150,17 +150,26 @@ export type FrameComposition = {
 }
 
 /** What the pass changed in the scene, so it can put it back. */
-export type SceneSave = { background: Scene['background']; fog: Scene['fog']; toneMapping: WebGLRenderer['toneMapping'] }
+export type SceneSave = {
+  background: Scene['background']
+  fog: Scene['fog']
+  toneMapping: WebGLRenderer['toneMapping']
+  /** The class mode of every water shader the pass switched on, by the uniform record it lives in: the patch and the far
+   *  plane are two meshes over ONE record (runek/Ocean.tsx), so it is saved once and put back once, not twice — a second
+   *  save would read the 1 the first write put there and restore the sea to class mode for good. */
+  classModes: Map<Record<string, { value: number }>, number>
+}
 /** An object's own material and visibility, saved when the pass swapped it; and, for the two the pass only nudges, what it
  *  nudged: the water's class-mode uniform, and an instanced mesh's own colours (which would tint a class's exact colour). */
-export type Swap = { material: Material | null; visible: boolean; classMode?: number; instanceColor?: InstancedBufferAttribute }
+export type Swap = { material: Material | null; visible: boolean; instanceColor?: InstancedBufferAttribute }
 
 /**
  * Swaps every mesh's material for its class's flat one, before each frame draws, and leaves the world's fog off and tone
  * mapping unset. New meshes (a tile that streams in) are swapped as they arrive.
  */
 export function applyFlat(scene: Scene, gl: Pick<WebGLRenderer, 'toneMapping'>, flat: Flat, swaps: Map<Object3D, Swap>, save: { current: SceneSave | null }): void {
-  if (!save.current) save.current = { background: scene.background, fog: scene.fog, toneMapping: gl.toneMapping }
+  if (!save.current) save.current = { background: scene.background, fog: scene.fog, toneMapping: gl.toneMapping, classModes: new Map() }
+  const saved = save.current
   scene.fog = null
   gl.toneMapping = NoToneMapping
   if (scene.background !== flat.background) scene.background = flat.background
@@ -190,8 +199,9 @@ export function applyFlat(scene: Scene, gl: Pick<WebGLRenderer, 'toneMapping'>, 
     if (clazz === 'water') {
       const uniforms = (material as ShaderMaterial).uniforms as Record<string, { value: number }> | undefined
       const mode = uniforms?.[FOAM_CLASS_MODE]
-      if (mode) {
-        swap.classMode = mode.value
+      if (mode && uniforms) {
+        // One save per uniform record, not per mesh: the patch and the far plane share it.
+        if (!saved.classModes.has(uniforms)) saved.classModes.set(uniforms, mode.value)
         mode.value = 1
       }
       return
@@ -213,10 +223,6 @@ export function restoreFlat(scene: Scene, gl: Pick<WebGLRenderer, 'toneMapping'>
   for (const [object, swap] of swaps) {
     if (swap.material) (object as Mesh).material = swap.material
     if (swap.instanceColor) (object as InstancedMesh).instanceColor = swap.instanceColor
-    if (swap.classMode !== undefined) {
-      const uniforms = (swap.material as ShaderMaterial).uniforms as Record<string, { value: number }>
-      uniforms[FOAM_CLASS_MODE]!.value = swap.classMode
-    }
     object.visible = swap.visible
   }
   swaps.clear()
@@ -224,6 +230,8 @@ export function restoreFlat(scene: Scene, gl: Pick<WebGLRenderer, 'toneMapping'>
     scene.background = save.current.background
     scene.fog = save.current.fog
     gl.toneMapping = save.current.toneMapping
+    // Once per uniform record, however many water meshes read it.
+    for (const [uniforms, mode] of save.current.classModes) uniforms[FOAM_CLASS_MODE]!.value = mode
     save.current = null
   }
   for (const material of Object.values(flat.materials)) material.dispose()

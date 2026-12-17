@@ -14,7 +14,9 @@ import {
   TETRAPOD_ARMS,
   TETRAPOD_BASE,
   TETRAPOD_DAMP,
+  TETRAPOD_LIGHTEN,
   TETRAPOD_TINTS,
+  TETRAPOD_SUNLIT,
   TETRAPOD_TIP,
   tetrapodCrest,
   tetrapodMesh,
@@ -36,6 +38,14 @@ import {
   WALL_WIDTH,
   seaface,
   seaSideChain,
+  TETRAPOD_BIG,
+  TETRAPOD_BURIAL,
+  TETRAPOD_CREST_MAX,
+  TETRAPOD_LAYERS,
+  TETRAPOD_PROJECTED,
+  TETRAPOD_PROJECT_MAX,
+  TETRAPOD_PROJECT_MIN,
+  TETRAPOD_PROJECT_ROWS,
   TETRAPOD_ROWS,
   TETRAPOD_SEED,
   TETRAPOD_TOP_AT_EDGE,
@@ -100,14 +110,18 @@ describe('the tetrapod model', () => {
     expect(TETRAPOD_TIP).toBeCloseTo(0.27, 6)
   })
 
-  it('has a near level of 100–200 triangles and a far one of 24–40, wound outwards', () => {
+  it('has a near level of 100–200 triangles, a cheap middle one, and a far one of 24–40, wound outwards', () => {
     const near = tetrapodMesh('near')
+    const mid = tetrapodMesh('mid')
     const far = tetrapodMesh('far')
     expect(near.indices.length / 3).toBeGreaterThanOrEqual(100)
     expect(near.indices.length / 3).toBeLessThanOrEqual(200)
+    // The middle level is what the near field spends past 60 m: well under half the near model's triangles.
+    expect(mid.indices.length / 3).toBeLessThanOrEqual(near.indices.length / 6)
+    expect(mid.indices.length / 3).toBeGreaterThanOrEqual(30)
     expect(far.indices.length / 3).toBeGreaterThanOrEqual(24)
     expect(far.indices.length / 3).toBeLessThanOrEqual(40)
-    for (const mesh of [near, far]) {
+    for (const mesh of [near, mid, far]) {
       expect(mesh.indices.length % 3).toBe(0)
       expect(mesh.positions.length).toBe(mesh.normals.length)
       for (const i of mesh.indices) expect(i).toBeLessThan(mesh.positions.length / 3)
@@ -147,13 +161,13 @@ describe('the tetrapod model', () => {
       expect(reach).toBeGreaterThan(TETRAPOD_ARM / 3 - 1e-9)
       expect(reach).toBeLessThanOrEqual(TETRAPOD_ARM + 1e-9)
       // The crest is the centre plus that reach.
-      expect(tetrapodCrest({ x: 0, y: -1.5, z: 0, qx, qy, qz, qw, scale: 1, r: 0, g: 0, b: 0 })).toBeCloseTo(-1.5 + reach, 9)
+      expect(tetrapodCrest({ x: 0, y: -1.5, z: 0, qx, qy, qz, qw, scale: 1, r: 0, g: 0, b: 0, exposure: 0, proud: 0 })).toBeCloseTo(-1.5 + reach, 9)
     }
   })
 
   it('round-trips a tile’s file, and refuses one that is not its own', () => {
     const random = mulberry32(7)
-    const units: Tetrapod[] = Array.from({ length: 5 }, () => ({ x: random() * 100, y: random() * 2 - 2, z: random() * 100, qx: 0, qy: 0, qz: 0, qw: 1, scale: 1, r: 0.5, g: 0.5, b: 0.5 }))
+    const units: Tetrapod[] = Array.from({ length: 5 }, () => ({ x: random() * 100, y: random() * 2 - 2, z: random() * 100, qx: 0, qy: 0, qz: 0, qw: 1, scale: 1, r: 0.5, g: 0.5, b: 0.5, exposure: 0.2, proud: 0.2 }))
     const decoded = decodeTetrapods(encodeTetrapods(units).buffer as ArrayBuffer, 'test.tet')
     expect(decoded).toHaveLength(5)
     decoded.forEach((unit, i) => {
@@ -164,7 +178,9 @@ describe('the tetrapod model', () => {
     expect(() => decodeTetrapods(short.buffer as ArrayBuffer, 'short.tet')).toThrow(/short\.tet/)
   })
 
-  it('tints mostly weathered grey, a quarter old, a tenth fresh, and the units at the waterline damp', () => {
+  it('tints mostly weathered grey, a quarter old, a tenth fresh, the units at the waterline damp, and the exposed stone lighter', () => {
+    // A palette hex as the tint writes it for a unit at the bed's own level: the least lightening, TETRAPOD_LIGHTEN[0].
+    const palette = (h: string) => '#' + [1, 3, 5].map((at) => Math.min(255, Math.round(parseInt(h.slice(at, at + 2), 16) * (1 + TETRAPOD_LIGHTEN[0]))).toString(16).padStart(2, '0')).join('')
     const random = mulberry32(TETRAPOD_SEED)
     const counts: Record<string, number> = {}
     for (let i = 0; i < 3000; i++) {
@@ -172,12 +188,20 @@ describe('the tetrapod model', () => {
       counts[tint] = (counts[tint] ?? 0) + 1
     }
     // A unit clear of the water is never damp, and the tint it gets is one of the three weathers.
-    expect(counts[TETRAPOD_TINTS.damp]).toBeUndefined()
-    expect(counts[TETRAPOD_TINTS.old]).toBeGreaterThan(600)
-    expect(counts[TETRAPOD_TINTS.fresh]).toBeGreaterThan(200)
+    expect(counts[palette(TETRAPOD_TINTS.damp)]).toBeUndefined()
+    expect(counts[palette(TETRAPOD_TINTS.old)]).toBeGreaterThan(600)
+    expect(counts[palette(TETRAPOD_TINTS.fresh)]).toBeGreaterThan(200)
     // A unit whose crest is in the splash band is damp, whatever its draw.
-    expect(hex(tetrapodTint(random, WATER_LEVEL + TETRAPOD_DAMP / 2, WATER_LEVEL))).toBe(TETRAPOD_TINTS.damp)
-    expect(hex(tetrapodTint(random, WATER_LEVEL - TETRAPOD_DAMP / 2, WATER_LEVEL))).toBe(TETRAPOD_TINTS.damp)
+    expect(hex(tetrapodTint(random, WATER_LEVEL + TETRAPOD_DAMP / 2, WATER_LEVEL))).toBe(palette(TETRAPOD_TINTS.damp))
+    expect(hex(tetrapodTint(random, WATER_LEVEL - TETRAPOD_DAMP / 2, WATER_LEVEL))).toBe(palette(TETRAPOD_TINTS.damp))
+    // The exposed stone is 15–20% lighter, and the further a tip stands out of the bed the lighter it is.
+    const base = hex(tetrapodTint(mulberry32(3), -4, WATER_LEVEL))
+    const tip = hex(tetrapodTint(mulberry32(3), -4, WATER_LEVEL, TETRAPOD_SUNLIT))
+    const lum = (h: string) => [1, 3, 5].reduce((sum, at) => sum + parseInt(h.slice(at, at + 2), 16), 0) / 3
+    expect(lum(tip) / lum(base)).toBeCloseTo((1 + TETRAPOD_LIGHTEN[1]) / (1 + TETRAPOD_LIGHTEN[0]), 2)
+    expect(lum(base) / lum(hex(tetrapodTint(mulberry32(3), -4, WATER_LEVEL)))).toBeCloseTo(1, 6)
+    expect(TETRAPOD_LIGHTEN[0]).toBeGreaterThanOrEqual(0.15)
+    expect(TETRAPOD_LIGHTEN[1]).toBeLessThanOrEqual(0.2)
   })
 })
 
@@ -209,12 +233,17 @@ describe('the baked placement, on a straight test stretch', () => {
     const inner = units.filter((unit) => unit.z > 5 && unit.z < 95)
     expect(inner.length).toBeGreaterThan(units.length * 0.85)
     for (const unit of inner) {
-      // Each crest is on the field's line, from a little under the wall's top down to the water.
+      // Each crest is on the field's line, from the wall's top down to the water — no higher than a lifted tip's worth over
+      // it, which is what breaks the wall's straight line from the car.
       const crest = tetrapodCrest(unit)
-      expect(crest).toBeLessThan(WALL_TOP + 0.01)
+      expect(crest).toBeLessThanOrEqual(TETRAPOD_CREST_MAX + 1e-9)
       expect(crest).toBeGreaterThan(TETRAPOD_TOP_AT_EDGE - 0.24) // less the deepest burial the outer rows take
+      // And none of it is under the bed it stands on: a wholly buried unit is never placed.
+      expect(unit.exposure).toBeGreaterThan(0)
     }
-    expect(TETRAPOD_TOP_AT_WALL).toBeLessThan(WALL_TOP)
+    // The crest line starts at the wall's top (the stone leans on the wall's line, not under it).
+    expect(TETRAPOD_TOP_AT_WALL).toBeGreaterThan(WALL_TOP)
+    expect(TETRAPOD_TOP_AT_WALL).toBeLessThan(WALL_TOP + 0.1)
     // The stone covers the bed: no point of it is more than 1.6 m (a unit's own reach) from a centre, so no strip of bare
     // bed shows between the rows.
     for (let z = 6; z <= 94; z += 2) {
@@ -242,7 +271,9 @@ describe('the baked placement, on a straight test stretch', () => {
     expect(other.length).toBeGreaterThan(0)
     for (const unit of units) {
       expect(unit.scale).toBeGreaterThanOrEqual(0.85)
-      expect(unit.scale).toBeLessThanOrEqual(1.15)
+      expect(unit.scale).toBeLessThanOrEqual(1.3)
+      // Each unit is either the ordinary size or one of the enlarged few: nothing in between.
+      if (unit.scale > 1.15) expect(unit.scale).toBeGreaterThanOrEqual(1.2)
       expect(Math.hypot(unit.qx, unit.qy, unit.qz, unit.qw)).toBeCloseTo(1, 6)
     }
     // Every unit has its own orientation: no two share one.
@@ -295,12 +326,42 @@ describe('the baked placement, on the real snapshot', () => {
     for (const unit of real.tetrapods) expect(lateralTo(real.lines.kerb, [unit.x, unit.z])).toBeGreaterThan(7)
   })
 
-  it('has its outer stone in the water and all of it under the wall’s top', () => {
+  it('has its outer stone in the water, and tips that break the wall’s line without towering over it', () => {
     const outer = real.tetrapods.filter((unit) => lateralTo(real.lines.wall, [unit.x, unit.z]) > 9.5)
     expect(outer.length).toBeGreaterThan(1000)
     const out = outer.filter((unit) => tetrapodCrest(unit) > WATER_LEVEL).length
     expect(out / outer.length).toBeGreaterThan(0.6)
-    // And no unit stands above the wall: what breaks the wall's line from the car is the stone's own ragged crest.
-    expect(real.tetrapods.filter((unit) => tetrapodCrest(unit) > WALL_TOP + 0.01)).toHaveLength(0)
+    // Nothing stands higher than a lifted tip over the wall (TETRAPOD_CREST_MAX) ...
+    expect(real.tetrapods.filter((unit) => tetrapodCrest(unit) > TETRAPOD_CREST_MAX + 1e-6)).toHaveLength(0)
+    // ... and the line the wall draws from the car is broken by stone: some units do stand above it.
+    const over = real.tetrapods.filter((unit) => tetrapodCrest(unit) > WALL_TOP)
+    expect(over.length).toBeGreaterThan(200)
+    // The exposed stone is lighter than the stone at the bed: the tip lightening runs with the exposure.
+    const light = (unit: Tetrapod) => (unit.r + unit.g + unit.b) / (unit.exposure >= TETRAPOD_SUNLIT ? 1 : 0)
+    expect(light(real.tetrapods.find((unit) => unit.exposure >= TETRAPOD_SUNLIT)!)).toBeGreaterThan(0)
+  })
+
+  it('places three staggered layers, one in seven units enlarged, and selected middle-row arms lifted clear', () => {
+    expect(TETRAPOD_LAYERS).toBe(3)
+    expect(TETRAPOD_ROWS).toHaveLength(2 * TETRAPOD_LAYERS)
+    const big = real.tetrapods.filter((unit) => unit.scale >= 1.2)
+    expect(big.length / real.tetrapods.length).toBeGreaterThan(0.08)
+    expect(big.length / real.tetrapods.length).toBeLessThan(0.2)
+    for (const unit of big) expect(unit.scale).toBeLessThanOrEqual(1.3)
+    // The lifted units are the middle rows', and they stand TETRAPOD_PROJECT above the units beside them (their own proud).
+    const lifted = real.tetrapods.filter((unit) => unit.proud >= TETRAPOD_PROJECT_MIN - TETRAPOD_BURIAL)
+    expect(lifted.length / real.tetrapods.length).toBeGreaterThan(0.1)
+    for (const unit of lifted) {
+      const side = lateralTo(real.lines.wall, [unit.x, unit.z])
+      expect(side).toBeGreaterThanOrEqual(TETRAPOD_PROJECT_ROWS[0] - 0.5)
+      expect(side).toBeLessThanOrEqual(TETRAPOD_PROJECT_ROWS[1] + 0.5)
+      expect(unit.proud).toBeLessThanOrEqual(TETRAPOD_PROJECT_MAX + 1e-6)
+    }
+    // Nothing lifted at the wall's foot or at the water's edge, where it would break the wall's line or float.
+    const inner = real.tetrapods.filter((unit) => lateralTo(real.lines.wall, [unit.x, unit.z]) < TETRAPOD_PROJECT_ROWS[0] - 0.5)
+    for (const unit of inner) expect(unit.proud).toBeLessThanOrEqual(TETRAPOD_BURIAL)
+    expect(TETRAPOD_PROJECTED).toBeGreaterThan(0.2)
+    // The burial is round 1's 0–0.6 m cut to 0–0.2: no unit is buried deeper than that under the crest line it was given.
+    for (const unit of real.tetrapods) expect(unit.proud).toBeGreaterThanOrEqual(-TETRAPOD_BURIAL - 1e-6)
   })
 })

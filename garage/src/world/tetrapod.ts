@@ -5,8 +5,8 @@
 // 1.0 m tip and a flat tip face, so the unit is 2.0 m across and its tips are blunt, not spiked. The sides' normals are
 // smooth (each arm is one rounded shaft); only the tip faces are hard.
 //
-// Two levels of detail, both from this same table of rings: near 176 triangles, far 40. The world draws the far one past
-// TETRAPOD_NEAR_LOD metres (src/world/Tetrapods.tsx).
+// Three levels of detail, all from this same table of rings: near 112 triangles, middle 40, far 28. The world draws each
+// inside its own band (TETRAPOD_NEAR_LOD, TETRAPOD_MID_LOD; src/world/Tetrapods.tsx), thinned by stoneShare past them.
 //
 // The bake writes a tile's units to `<i>_<j>.tet` (encodeTetrapods; the world reads them with decodeTetrapods), so this
 // module is imported by both the bake and the drive world and must not touch the DOM or three.
@@ -17,15 +17,39 @@ export const TETRAPOD_ARM = 1.0
 /** A unit's base radius at the centre knot and its radius at the tip face, in metres (scale 1). */
 export const TETRAPOD_BASE = 0.42
 export const TETRAPOD_TIP = 0.27
-/** The far level of detail is drawn past this many metres from the camera (src/world/Tetrapods.tsx): at 100 m a unit is
- *  under 20 px on a desktop's canvas, where 112 triangles and 28 look the same. */
-export const TETRAPOD_NEAR_LOD = 100
-/** Past these distances (m) the far level draws half, then three tenths, of a cell's units. A unit is 2 m across: at
- *  180 m two units a metre apart are already one pixel, so the field reads the same with half of them, and at 320 m, where
- *  the haze has begun to swallow it, with three in ten. Which ones are dropped is a shuffle of the cell's own units
- *  (src/world/Tetrapods.tsx), so what is drawn is always an even scatter of the cell, never one end of it. */
+/**
+ * The three levels of detail, by the distance (m) from the camera to the cell's middle (src/world/Tetrapods.tsx): the near
+ * model inside TETRAPOD_NEAR_LOD, the cheap middle one inside TETRAPOD_MID_LOD, the far one beyond. At 60 m a unit is under
+ * 25 px on a desktop canvas and the 4-sided middle model reads as the 6-sided one; at 160 m it is 10 px, where 28 triangles
+ * are plenty. The near level is the stone's whole cost (112 triangles a unit), so its band is short.
+ */
+export const TETRAPOD_NEAR_LOD = 55
+export const TETRAPOD_MID_LOD = 160
+
+/** The share of a cell's units each level draws. The field overlaps three times over (9 units a metre of a 12 m band, each
+ *  2 m across), so half of it is under other stone: the drawn half is the *proudest* half (the units whose crest stands
+ *  highest above the bed), which is why a shorter share reads as the same bank with recognisable tips rather than as a
+ *  thinner one. */
+export const TETRAPOD_NEAR_SHARE = 0.4
+export const TETRAPOD_MID_SHARE = 0.4
+/** The density's own distances and band (m): past the middle level the far stone halves by 180 m and thins to three in ten
+ *  by 320 m, each eased over this band, a unit at a time, so no 64 m cell's stone steps at once. */
 export const TETRAPOD_HALF_LOD = 180
 export const TETRAPOD_THIN_LOD = 320
+export const TETRAPOD_BAND = 40
+/** What the far field keeps of the middle level's share past the half and the thin distance: half, then a fifth of it, so
+ *  the stone 350 m out — behind the haze, at six pixels a unit — is a lighter line on the water, not a bank. */
+export const TETRAPOD_FAR_KEEPS = [0.5, 0.18] as const
+
+/** The share of a cell's units drawn at `distance` metres: the level's own share inside the level's band, then a smooth
+ *  thinning past the middle level, and never a step (a 40 m band, `TETRAPOD_BAND`, over which the share slides). */
+export function stoneShare(distance: number): number {
+  if (distance < TETRAPOD_NEAR_LOD) return TETRAPOD_NEAR_SHARE
+  if (distance < TETRAPOD_MID_LOD) return TETRAPOD_MID_SHARE
+  const half = Math.min(1, Math.max(0, (distance - (TETRAPOD_HALF_LOD - TETRAPOD_BAND / 2)) / TETRAPOD_BAND))
+  const thin = Math.min(1, Math.max(0, (distance - (TETRAPOD_THIN_LOD - TETRAPOD_BAND / 2)) / TETRAPOD_BAND))
+  return TETRAPOD_MID_SHARE * (1 - (1 - TETRAPOD_FAR_KEEPS[0]) * half - (TETRAPOD_FAR_KEEPS[0] - TETRAPOD_FAR_KEEPS[1]) * thin)
+}
 
 /** The four arm directions: the tetrahedral directions from the centre, unit length. */
 export const TETRAPOD_ARMS: readonly (readonly [number, number, number])[] = [
@@ -53,15 +77,22 @@ const NEAR_RINGS: readonly Ring[] = [
   { t: 0.94, r: TETRAPOD_TIP },
   { t: 1.0, r: 0.21 },
 ]
+const MID_RINGS: readonly Ring[] = [
+  { t: 0.16, r: TETRAPOD_BASE },
+  { t: 1.0, r: 0.25 },
+]
 const FAR_RINGS: readonly Ring[] = [
   { t: 0.16, r: TETRAPOD_BASE },
   { t: 1.0, r: 0.24 },
 ]
 
-/** The triangles of one level of detail: `near` 112, `far` 28. */
-export function tetrapodMesh(lod: 'near' | 'far'): TetrapodMesh {
-  const sides = lod === 'near' ? 6 : 3
-  const rings = lod === 'near' ? NEAR_RINGS : FAR_RINGS
+/** A level of detail: the near model, the cheap middle one, and the far one. */
+export type TetrapodLod = 'near' | 'mid' | 'far'
+
+/** The triangles of one level of detail: `near` 112, `mid` 40, `far` 28. */
+export function tetrapodMesh(lod: TetrapodLod): TetrapodMesh {
+  const sides = lod === 'near' ? 6 : lod === 'mid' ? 4 : 3
+  const rings = lod === 'near' ? NEAR_RINGS : lod === 'mid' ? MID_RINGS : FAR_RINGS
   const positions: number[] = []
   const normals: number[] = []
   const indices: number[] = []
@@ -133,8 +164,9 @@ function normalize([x, y, z]: V3): V3 {
   return [x / length, y / length, z / length]
 }
 
-/** One tetrapod as the bake places it, and a tile's file keeps it: where its centre is, how it is turned, its scale, and
- *  its tint (sRGB, 0 to 1). */
+/** One tetrapod as the bake places it, and a tile's file keeps it: where its centre is, how it is turned, its scale, its
+ *  tint (sRGB, 0 to 1), and how far (m) its highest tip stands above the bed at its own foot — its exposure, the number the
+ *  bake sorts a cell's stone by (the proudest first) and lightens its tint with. */
 export interface Tetrapod {
   x: number
   y: number
@@ -144,16 +176,23 @@ export interface Tetrapod {
   qy: number
   qz: number
   qw: number
-  /** 0.85 to 1.15 (the bake's own range). */
+  /** 0.85 to 1.15, or 1.2 to 1.3 for the one unit in seven the bake enlarges. */
   scale: number
   r: number
   g: number
   b: number
+  /** Metres from the bed at the unit's own foot to its highest tip: how far out of the rubble it stands, which is what
+   *  lightens its tint. */
+  exposure: number
+  /** Metres its highest tip stands above the field's local crest line: how far it is lifted clear of the units beside it.
+   *  A cell's stone is drawn proudest first, so the units a thinning drops are the ones that were flush with the rubble. */
+  proud: number
 }
 
-/** A tile's tetrapods: `<i>_<j>.tet` is "TDP1", the count as a little-endian u32, then 11 float32 per unit. */
+/** A tile's tetrapods: `<i>_<j>.tet` is "TDP1", the count as a little-endian u32, then 13 float32 per unit (the 12th is
+ *  its exposure and the 13th its proudness; round 1's files had 11). */
 export const TETRAPOD_MAGIC = 'TDP1'
-export const TETRAPOD_STRIDE = 11
+export const TETRAPOD_STRIDE = 13
 const HEADER = TETRAPOD_MAGIC.length + 4
 
 export function encodeTetrapods(units: readonly Tetrapod[]): Uint8Array {
@@ -163,7 +202,7 @@ export function encodeTetrapods(units: readonly Tetrapod[]): Uint8Array {
   view.setUint32(TETRAPOD_MAGIC.length, units.length, true)
   let at = HEADER
   for (const unit of units) {
-    for (const value of [unit.x, unit.y, unit.z, unit.qx, unit.qy, unit.qz, unit.qw, unit.scale, unit.r, unit.g, unit.b]) {
+    for (const value of [unit.x, unit.y, unit.z, unit.qx, unit.qy, unit.qz, unit.qw, unit.scale, unit.r, unit.g, unit.b, unit.exposure, unit.proud]) {
       view.setFloat32(at, value, true)
       at += 4
     }
@@ -189,9 +228,21 @@ export function decodeTetrapods(buffer: ArrayBuffer, name = 'tetrapod file'): Te
     }
   })()
   return Array.from({ length: count }, () => {
-    const unit = { x: read(), y: read(), z: read(), qx: read(), qy: read(), qz: read(), qw: read(), scale: read(), r: read(), g: read(), b: read() }
+    const unit = { x: read(), y: read(), z: read(), qx: read(), qy: read(), qz: read(), qw: read(), scale: read(), r: read(), g: read(), b: read(), exposure: read(), proud: read() }
     return unit
   })
+}
+
+/**
+ * A tile's stone from its `.tet`: none when area.json says the tile has none (the file is not even requested), and
+ * exactly the count area.json says otherwise. A file that is short or long is a failed load, not a shorter field: the
+ * tile is fetched again (Area.tsx's `tileLoads` forgets a failed load), never drawn with stone missing.
+ */
+export function tileTetrapods(buffer: ArrayBuffer, name: string, expected: number): Tetrapod[] {
+  if (expected === 0) return []
+  const units = decodeTetrapods(buffer, name)
+  if (units.length !== expected) throw new Error(`${name}: ${units.length} tetrapods; area.json lists ${expected} for the tile`)
+  return units
 }
 
 /** How far (m) a unit's highest arm reaches above its centre, at its own orientation and scale: its crest, the point the
@@ -229,8 +280,16 @@ export const TETRAPOD_TINTS = {
  *  field's centres would be "within 0.5 m of the water" if every unit in the splash zone were counted. */
 export const TETRAPOD_DAMP = 0.6
 
-/** The tint the bake gives one unit, from its seeded stream and the height (m) of its highest tip above the water. */
-export function tetrapodTint(random: () => number, crestY: number, waterLevel: number): [number, number, number] {
+/** The share the exposed upper stone is lightened by, and how far (m) above the bed a unit's crest must stand to take all
+ *  of it: 15% for stone at the bed's own level, 20% for a tip TETRAPOD_SUNLIT out of it (spec §4, "the dry tops read
+ *  lighter than the wet stone"). */
+export const TETRAPOD_LIGHTEN = [0.15, 0.2] as const
+export const TETRAPOD_SUNLIT = 0.5
+
+/** The tint the bake gives one unit, from its seeded stream, the height (m) of its highest tip above the water and how far
+ *  (m) that tip stands above the bed: the exposed upper surfaces are lightened, so the proud tips read as tips and the
+ *  bank is not one dark mass. */
+export function tetrapodTint(random: () => number, crestY: number, waterLevel: number, exposure = 0): [number, number, number] {
   const pick = random()
   let hex: string
   if (Math.abs(crestY - waterLevel) <= TETRAPOD_DAMP) hex = TETRAPOD_TINTS.damp
@@ -241,7 +300,9 @@ export function tetrapodTint(random: () => number, crestY: number, waterLevel: n
     hex = mixHex(from, to, random())
   }
   const [r, g, b] = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255)
-  return [r!, g!, b!]
+  // 15–20% lighter, in proportion to how far the crest stands out of the bed: the exposed tips catch the sky.
+  const sunlit = 1 + TETRAPOD_LIGHTEN[0] + (TETRAPOD_LIGHTEN[1] - TETRAPOD_LIGHTEN[0]) * Math.max(0, Math.min(1, exposure / TETRAPOD_SUNLIT))
+  return [r! * sunlit, g! * sunlit, b! * sunlit]
 }
 
 function mixHex(a: string, b: string, t: number): string {

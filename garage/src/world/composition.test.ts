@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ACESFilmicToneMapping, BufferGeometry, Color, Fog, InstancedBufferAttribute, InstancedMesh, Mesh, MeshBasicMaterial, NoToneMapping, Points, PointsMaterial, Scene, ShaderMaterial } from 'three'
 import { applyFlat, CLASS_COLOURS, classOf, COMPOSITION_CLASSES, countClasses, exactClass, flatMaterials, FRAME_CLASSES, restoreFlat, type SceneSave } from './composition'
-import { FOAM_CLASS_MODE, FOAM_GLSL, FOAM_SHORE_MAX } from './runek/foam'
+import { FOAM_CLASS_MODE, FOAM_GLSL } from './runek/foam'
 
 describe('the composition pass', () => {
   it('has a flat colour a class, every channel fully on or off', () => {
@@ -63,8 +63,9 @@ describe('the composition pass', () => {
     // The water keeps its own material and is switched into the class mode the foam is drawn from (runek/foam.ts), so the
     // foam's pixels are the shipped frame's own foam. The shore the foam breaks on is a polyline of the area's bake.
     expect(FOAM_GLSL).toContain('foamAt')
-    expect(FOAM_GLSL).toContain('uShoreCount')
-    expect(FOAM_SHORE_MAX).toBeGreaterThanOrEqual(37) // the baked revetment line's points (tools/bake-world.ts)
+    // The coast's distance is a baked field's one fetch now, not a per-fragment walk of the line (shoreField.ts).
+    expect(FOAM_GLSL).toContain('shoreDistance')
+    expect(FOAM_GLSL).not.toContain('uShore[')
     const water = new ShaderMaterial({ uniforms: { uColorDeep: { value: 0 }, [FOAM_CLASS_MODE]: { value: 0 } } })
     const scene = new Scene()
     const mesh = new Mesh(new BufferGeometry(), water)
@@ -78,6 +79,23 @@ describe('the composition pass', () => {
     expect((water.uniforms as Record<string, { value: number }>)[FOAM_CLASS_MODE]!.value).toBe(1)
     restoreFlat(scene, gl, flat, swaps, saved)
     expect((water.uniforms as Record<string, { value: number }>)[FOAM_CLASS_MODE]!.value).toBe(0)
+  })
+
+  it('saves the water’s class mode once per uniform record, not once per mesh over it', () => {
+    // The sea's patch and its far plane are two meshes over ONE uniforms record (runek/Ocean.tsx): saving the mode per
+    // mesh read the 1 the first write had just put there, and restore put the sea back in class mode for good.
+    const uniforms: Record<string, { value: number }> = { uColorDeep: { value: 0 }, [FOAM_CLASS_MODE]: { value: 0 } }
+    const scene = new Scene()
+    const materials = [new ShaderMaterial({ uniforms }), new ShaderMaterial({ uniforms })]
+    for (const material of materials) scene.add(new Mesh(new BufferGeometry(), material))
+    const gl = { toneMapping: ACESFilmicToneMapping }
+    const flat = flatMaterials()
+    const swaps = new Map()
+    const saved: { current: SceneSave | null } = { current: null }
+    applyFlat(scene, gl, flat, swaps, saved)
+    expect(uniforms[FOAM_CLASS_MODE]!.value).toBe(1)
+    restoreFlat(scene, gl, flat, swaps, saved)
+    expect(uniforms[FOAM_CLASS_MODE]!.value).toBe(0)
   })
 
   it('puts aside a stone’s own tint, so its class is one exact colour', () => {

@@ -5,7 +5,9 @@ import * as THREE from 'three'
 import type { WaterShape } from './nodes/water'
 import { FOG_DEPTH_GLSL } from './fogDepth'
 import { normalGlsl, patchNormalGlsl } from './waveNormal'
-import { FOAM_GLSL, FOAM_SHORE_MAX } from './foam'
+import { FOAM_CLASS_MODE, FOAM_GLSL } from './foam'
+import { SHORE_FIELD_GLSL } from '../shoreField'
+import { shoreUniforms } from '../shoreTexture'
 
 // The WebGPU (TSL) twin of the shader below, loaded only under a node renderer.
 const waterNodes = lazyModule(() => import('./nodes/water'))
@@ -143,6 +145,8 @@ const FRAGMENT = /* glsl */ `
   varying vec3 vNormal;
   varying float vWave;
 
+  ${SHORE_FIELD_GLSL}
+
   ${FOAM_GLSL}
 
   #ifdef FAR
@@ -185,6 +189,14 @@ const FRAGMENT = /* glsl */ `
     float fresnel = pow(1.0 - max(dot(nd, viewDir), 0.0), 3.0);
     col = mix(col, uSkyColor, fresnel * 0.35);
 
+    // The first 15–25 m of water from the stone is murky: silt and weed churned up at the sea face, blending into the slate
+    // offshore. It is the same baked field the foam reads (shoreField.ts), so it follows the coast exactly, and it stops
+    // before the swell and the glitter, which are a later task's.
+    if (uFieldReady > 0.5) {
+      float murk = 1.0 - smoothstep(8.0, 24.0, shoreDistance(vWorldPos.xz));
+      col = mix(col, uNearShoreColor, murk * uNearShore);
+    }
+
     // sun glint
     vec3 gn = nd;
     if (uGlintRipple > 0.0) {
@@ -216,7 +228,9 @@ const FRAGMENT = /* glsl */ `
     // the shipped frame shows is the foam that is counted (composition.tsx). No tone mapping, no fog: the pass wants the
     // palette's bytes.
     if (uClassMode > 0.5) {
-      gl_FragColor = vec4(foam > 0.5 ? vec3(1.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0), 1.0);
+      // A quarter of the foam's cover is where the water is visibly white: the class counts the foam the frame shows, not
+      // only where it is at its fullest.
+      gl_FragColor = vec4(foam > 0.25 ? vec3(1.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0), 1.0);
       #include <colorspace_fragment>
       return;
     }
@@ -289,10 +303,13 @@ export function Ocean({
       uFogColor: { value: new THREE.Color('#ffffff') },
       uFogNear: { value: 1e6 },
       uFogFar: { value: 1e7 },
-      // The white water's own uniforms (foam.ts): the shore line up to FOAM_SHORE_MAX points, padded, and the class mode.
-      uShore: { value: Array.from({ length: FOAM_SHORE_MAX }, () => new THREE.Vector2()) },
-      uShoreCount: { value: 0 },
+      // The white water's own uniforms (foam.ts): the coast's baked field (shoreTexture.ts) and the class mode.
+      ...shoreUniforms,
       uFoamColor: { value: new THREE.Color(...(foamColor as [number, number, number])) },
+      // The murky grey-green of the water at the stone (#5f6b5e), and how much of it shows (the presets keep it the same:
+      // it is silt, not light).
+      uNearShoreColor: { value: new THREE.Color('#5f6b5e') },
+      uNearShore: { value: 0.72 },
       uFoamStrength: { value: foamStrength },
       uClassMode: { value: 0 },
     }),
@@ -301,19 +318,6 @@ export function Ocean({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [waveHeight, waveSpeed, unit],
   )
-
-  // The shore the foam breaks on: the revetment's outer edge, written when the area's line arrives (not each frame).
-  const shorePoints = shore?.length ?? 0
-  useEffect(() => {
-    const count = Math.min(shorePoints, FOAM_SHORE_MAX)
-    uniforms.uShoreCount.value = count
-    const points = uniforms.uShore.value as THREE.Vector2[]
-    for (let i = 0; i < FOAM_SHORE_MAX; i++) {
-      const point = shore?.[Math.min(i, count - 1)]
-      points[i]!.set(point?.[0] ?? 0, point?.[1] ?? 0)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shore, shorePoints, uniforms])
 
   const nodes = useNodeRenderer() ? waterNodes() : null
   const nodeMaterial = useMemo(
@@ -352,7 +356,9 @@ export function Ocean({
   latest.current = live
 
   useFrame((state, delta) => {
-    uniforms.uTime.value += delta
+    // The composition pass draws the sea in its class mode, where the class is a class wherever the swell is: the clock
+    // stops there, so the foam the pass counts is the same foam on every frame and the two counts are comparable runs.
+    if (uniforms.uClassMode.value < 0.5) uniforms.uTime.value += delta
     const now = latest.current
     uniforms.uColorDeep.value.set(now.deep)
     uniforms.uColorShallow.value.set(now.shallow)

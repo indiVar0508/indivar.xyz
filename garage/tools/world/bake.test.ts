@@ -599,12 +599,13 @@ describe('the sea face, as baked', () => {
     expect(sections.length).toBeGreaterThanOrEqual(60)
   })
 
-  it('cross-sections every 25 m: promenade 7-9 m, wall 0.55-0.65 m, band 10 m or more, no bare flat ground over 2 m', () => {
+  it('cross-sections every 25 m: promenade 7-9 m, wall 0.66-0.78 m, band 10 m or more, no bare flat ground over 2 m', () => {
     for (const section of sections) {
       expect(section.promenadeWidth, `promenade at ${section.s} m`).toBeGreaterThanOrEqual(7)
       expect(section.promenadeWidth, `promenade at ${section.s} m`).toBeLessThanOrEqual(9)
-      expect(section.wallHeight, `wall at ${section.s} m`).toBeGreaterThanOrEqual(0.55)
-      expect(section.wallHeight, `wall at ${section.s} m`).toBeLessThanOrEqual(0.65)
+      // The wall's face is 0.72 m above the promenade (round 1's 0.6 lifted 20%): the cap has a band of its own now.
+      expect(section.wallHeight, `wall at ${section.s} m`).toBeGreaterThanOrEqual(0.66)
+      expect(section.wallHeight, `wall at ${section.s} m`).toBeLessThanOrEqual(0.78)
       expect(section.bandWidth, `band at ${section.s} m`).toBeGreaterThanOrEqual(10)
       expect(section.bareGround, `bare ground at ${section.s} m`).toBeLessThanOrEqual(2)
     }

@@ -24,8 +24,8 @@ export type RoadInfo = { dir: 0 | 1; lanesForward: number; lanesBackward: number
 /** A street lamp: `yaw` is the direction its arm points, toward the road, as `forward(yaw)`; `kind` is 0 necklace, 1 median, 2 major road, 3 minor road. */
 export type Lamp = { x: number; z: number; yaw: number; kind: number };
 
-/** The version of `area.json` this code reads. The file is asked for by it (`area.json?v=5`), so a cached older file isn't paired with newer code. Version 5 adds each tile's tetrapod count (and its `.tet` file) to version 4's sea face. */
-export const AREA_VERSION = 5;
+/** The version of `area.json` this code reads. The file is asked for by it (`area.json?v=6`), so a cached older file isn't paired with newer code. Version 5 added each tile's tetrapod count (and its `.tet` file) to version 4's sea face; version 6 adds each unit's exposure to the `.tet` (12 floats a unit). */
+export const AREA_VERSION = 6;
 
 /** Throws a clear error if the loaded area.json is not the version this code reads. */
 export function checkAreaVersion(file: { version?: unknown }): void {
@@ -36,7 +36,7 @@ export function checkAreaVersion(file: { version?: unknown }): void {
 
 /** `area.json`. */
 export type Area = {
-  version: 5;
+  version: 6;
   tile: typeof TILE;
   /** The bake area's extent. */
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };

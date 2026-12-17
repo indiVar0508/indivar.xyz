@@ -34,8 +34,12 @@ type Shape = 'desktop' | 'phone';
  * 21 169 / 2 013 / 52 / 10 437, phone 1 174 / 62 / 90 / 1 099.
  */
 const MEASURED: Record<Shape, { water: number; foam: number; revetment: number; tetrapod: number }> = {
-  desktop: { water: 28_226, foam: 2_685, revetment: 70, tetrapod: 13_917 },
-  phone: { water: 1_566, foam: 83, revetment: 121, tetrapod: 1_466 },
+  // SF1fix, re-measured (the picture changed): the foam is now concentrated in the 2–4 m at the outer stone instead of
+  // smeared 10–19 m out, so its counted AREA is smaller while the foam at the stone is stronger and whiter — the class counts
+  // pixels the frame draws as white, not the foam's strength. The stone itself covers more of the frame than round 1
+  // (16 644 against 13 917 px: less burial, lifted tips) and the water it hides is 23 612 against 28 226.
+  desktop: { water: 23_612, foam: 1_610, revetment: 80, tetrapod: 16_644 },
+  phone: { water: 1_186, foam: 212, revetment: 142, tetrapod: 1_514 },
 };
 const FLOOR = Object.fromEntries(
   Object.entries(MEASURED).map(([shape, counts]) => [shape, { water: Math.floor(counts.water * 0.75), foam: Math.floor(counts.foam * 0.75), revetment: Math.floor(counts.revetment * 0.75), tetrapod: Math.floor(counts.tetrapod * 0.75) }]),

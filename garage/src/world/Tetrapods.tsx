@@ -1,8 +1,10 @@
 // The tetrapods, drawn: a tile's stone as instanced meshes, one per level of detail (src/world/tetrapod.ts) and one per
 // 64 m cell of the tile, so a 256 m tile does not draw 256 m of the near model and a cell off the side of the screen is
-// culled by its own bounds. The near model (112 triangles) is drawn within TETRAPOD_NEAR_LOD metres of the camera and the
-// far one (28) beyond, thinner as it goes; both are hidden once the haze has swallowed the cell, so a tile at the end of
-// the bay costs nothing.
+// culled by its own bounds. The near model (112 triangles) is drawn within TETRAPOD_NEAR_LOD metres of the camera, the
+// cheap middle one (40) within TETRAPOD_MID_LOD and the far one (28) beyond; every level is thinned by stoneShare, a share
+// of the cell's units that slides with the distance, so the density never steps. Which units are drawn is the proudest
+// first (the bake's `exposure`), so the stone that costs the near level's triangles is the stone that shows over the wall.
+// All of it is hidden once the haze has swallowed the cell, so a tile at the end of the bay costs nothing.
 //
 // No collision: the sitting wall behind them is the barrier (tools/world/seaface.ts), as the spec has it.
 //
@@ -13,22 +15,20 @@ import { useEffect, useMemo } from 'react'
 import { BufferGeometry, Color, Float32BufferAttribute, Group, InstancedMesh, Matrix4, MeshLambertMaterial, Quaternion, SRGBColorSpace, Uint32BufferAttribute, Vector3 } from 'three'
 import { useCutoff } from './Cutoffs'
 import { awayAt, boundsAt, boundsOf, frameView, haze, type Bounds } from './haze'
-import { TETRAPOD_HALF_LOD, TETRAPOD_NEAR_LOD, TETRAPOD_THIN_LOD, tetrapodMesh, type Tetrapod } from './tetrapod'
+import { TETRAPOD_MID_LOD, TETRAPOD_NEAR_LOD, stoneShare, tetrapodMesh, type Tetrapod, type TetrapodLod } from './tetrapod'
 
 /** The cell a tile's stone is chunked into (m): one instanced mesh a level of detail a cell, frustum-culled by its box. */
 export const TETRAPOD_CELL = 64
-/** The share of a cell's units the near level draws. The field overlaps more than three times over (9 units a metre of a
- *  12 m band, each 2 m across), so one unit in five is under other stone: four fifths of it reads as all of it, and the
- *  near level is the near field's whole triangle cost. */
-export const TETRAPOD_NEAR_SHARE = 0.8
+/** The levels, near to far: one instanced mesh each per cell. */
+export const TETRAPOD_LODS: readonly TetrapodLod[] = ['near', 'mid', 'far']
 
-let geometries: { near: BufferGeometry; far: BufferGeometry } | null = null
+let geometries: Record<TetrapodLod, BufferGeometry> | null = null
 let stone: MeshLambertMaterial | null = null
 
-/** The two models, made once for the page: a unit's mesh never changes, only where it is drawn. */
-function tetrapodGeometries(): { near: BufferGeometry; far: BufferGeometry } {
+/** The three models, made once for the page: a unit's mesh never changes, only where it is drawn. */
+function tetrapodGeometries(): Record<TetrapodLod, BufferGeometry> {
   if (!geometries) {
-    const build = (lod: 'near' | 'far'): BufferGeometry => {
+    const build = (lod: TetrapodLod): BufferGeometry => {
       const { positions, normals, indices } = tetrapodMesh(lod)
       const geometry = new BufferGeometry()
       geometry.setAttribute('position', new Float32BufferAttribute(positions, 3))
@@ -39,7 +39,7 @@ function tetrapodGeometries(): { near: BufferGeometry; far: BufferGeometry } {
       geometry.setIndex(new Uint32BufferAttribute(indices, 1))
       return geometry
     }
-    geometries = { near: build('near'), far: build('far') }
+    geometries = { near: build('near'), mid: build('mid'), far: build('far') }
   }
   return geometries
 }
@@ -50,8 +50,7 @@ function tetrapodMaterial(): MeshLambertMaterial {
   return stone
 }
 
-/** A stable pseudo-random ordering key for a unit's index: the cell's draw order is its units sorted by this, and any
- *  prefix of that order is an even scatter of the cell. */
+/** A stable pseudo-random key for a unit's index: it breaks ties between two units of the same exposure. */
 const shuffle = (index: number): number => Math.imul(index ^ 0x9e3779b9, 2654435761) >>> 0
 
 type Piece = {
@@ -59,17 +58,27 @@ type Piece = {
   centre: Vector3
   /** The cell's own box, for the haze's cutoff (haze.ts) — the same rule a tile's road detail obeys. */
   bounds: Bounds
-  near: InstancedMesh
-  far: InstancedMesh
-  /** The near level's count: four fifths of the cell's units (the buffer is shuffled once, so any prefix of it is an even
-   *  scatter of the cell, and the field overlaps more than three times over — the fifth is under other stone). */
-  nearCount: number
-  /** How many units the far level draws at each distance band — all of them, half, or three in ten. */
-  full: number
-  half: number
-  thin: number
+  /** The three levels, one instanced mesh each, in TETRAPOD_LODS order. All three hold the cell's units in the same order,
+   *  so a `count` on any of them draws the same units at the same places. */
+  levels: Record<TetrapodLod, InstancedMesh>
+  /** The cell's units, for the share stoneShare gives at the cell's distance. */
+  total: number
   /** What the cutoff last decided: the haze's hysteresis needs it (a hidden cell shows at 80%, hides at 85%). */
   hidden: boolean
+}
+
+/** Which level of detail draws a cell `distance` metres away: the near one inside its band, then the middle, then the far. */
+export function stoneLevel(distance: number): TetrapodLod {
+  return distance < TETRAPOD_NEAR_LOD ? 'near' : distance < TETRAPOD_MID_LOD ? 'mid' : 'far'
+}
+
+/** One cell's instanced meshes' own buffers, freed: the geometry and the material are the page's (they outlive a drive),
+ *  a cell's instance matrices and colours are its own. The children are NOT detached while the list is walked: removing
+ *  from `group.children` as it is iterated skips every second mesh, so half the buffers leak — and, because the near level
+ *  of detail is the first child, a React effect replay (StrictMode) finds the group already missing it and the near stone
+ *  never draws again. `InstancedMesh.dispose` needs no unparenting: it frees the buffers the renderer uploaded. */
+export function disposeStones(group: Group): void {
+  for (const child of group.children) (child as InstancedMesh).dispose()
 }
 
 /** One tile's tetrapods: its cells as instanced pairs, switched by distance each frame. */
@@ -97,10 +106,12 @@ export function Tetrapods({ units, name }: { units: readonly Tetrapod[]; name: s
       const centre = new Vector3()
       for (const index of at) centre.add(position.set(units[index]!.x, units[index]!.y, units[index]!.z))
       centre.divideScalar(at.length || 1)
-      // The cell's units in a fixed shuffled order: any prefix of it is an even scatter of the cell, so the far level can
-      // draw half or three tenths of them (past TETRAPOD_HALF_LOD and TETRAPOD_THIN_LOD) with one `count`, no matrix moved.
-      const order = [...at].sort((a, b) => shuffle(a) - shuffle(b))
-      const meshes = (['near', 'far'] as const).map((lod) => {
+      // The cell's units in a fixed order, the proudest first (the bake's `proud`: how far a unit's crest stands above the
+      // local crest line, i.e. how far its arms are lifted clear of the units beside it), ties broken by the hash. Any
+      // prefix of it is therefore the field's most projecting stone: the level's share (stoneShare) draws the tips that
+      // read from the car, and a thinning drops the units flush with the rubble first, in every row, not at random.
+      const order = [...at].sort((a, b) => units[b]!.proud - units[a]!.proud || shuffle(a) - shuffle(b))
+      const meshes = TETRAPOD_LODS.map((lod) => {
         const mesh = new InstancedMesh(geometry[lod], material, at.length)
         mesh.name = `${name}-tetrapod-${lod}`
         order.forEach((index, k) => {
@@ -128,49 +139,43 @@ export function Tetrapods({ units, name }: { units: readonly Tetrapod[]; name: s
       pieces.push({
         centre,
         bounds,
-        near: meshes[0]!,
-        far: meshes[1]!,
-        nearCount: Math.ceil(at.length * TETRAPOD_NEAR_SHARE),
-        full: at.length,
-        half: Math.ceil(at.length / 2),
-        thin: Math.ceil(at.length * 0.3),
+        levels: { near: meshes[0]!, mid: meshes[1]!, far: meshes[2]! },
+        total: at.length,
         hidden: false,
       })
     }
     return { group, pieces }
   }, [units])
 
-  // One model a distance: the near one within TETRAPOD_NEAR_LOD, the far one beyond, and nothing at all where the haze has
-  // swallowed the cell — the same 80/85% cutoff a tile's road detail obeys (haze.ts), run in the frame's one cutoff pass so
-  // the stone is hidden by the haze in the same frame as the road beside it.
+  // One model a distance — the near one within TETRAPOD_NEAR_LOD, the middle within TETRAPOD_MID_LOD, the far one beyond,
+  // each thinned by stoneShare — and nothing at all where the haze has swallowed the cell, the same 80/85% cutoff a tile's
+  // road detail obeys (haze.ts), run in the frame's one cutoff pass so the stone is hidden by the haze in the same frame as
+  // the road beside it.
   useCutoff((camera) => {
     const view = frameView(camera)
     for (const piece of built.pieces) {
       const away = awayAt(boundsAt(piece.bounds, haze, view), piece.hidden, haze)
       piece.hidden = away
       const distance = Math.hypot(piece.centre.x - view.at.x, piece.centre.z - view.at.z)
-      const close = distance < TETRAPOD_NEAR_LOD
+      const level = stoneLevel(distance)
       // The haze is the only thing that shows or hides a cell's stone (its 80/85% cutoff, as a tile's road obeys it). Which
       // level of detail draws is a COUNT, not a visibility: a level with nothing to draw draws no instance at all, so the
-      // swap between the two meshes never makes stone appear in clear air — the pop the haze's no-pop check forbids — and
-      // the two representations are the same stone in the same place either way.
-      piece.near.visible = !away
-      piece.far.visible = !away
-      piece.near.count = close ? piece.nearCount : 0
-      piece.far.count = close ? 0 : distance < TETRAPOD_HALF_LOD ? piece.full : distance < TETRAPOD_THIN_LOD ? piece.half : piece.thin
+      // swap between the models never makes stone appear in clear air — the pop the haze's no-pop check forbids — and the
+      // models are the same stone in the same place either way. The share slides with the distance (a 40 m band, not a
+      // 64 m cell's step), and because every level's buffer is the same order, a unit joins or leaves the draw at the same
+      // place whichever level is drawing it.
+      const count = Math.round(piece.total * stoneShare(distance))
+      for (const lod of TETRAPOD_LODS) {
+        const mesh = piece.levels[lod]
+        mesh.visible = !away
+        mesh.count = !away && lod === level ? count : 0
+      }
     }
   })
 
   useEffect(() => {
     const { group } = built
-    return () => {
-      // The geometry and the material are the page's (they outlive a drive); a cell's instance buffers are its own.
-      for (const child of group.children) {
-        const mesh = child as InstancedMesh
-        mesh.removeFromParent()
-        mesh.dispose()
-      }
-    }
+    return () => disposeStones(group)
   }, [built])
 
   return <primitive object={built.group} />

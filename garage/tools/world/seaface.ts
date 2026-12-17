@@ -42,7 +42,9 @@ import { offset } from './walls.ts'
 export const PROMENADE_WIDTH = 8 // m from the seaward kerb
 export const PROMENADE_HEIGHT = 0.15 // m, its top, like a pavement
 export const WALL_WIDTH = 0.6 // m
-export const WALL_ABOVE = 0.6 // m above the promenade
+// The cap's own height: round 1's wall was 0.6 m of face under a barely-there roll, which read from the car as one brown
+// extrusion. The face is lifted 20% (0.72 m), so the wall has a band of its own between the promenade and its rolled top.
+export const WALL_ABOVE = 0.72 // m above the promenade
 export const WALL_TOP = PROMENADE_HEIGHT + WALL_ABOVE
 export const WALL_ROLL = 0.08 // m: how far the wall's top is rolled down on the promenade side
 export const REVETMENT_WIDTH = 12 // m
@@ -390,45 +392,85 @@ export const TETRAPOD_ROWS: readonly number[] = [1.2, 3.1, 5.0, 6.9, 8.8, 10.7]
 /** Units per metre of shoreline: 9, about 0.75 a square metre over the band (spec §4). The rows supply it between them, so
  *  each row is one sixth as dense along the shore as the field is per metre. */
 export const TETRAPODS_PER_METRE = 9
-/** The height (m) of a unit's highest tip, at the wall and at the revetment's outer edge: just below the wall's top where
- *  the stone leans on the wall, and out of the water at the outer edge, so the water washes the last row. */
-export const TETRAPOD_TOP_AT_WALL = WALL_TOP - 0.05
+/** The three staggered layers the rows make up, two rows each: every layer's rows are walked from their own phase along the
+ *  shore, so a unit never lines up with the one beside it and the field reads as three overlapping banks, not a grid. */
+export const TETRAPOD_LAYERS = 3
+/** The height (m) of a unit's highest tip, at the wall and at the revetment's outer edge: at the wall's own top where the
+ *  stone leans on it, and out of the water at the outer edge, so the water washes the last row. */
+export const TETRAPOD_TOP_AT_WALL = WALL_TOP + 0.03
 export const TETRAPOD_TOP_AT_EDGE = WATER_LEVEL + 0.45
+/** How deep (m) a unit is set into the bed at the wall, and less out over the slope: 0–0.2 m, not round 1's 0–0.6, which
+ *  buried half the inner row whole (1 048 of its 2 272 units: triangles for stone nobody can see). */
+export const TETRAPOD_BURIAL = 0.2
+/** The least a unit's crest stands above the bed (m): a unit under this is rubble nobody can see, and is not placed. */
+export const TETRAPOD_EXPOSE = 0.15
+/** How far (m) a selected unit's arms are lifted clear of the field's crest line, and where: the middle of the bed (m out
+ *  from the wall's face), where a lifted unit still stays under the wall's top and its tips project against the water. */
+export const TETRAPOD_PROJECT_MIN = 0.3
+export const TETRAPOD_PROJECT_MAX = 0.5
+export const TETRAPOD_PROJECT_ROWS: readonly [number, number] = [4.5, 9.5]
+/** The share of the middle rows' units that are lifted. */
+export const TETRAPOD_PROJECTED = 0.45
+/** No unit's tip stands higher than this (m): the wall's top and a lifted tip's worth. Stone that broke the wall's line by
+ *  more would read as stone on the wall, not at its foot. */
+export const TETRAPOD_CREST_MAX = WALL_TOP + 0.2
+/** The share of the field's units enlarged to 1.2–1.3×: a few big units among the rest are what makes the scale read. */
+export const TETRAPOD_BIG = 0.15
 
 /**
- * The tetrapods on the revetment bed: six jittered rows parallel to the wall, each unit at its own seeded orientation,
- * scale (0.85 to 1.15), burial (up to 0.6 m at the wall, less at the water) and tint. Its centre is placed so that the
- * unit's own highest tip reaches the row's line (TETRAPOD_TOP_AT_WALL down to TETRAPOD_TOP_AT_EDGE), less its burial: the
- * field's crest runs from just under the wall's top down into the water, and no unit stands on the promenade's side of the
- * wall. No physics: the wall behind them stays the barrier (bake-world.ts).
+ * The tetrapods on the revetment bed: six jittered rows parallel to the wall in three staggered layers, each unit at its
+ * own seeded orientation, scale (0.85 to 1.15, one in seven at 1.2–1.3) and burial (0–0.2 m at the wall, less at the
+ * water). Its centre is placed so that the unit's own highest tip stands on the field's crest line (TETRAPOD_TOP_AT_WALL
+ * down to TETRAPOD_TOP_AT_EDGE), never under the bed it stands on, and lifted 0.3–0.5 m clear of it for selected units of
+ * the middle rows, whose arms then project out of the bank. A unit that is still wholly buried is not placed at all. No
+ * unit stands on the promenade's side of the wall. No physics: the wall behind them stays the barrier (bake-world.ts).
  */
 export function tetrapods(lines: Lines, seed = TETRAPOD_SEED): Tetrapod[] {
   const random = tetrapodRandom(seed)
   const units: Tetrapod[] = []
   const spacing = TETRAPOD_ROWS.length / TETRAPODS_PER_METRE
-  for (const row of TETRAPOD_ROWS) {
+  TETRAPOD_ROWS.forEach((row, index) => {
     const line = offset(lines.wall, row)
     const stations = chainOf(line).stations
     const length = stations[stations.length - 1] ?? 0
-    for (let at = random() * spacing; at < length; at += spacing * (0.7 + 0.6 * random())) {
+    // The row's own place in its layer: the three layers' rows are staggered along the shore, so a unit never lines up
+    // with the one in the row beside it.
+    const layer = Math.floor(index / 2)
+    const phase = (layer * spacing) / TETRAPOD_LAYERS
+    for (let at = phase + random() * spacing; at < length; at += spacing * (0.7 + 0.6 * random())) {
       const { point, dir } = alongLine(line, stations, at)
       // Seaward is the right of the line's direction (the sea is on the wall's right, as on the kerb's).
       const seaward: Point = [-dir[1], dir[0]]
       const side = Math.min(Math.max(row + (random() - 0.5) * 0.9, 0.5), REVETMENT_WIDTH - 0.3)
       const [x, z] = [point[0] + seaward[0] * (side - row), point[1] + seaward[1] * (side - row)]
-      const scale = 0.85 + 0.3 * random()
+      // One unit in seven is enlarged: at 1.2–1.3× a unit reads as the size a tetrapod is, next to the small ones.
+      const scale = random() < TETRAPOD_BIG ? 1.2 + 0.1 * random() : 0.85 + 0.3 * random()
       const [qx, qy, qz, qw] = randomQuaternion(random)
       // The unit's own top, from its orientation: its highest arm's tip. The tip face's 0.21 m radius is left out; it is
       // the arm's own end the eye reads.
       const reach = tetrapodReach({ qx, qy, qz, qw, scale })
-      const top = TETRAPOD_TOP_AT_WALL + ((TETRAPOD_TOP_AT_EDGE - TETRAPOD_TOP_AT_WALL) * side) / REVETMENT_WIDTH
+      const crestLine = TETRAPOD_TOP_AT_WALL + ((TETRAPOD_TOP_AT_EDGE - TETRAPOD_TOP_AT_WALL) * side) / REVETMENT_WIDTH
+      const bed = revetmentBed(side)
+      // The stone follows the crest line, but its tips are never under the bed it stands on.
+      const base = Math.max(crestLine, bed + TETRAPOD_EXPOSE)
+      // Selected units of the middle rows are lifted 0.3–0.5 m clear of the line: their arms stand proud of the units
+      // beside them, so the bank has tips the eye can count instead of one smooth ridge. Only there: a lifted unit at the
+      // wall or at the water would break the wall's line or float.
+      const middle = side >= TETRAPOD_PROJECT_ROWS[0] && side <= TETRAPOD_PROJECT_ROWS[1]
+      const lift = middle && random() < TETRAPOD_PROJECTED ? TETRAPOD_PROJECT_MIN + (TETRAPOD_PROJECT_MAX - TETRAPOD_PROJECT_MIN) * random() : 0
       // Sunk into the bed, and into the units beside it: deepest at the wall, where the stone is stacked against it.
-      const burial = random() * 0.6 * (1 - (0.7 * side) / REVETMENT_WIDTH)
-      const y = top - reach - burial
-      const [r, g, b] = tetrapodTint(random, top - burial, WATER_LEVEL)
-      units.push({ x, y, z, qx, qy, qz, qw, scale, r, g, b })
+      const burial = random() * TETRAPOD_BURIAL * (1 - (0.7 * side) / REVETMENT_WIDTH)
+      const crest = Math.min(base + lift - burial, TETRAPOD_CREST_MAX)
+      // A unit whose highest tip is still under the bed is under the rubble: it is not placed at all, rather than drawn
+      // where nothing can see it.
+      if (crest <= bed) continue
+      const y = crest - reach
+      const exposure = crest - bed
+      const proud = crest - Math.max(crestLine, bed)
+      const [r, g, b] = tetrapodTint(random, crest, WATER_LEVEL, exposure)
+      units.push({ x, y, z, qx, qy, qz, qw, scale, r, g, b, exposure, proud })
     }
-  }
+  })
   return units
 }
 

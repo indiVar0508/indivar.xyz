@@ -172,7 +172,7 @@ const edge = Array.from({ length: 101 }, (_, k) => k / 100).flatMap((t) => {
 })
 const lines = (line: [number, number][]) => line.map(([x, z]): [number, number] => [round(x, 1), round(z, 1)])
 const baked = {
-  version: 5 as const,
+  version: 6 as const,
   tile: TILE,
   bounds: {
     minX: round(Math.min(...edge.map((p) => p[0]))),

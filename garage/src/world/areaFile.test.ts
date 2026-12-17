@@ -1,4 +1,4 @@
-// The baked area file's schema (spec 2026-11-28 §5.2, M2 §N1, M3 S1, M3 S2): version 5, the per-road metadata for traffic
+// The baked area file's schema (spec 2026-11-28 §5.2, M2 §N1, M3 S1, M3 S2): version 6, the per-road metadata for traffic
 // as a flat parallel array, the street lamps as a flat array, the sea face's three lines, and each tile's tetrapod count
 // (the stone's own `<i>_<j>.tet` file). Read from the committed file, as the world reads it.
 import { readFileSync } from 'node:fs'
@@ -10,8 +10,8 @@ import { lampAt, LAMPS, ROAD_CLASSES, roadInfoOf, ROAD_INFO, type Area } from '.
 const area: Area = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../public/world/mumbai/area.json'), 'utf8'));
 
 describe('the baked area file', () => {
-  it('is version 5, with road info parallel to the roads', () => {
-    expect(area.version).toBe(5);
+  it('is version 6, with road info parallel to the roads', () => {
+    expect(area.version).toBe(6);
     expect(area.tile).toBe(256);
     expect(area.roads.length).toBeGreaterThan(0);
     expect(area.roadInfo).toHaveLength(area.roads.length * ROAD_INFO);

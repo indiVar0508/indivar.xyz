@@ -169,7 +169,9 @@ const SEA_GOLDEN = { deep: '#142b39', shallow: '#4a6a67' };
  *  (the moon on broken water, not a white line). */
 const FOAM_GOLDEN: Vec3 = [0.86, 0.82, 0.72];
 const FOAM_DAY: Vec3 = [0.9, 0.91, 0.9];
-const FOAM_NIGHT: Vec3 = [0.035, 0.05, 0.075];
+// The night's white water, 50% brighter than round 1's [0.035, 0.05, 0.075]: the foam at the stone is a lit thing on a dark
+// sea, and at the old value it was barely a smudge.
+const FOAM_NIGHT: Vec3 = [0.0525, 0.075, 0.1125];
 /** The sky's tint on the water at grazing angles (linear RGB). */
 const TINT_DAY: Vec3 = [0.34, 0.55, 0.72];
 const TINT_NIGHT: Vec3 = [0.004, 0.01, 0.03];
@@ -305,7 +307,7 @@ const night = (tier: FogTier): SkyPreset => {
       glintRipple: 0.075,
       ripple: 0.22,
       foam: FOAM_NIGHT,
-      foamStrength: 0.9,
+      foamStrength: 1.25,
     },
     env: {
       zenith: '#05070f',
@@ -383,7 +385,7 @@ const live = (now: Date, tier: FogTier): SkyPreset => {
       glintRipple: seaGlint.ripple,
       ripple: mix(0.6, 0.22, dark),
       foam: blend3(blend3(FOAM_DAY, FOAM_GOLDEN, warm), FOAM_NIGHT, dark),
-      foamStrength: mix(1.05, 0.9, dark),
+      foamStrength: mix(1.05, 1.25, dark),
     },
     env: {
       zenith: blend(blend('#4d7fae', '#54759b', warm), '#05070f', dark),
