@@ -20,8 +20,12 @@ export type HazeFlip = { what: string; was: boolean; now: boolean; depth: number
 /** A mesh that entered the scene in a frame (a streamed tile): where it first became visible, and from which camera. */
 export type HazeAdded = { what: string; visible: boolean; depth: number; distance: number; inframe: boolean; near: number; far: number; step: number; slack: number };
 
-/** An instanced draw whose instance count changed (a tile's lamps arriving, a pool or glow growing): from, then to. */
-export type HazeInstances = { what: string; from: number; to: number };
+/**
+ * An instanced draw whose instance count changed (a tile's lamps arriving, a pool or glow growing, a crowd's block thinning
+ * out): from, then to, and where the camera was when it happened, measured as a visibility change is (PE1fix 3). A count
+ * that jumped by dozens at 150 m was a pop of its own, and the recorder used to keep it apart from the flips the spec reads.
+ */
+export type HazeInstances = { what: string; from: number; to: number; depth: number; distance: number; inframe: boolean; near: number; far: number; step: number; slack: number };
 
 export type HazeWatchReport = {
   /** Rendered frames recorded. */
@@ -166,8 +170,11 @@ function walk(object: Object3D, shown: boolean, frustum: Frustum, view: View): v
     const before = counts.get(object.uuid);
     if (!before) counts.set(object.uuid, { what: materialName(mesh), from: instances, to: instances });
     else if (before.to !== instances) {
-      if (report.instances.length < CAP) report.instances.push({ what: before.what, from: before.to, to: instances });
-      else report.truncated = true;
+      // The change's own depth, from this frame's camera: a count that appears where the haze could still show it is a pop.
+      const bounds = items.get(object.uuid)?.bounds ?? boundsOf(mesh);
+      if (report.instances.length < CAP) {
+        report.instances.push({ what: before.what, from: before.to, to: instances, depth: boundsDepth(bounds, view), distance: boundsDistance(bounds, view), inframe: frustum.intersectsBox(bounds.box), near: fog.near, far: fog.far, step, slack: slackOf(bounds, view, step) });
+      } else report.truncated = true;
       report.instanceCount++;
       before.to = instances;
     }

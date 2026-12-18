@@ -7,7 +7,7 @@ const tiles: WorldTileFacts[] = [
   { name: '-1_0', bytes: 90_000, meshes: { ground: 20, seawall: 80, promenade: 40, wall: 30, revetment: 12, barrier: 12 }, ground: 20, tetrapods: 240 },
 ];
 const area: Area = {
-  version: 7,
+  version: 8,
   tile: 256,
   bounds: { minX: -1200, maxX: 1200, minZ: -2050, maxZ: 2050 },
   tiles: [
@@ -19,6 +19,8 @@ const area: Area = {
   roadInfo: [1, 1, 0, 5, 40],
   lamps: [0, 0, 0, 0],
   median: [],
+  people: [],
+  street: [],
   tanks: [0, 0, 12, 0, 0, 0],
   seaface: {
     kerb: [

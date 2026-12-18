@@ -19,6 +19,7 @@ import { bucketLamps, StreetLights, type LampState } from './components/StreetLi
 import type { NightTier } from './night';
 import { surfaceOf, SURFACE_KIND, CONCRETE, MARKING, type SurfaceKind } from './surfaceMaterial';
 import { Median } from './Median';
+import { People, promenadeLine, releasePeopleModels } from './People';
 import { lightWindows } from './windows';
 import { AREA_VERSION, LAMPS, TANKS, checkAreaVersion, decodeCollision, TILE, tileName, trimesh, type Area as AreaFile, type Trimesh } from './format';
 import { pinWorldView, setWorldViewKey, type WorldView } from './worldView';
@@ -599,14 +600,16 @@ export function Area({ streaming, focus, lights }: { streaming: boolean; focus: 
     return () => releaseShoreField();
   }, [shore]);
 
-  // The parts every tile shares and the page keeps — the tanks' model and material, the stone's models and material — are
-  // no tile's: freed when the area closes, or three's 'dispose' listeners on them keep every closed world's renderer, and
-  // its WebGL context, alive (leak.spec). Their arrays stay, for the next world to upload.
+  // The parts every tile shares and the page keeps — the tanks' model and material, the stone's models and material, and the
+  // promenade's figures and their material — are no tile's: freed when the area closes, or three's 'dispose' listeners on them
+  // keep every closed world's renderer, and its WebGL context, alive (leak.spec). Their arrays stay, for the next world to
+  // upload.
   useEffect(
     () => () => {
       tankGeometry.dispose();
       tankMaterial.dispose();
       releaseStoneModels();
+      releasePeopleModels();
     },
     [],
   );
@@ -688,6 +691,9 @@ export function Area({ streaming, focus, lights }: { streaming: boolean; focus: 
     return byTile;
   }, [file]);
   const names = useMemo(() => [...near, ...streamed].map(({ name }) => name), [near, streamed]);
+  // The promenade's people and furniture (PE1): placed by the bake along the sea face's kerb line, which the walkers read
+  // back to say where they have walked to.
+  const promenade = useMemo(() => promenadeLine(file.seaface.kerb), [file]);
   return (
     <>
       {lights && <StreetLights lamps={file.lamps} tiles={names} tier={lights.tier} state={lights.state} />}
@@ -700,6 +706,8 @@ export function Area({ streaming, focus, lights }: { streaming: boolean; focus: 
       ))}
       {/* The planted median between the carriageways, as the bake placed it (MEDIAN numbers a piece). */}
       <Median pieces={file.median} />
+      {/* The promenade's people, seated on the wall or walking it, and the benches and bins on its road side (PE1). */}
+      <People people={file.people} street={file.street} promenade={promenade} />
     </>
   );
 }

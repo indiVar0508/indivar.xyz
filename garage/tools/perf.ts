@@ -646,7 +646,7 @@ function printLoadTable(results: LoadResults): void {
 type Frames = { median: number; p95: number; max: number; n: number };
 type Counts = { calls: number; triangles: number; programs: number; position: number[] | null };
 
-// A tile's URL carries the area's version as a query (`?v=7`), so the query is allowed after the extension. The stone is
+// A tile's URL carries the area's version as a query (`?v=8`), so the query is allowed after the extension. The stone is
 // one file a tile that has any (LD1): a `.tet` is as much a file the loading bar waits for as the GLB and the collider.
 const TILE_FILE = /\/world\/mumbai\/tiles\/([^/?]+)\.(glb|col|tet)(?:$|\?)/;
 

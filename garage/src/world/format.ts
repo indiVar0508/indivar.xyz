@@ -18,27 +18,43 @@ export const ROAD_CLASSES = ['motorway', 'primary', 'secondary', 'tertiary', 're
 export const ROAD_INFO = 5;
 /** `lamps` has this many numbers per lamp: x, z, yaw, kind. */
 export const LAMPS = 4;
-/** `median` has this many numbers per planted piece: x, z, yaw, kind, width, length (tools/world/median.ts). */
-export const MEDIAN = 6;
+/** `median` has this many numbers per planted piece: x, z, yaw, kind, width, length, station (tools/world/median.ts). */
+export const MEDIAN = 7;
+/** `people` has this many numbers per person on the promenade (tools/world/people.ts): x, z, y, yaw, pose, height, build,
+ *  the upper garment's sRGB hex, the lower's, the skin's, the station along the sea face's kerb line, the lateral from it,
+ *  and the signed speed (m/s; walkers and joggers move along the station). */
+export const PERSON = 13;
+/** `street` has this many numbers per piece of the promenade's furniture: x, z, yaw, kind, length (people.ts). */
+export const STREET = 5;
 /** `tanks` has this many numbers per rooftop water tank: x, z, the roof it stands on, how weathered its black is (0 to 1),
  *  and the tile its roof is in (i, j) — so it streams in with the roof under it and never floats on its own. */
 export const TANKS = 6;
+
+/** One person on the promenade: see PERSON for the numbers' meaning. `pose` indexes the bake's POSES. */
+export type Person = { x: number; z: number; y: number; yaw: number; pose: number; height: number; build: number; top: number; bottom: number; skin: number; station: number; lateral: number; speed: number };
+/** One piece of the promenade's furniture: `kind` indexes STREET_KINDS (`bench`, `bin`); `length` runs along its x. */
+export type StreetPiece = { x: number; z: number; yaw: number; kind: number; length: number };
+/** The promenade furniture's kinds, in the order tools/world/people.ts places them. */
+export const STREET_KINDS = ['bench', 'bin'] as const;
 
 /** One road's traffic metadata: `dir` is 1 one-way along its points, 0 two-way; `cls` indexes ROAD_CLASSES; `halfWidth` is the baked carriageway's half-width in decimetres (kerb to kerb, the narrower side, 0 if unknown). */
 export type RoadInfo = { dir: 0 | 1; lanesForward: number; lanesBackward: number; cls: number; halfWidth: number };
 /** A street lamp: `yaw` is the direction its arm points, toward the road, as `forward(yaw)`; `kind` is 0 necklace, 1 median, 2 major road, 3 minor road. */
 export type Lamp = { x: number; z: number; yaw: number; kind: number };
-/** One piece of a planted median: `kind` indexes MEDIAN_KINDS (median.ts); `width` is across the median and `length` along it. */
-export type Median = { x: number; z: number; yaw: number; kind: number; width: number; length: number };
-/** The median pieces' kinds, in the order tools/world/median.ts places them. */
-export const MEDIAN_KINDS = ['kerb', 'cluster', 'shrub'] as const;
+/** One piece of a planted median: `kind` indexes MEDIAN_KINDS (median.ts); `width` is across the median and `length` along
+ *  it; `station` is its own place along its strip (m), which the kerb's paint alternates by. */
+export type Median = { x: number; z: number; yaw: number; kind: number; width: number; length: number; station: number };
+/** The median pieces' kinds, in the order tools/world/median.ts places them: the painted kerb blocks, the foliage clusters,
+ *  the taller shrubs, the bougainvillea (a green shrub under magenta flower lobes), the palms and the narrow ashoka trees. */
+export const MEDIAN_KINDS = ['kerb', 'cluster', 'shrub', 'bougainvillea', 'palm', 'ashoka'] as const;
 
-/** The version of `area.json` this code reads. The file is asked for by it (`area.json?v=7`), and so are the tiles
- *  (`tiles/<name>.glb?v=7`, `.col`, `.tet`): a cached older file is never paired with newer code. Version 6 (M3
+/** The version of `area.json` this code reads. The file is asked for by it (`area.json?v=8`), and so are the tiles
+ *  (`tiles/<name>.glb?v=8`, `.col`, `.tet`): a cached older file is never paired with newer code. Version 6 (M3
  *  checkpoint 2) has the road's surface coordinates, the buildings' facade attributes and trim, the median, the rooftop
- *  tanks and each tile's tetrapod count (its `.tet` file). Version 7 (LD1) serves every world file gzipped
- *  (src/world/packed.ts). */
-export const AREA_VERSION = 7;
+ *  tanks and each tile's tetrapod count (its `.tet` file). Version 7 was used twice, by loading (LD1: packed world files,
+ *  src/world/packed.ts) and by the promenade (PE1: people, furniture, the median's bougainvillea and trees); version 8
+ *  is the two together, so no cached file from either half is read by the merged code. */
+export const AREA_VERSION = 8;
 
 /** Throws a clear error if the loaded area.json is not the version this code reads. */
 export function checkAreaVersion(file: { version?: unknown }): void {
@@ -49,7 +65,7 @@ export function checkAreaVersion(file: { version?: unknown }): void {
 
 /** `area.json`. */
 export type Area = {
-  version: 7;
+  version: 8;
   tile: typeof TILE;
   /** The bake area's extent. */
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
@@ -70,8 +86,13 @@ export type Area = {
   roadInfo: number[];
   /** Street lamps, LAMPS numbers each: x, z, yaw toward the road, and kind. */
   lamps: number[];
-  /** The planted medians' pieces, MEDIAN numbers each: x, z, yaw, kind, width, length. */
+  /** The planted medians' pieces, MEDIAN numbers each: x, z, yaw, kind, width, length, station. */
   median: number[];
+  /** The promenade's people, PERSON numbers each (tools/world/people.ts): where they stand, what they wear, which way they
+   *  face and, for a walker, where they walk. */
+  people: number[];
+  /** The promenade's furniture (the benches and bins on its road side), STREET numbers each. */
+  street: number[];
   /** Rooftop water tanks, TANKS numbers each: x, z, the roof height it stands on, its weather (0 black, 1 grey), and the
    *  tile (i, j) its roof is in. */
   tanks: number[];
@@ -99,7 +120,33 @@ export function lampAt(area: Pick<Area, 'lamps'>, index: number): Lamp {
 /** One median piece from `median`. */
 export function medianAt(area: Pick<Area, 'median'>, index: number): Median {
   const at = index * MEDIAN;
-  return { x: area.median[at], z: area.median[at + 1], yaw: area.median[at + 2], kind: area.median[at + 3], width: area.median[at + 4], length: area.median[at + 5] };
+  return { x: area.median[at], z: area.median[at + 1], yaw: area.median[at + 2], kind: area.median[at + 3], width: area.median[at + 4], length: area.median[at + 5], station: area.median[at + 6] };
+}
+
+/** One person from `people`. */
+export function personAt(area: Pick<Area, 'people'>, index: number): Person {
+  const at = index * PERSON;
+  return {
+    x: area.people[at],
+    z: area.people[at + 1],
+    y: area.people[at + 2],
+    yaw: area.people[at + 3],
+    pose: area.people[at + 4],
+    height: area.people[at + 5],
+    build: area.people[at + 6],
+    top: area.people[at + 7],
+    bottom: area.people[at + 8],
+    skin: area.people[at + 9],
+    station: area.people[at + 10],
+    lateral: area.people[at + 11],
+    speed: area.people[at + 12],
+  };
+}
+
+/** One piece of the promenade's furniture from `street`. */
+export function streetAt(area: Pick<Area, 'street'>, index: number): StreetPiece {
+  const at = index * STREET;
+  return { x: area.street[at], z: area.street[at + 1], yaw: area.street[at + 2], kind: area.street[at + 3], length: area.street[at + 4] };
 }
 
 /** A rooftop water tank: its centre in plan, the roof it stands on, how weathered its black is (0 new, 1 grey) and the

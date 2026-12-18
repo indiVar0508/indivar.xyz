@@ -32,7 +32,7 @@ test('every world file is baked plain, and the host gzips it on the wire', async
     if (body.length >= 512) expect(response.headers()['content-encoding'], `${name} on the wire`).toBe('gzip');
   }
   const file = JSON.parse(new TextDecoder().decode(await (await page.request.get('./world/mumbai/area.json')).body())) as { version: number };
-  expect(file.version).toBe(7);
+  expect(file.version).toBe(8);
   // And the page reads the plain files: the world reaches its first frame.
   await page.goto('./?qa&drive');
   await expect(page.locator('body')).toHaveAttribute('data-world-ready', 'true', { timeout: 150_000 });

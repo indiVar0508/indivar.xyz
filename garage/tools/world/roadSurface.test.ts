@@ -10,8 +10,9 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { MEDIAN, type Area } from '../../src/world/format.ts'
 import { LANE_WIDTH } from '../../src/world/lane.ts'
 import { CONCRETE_LOOK, kerbDistanceOf } from '../../src/world/surfaceMaterial.ts'
+import { KERB_PAINT, kerbPaint } from '../../src/world/medianLook.ts'
 import { buildingWalls } from './buildings.ts'
-import { MEDIAN_MAX, MEDIAN_MIN, medians, medianPieces } from './median.ts'
+import { MEDIAN_KINDS, MEDIAN_MAX, MEDIAN_MIN, medians, medianPieces } from './median.ts'
 import { readOsm, type Osm } from './osm.ts'
 import { AREA, projection, type Projection } from './project.ts'
 import { coverage, distanceToSegment, type Point } from './polygon.ts'
@@ -235,8 +236,17 @@ describe('the planted median', () => {
     const kerbs = pieces.filter((piece) => piece.kind === 0)
     expect(clusters.length).toBeGreaterThan(400)
     expect(shrubs.length).toBeGreaterThan(50)
-    // Three kinds, not four: the round-1 hedge's pale crest pieces (the "rocks") are gone.
-    expect(pieces.every((piece) => [0, 1, 2].includes(piece.kind))).toBe(true)
+    // Only the kinds the bake declares: the round-1 hedge's pale crest pieces (the "rocks") are gone, and PE1's bougainvillea
+    // and trees are the bed's own pieces (a green shrub, a trunk), never a fourth kind of pale blob.
+    expect(MEDIAN_KINDS).toEqual(['kerb', 'cluster', 'shrub', 'bougainvillea', 'palm', 'ashoka'])
+    expect(pieces.every((piece) => piece.kind >= 0 && piece.kind < MEDIAN_KINDS.length)).toBe(true)
+    // PE1: the bed carries its bougainvillea as its own pieces and a tree every 30-60 m of it.
+    const boughs = pieces.filter((piece) => piece.kind === 3)
+    const trees = pieces.filter((piece) => piece.kind === 4 || piece.kind === 5)
+    expect(boughs.length).toBeGreaterThan(20)
+    expect(trees.length).toBeGreaterThan(5)
+    // A tree's piece is its trunk (0.5 m), so the crown above the carriageways is the render's, not the footprint's.
+    for (const tree of trees) expect(tree.width).toBeLessThanOrEqual(0.6)
     // A kerb block a metre on each edge, so there are more of them than there are clusters.
     expect(kerbs.length).toBeGreaterThan(clusters.length)
     for (const piece of clusters) {
@@ -289,12 +299,42 @@ describe('the committed area file', () => {
   it('carries the median at MEDIAN numbers a piece, each with a finite place and a known kind', () => {
     expect(baked.median.length).toBeGreaterThan(0)
     for (let i = 0; i < baked.median.length; i += MEDIAN) {
-      const [x, z, yaw, kind, width, length] = baked.median.slice(i, i + MEDIAN)
-      expect([x, z, yaw, kind, width, length].every(Number.isFinite)).toBe(true)
-      expect([0, 1, 2, 3]).toContain(kind)
+      const [x, z, yaw, kind, width, length, station] = baked.median.slice(i, i + MEDIAN)
+      expect([x, z, yaw, kind, width, length, station].every(Number.isFinite)).toBe(true)
+      expect(kind).toBeGreaterThanOrEqual(0)
+      expect(kind).toBeLessThan(MEDIAN_KINDS.length)
       expect(width).toBeGreaterThan(0.1)
       expect(length).toBeGreaterThan(0.1)
+      expect(station).toBeGreaterThanOrEqual(0)
     }
+  })
+
+  // Review item 7 of the checkpoint-2 merge: the paint was read off `x + z`, so the first station's two edges disagreed and
+  // its first three blocks along one edge were all black. The colour now comes from the bake's longitudinal station, which
+  // both edges of a station share and which no filtered-off block can shift.
+  it('paints its kerb blocks black and yellow from the bake’s station, both edges of a station the same', () => {
+    const byStation = new Map<number, Set<number>>()
+    for (let i = 0; i < baked.median.length; i += MEDIAN) {
+      const [kind, station] = [baked.median[i + 3], baked.median[i + 6]]
+      if (kind !== 0) continue
+      const paints = byStation.get(station!) ?? new Set<number>()
+      paints.add(kerbPaint(station!))
+      byStation.set(station!, paints)
+    }
+    // Every strip numbers its own stations from 0, so all ten-ish strips' blocks share the same alternating metres.
+    expect(byStation.size).toBeGreaterThan(400)
+    for (const [station, paints] of byStation) expect([...paints], `station ${station}`).toHaveLength(1)
+    // Station by station along every strip at once: a metre black, a metre dusty yellow, no two in a row the same.
+    const stations = [...byStation.keys()].sort((a, b) => a - b)
+    let pairs = 0
+    for (let n = 1; n < stations.length; n++) {
+      if (stations[n] !== stations[n - 1]! + 1) continue
+      pairs++
+      const [before, here] = [kerbPaint(stations[n - 1]!), kerbPaint(stations[n]!)]
+      expect(here, `station ${stations[n]}`).not.toBe(before)
+    }
+    expect(pairs).toBeGreaterThan(500)
+    console.log(`kerb paint: ${stations.length} stations painted, ${pairs} consecutive pairs alternating, ${[...byStation.values()].filter((paints) => [...paints][0] === KERB_PAINT.yellow).length} yellow stations`)
   })
 
   it('keeps the median off the carriageway and near the sea-side chain', () => {
