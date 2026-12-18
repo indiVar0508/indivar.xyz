@@ -15,6 +15,7 @@
 import { BoxGeometry, Color, Float32BufferAttribute, IcosahedronGeometry, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshLambertMaterial, Sphere, Vector3, type BufferGeometry } from 'three';
 import { useLayoutEffect, useMemo } from 'react';
 import { MEDIAN, medianAt, TILE } from './format';
+import { patchInstancedLambert } from './instancedLambert';
 import { FOLIAGE, KERB_PAINT, colourOf, hash } from './medianLook';
 
 /** A block of the grid the pieces are bucketed by: two tiles a side, as the lamps' posts are (a draw call a block). */
@@ -27,7 +28,7 @@ export function Median({ pieces }: { pieces: number[] }) {
   const parts = useMemo(() => {
     // The traffic's own material settings, so the median links no program of its own: instanced, vertex-coloured (its
     // geometries carry a white `color` attribute, which the per-instance colour then multiplies).
-    const material = new MeshLambertMaterial({ vertexColors: true });
+    const material = patchInstancedLambert(new MeshLambertMaterial({ vertexColors: true }));
     const white = (geometry: BufferGeometry): BufferGeometry => {
       const count = geometry.attributes.position.count;
       geometry.setAttribute('color', new Float32BufferAttribute(new Float32Array(count * 3).fill(1), 3));

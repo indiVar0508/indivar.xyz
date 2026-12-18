@@ -139,18 +139,19 @@ describe('the destination boards (TR1fix)', () => {
 describe('the instance paint (TR1fix)', () => {
   it.each(['hatchback', 'sedan', 'suv'] as const)('%s: only its painted body takes the instance colour', (name) => {
     const g = buildGeometry(name);
-    const paint = g.getAttribute('paint');
+    // `unpaint`: 1 where the instance colour must not be applied (the baked glass, plates, lamps and bumpers).
+    const unpaint = g.getAttribute('unpaint');
     const points = vertices(g);
-    expect(paint, `${name} has no paint attribute`).toBeDefined();
+    expect(unpaint, `${name} has no unpaint attribute`).toBeDefined();
     let painted = 0;
     for (let i = 0; i < points.length; i++) {
-      const flag = paint.getX(i);
+      const flag = unpaint.getX(i);
       if (isWhite(points[i]!.rgb)) {
-        expect(flag, `${name} white vertex ${i} is not paintable`).toBe(1);
+        expect(flag, `${name} white vertex ${i} is not paintable`).toBe(0);
         painted++;
       } else if (isGlass(points[i]!.rgb) || isDark(points[i]!.rgb)) {
         // Glass, tyres, bumpers, lamps and plates are baked: the paint must not tint them.
-        expect(flag, `${name} baked vertex ${i} is paintable`).toBe(0);
+        expect(flag, `${name} baked vertex ${i} is paintable`).toBe(1);
       }
     }
     expect(painted).toBeGreaterThan(100);

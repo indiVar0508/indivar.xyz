@@ -7,6 +7,7 @@ import { RigidBody, TrimeshCollider, useRapier, type RapierRigidBody } from '@re
 import { useFrame, useThree } from '@react-three/fiber';
 import { use, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { Color, CylinderGeometry, Float32BufferAttribute, InstancedMesh, MeshLambertMaterial, Object3D, type Material, type Mesh, type MeshStandardMaterial } from 'three';
+import { patchInstancedLambert } from './instancedLambert';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { useCutoff } from './Cutoffs';
@@ -472,7 +473,9 @@ const TANK = { radius: 0.6, height: 1.3, lift: 0.02 } as const;
  */
 const tankGeometry = new CylinderGeometry(TANK.radius, TANK.radius, TANK.height, 10, 1);
 tankGeometry.setAttribute('color', new Float32BufferAttribute(new Float32Array(tankGeometry.attributes.position.count * 3).fill(1), 3));
-const tankMaterial = new MeshLambertMaterial({ vertexColors: true });
+// The world's one instanced-Lambert program (instancedLambert.ts): the tanks have no `unpaint` attribute, so they read 0
+// and take their instance colour whole, as they always did.
+const tankMaterial = patchInstancedLambert(new MeshLambertMaterial({ vertexColors: true }));
 const TANK_BLACK = new Color(0x1d1d1f);
 const TANK_GREY = new Color(0x55524c);
 
