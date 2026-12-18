@@ -4,7 +4,6 @@ import { useEffect, useMemo, useRef } from 'react'
 import * as THREE from 'three'
 import type { WaterShape } from './nodes/water'
 import { FOG_DEPTH_GLSL } from './fogDepth'
-import { normalGlsl, patchNormalGlsl } from './waveNormal'
 import { FOAM_CLASS_MODE, FOAM_GLSL } from './foam'
 import { SWELL_AMPLITUDE, SWELL_GLSL } from './swell'
 import { warpedPlane } from './nearMesh'
@@ -79,6 +78,10 @@ export interface OceanProps {
    *  day, a faint grey-blue at night. */
   foamColor?: Vec3
   foamStrength?: number
+  /** Local: how much of the light on the water is the sun's (1 by day, 0 at night; the default keeps SF2's own look). The
+   *  murk at the stones, the lift through a crest and most of the crests' brightening are sunlight, not moonlight
+   *  (SF2fix): the preset's own darkness is what turns them off. */
+  sunlight?: number
 }
 
 // Long, slow ocean swells (lower frequencies than a Lake's chop), shared by the patch's vertices and the far plane's pixels.
@@ -114,13 +117,10 @@ const VERTEX = /* glsl */ `
     p.y -= shift.y;
     p.z += h * uWaveHeight;
 
-    float eps = 1.5;
-    float hx = waveLodH(wxz + vec2(eps, 0.0), t, dist);
-    float hy = waveLodH(wxz + vec2(0.0, eps), t, dist);
-    // The plane's local y runs along the world's -z (it is turned -90 deg about x), so the world's z slope enters the
-    // local normal with the opposite sign: (-dh/dx, +dh/dz, 1), which patchNormalGlsl writes (its test guards it).
-    vec3 n = ${patchNormalGlsl('(hx - h) * uWaveHeight / eps', '(hy - h) * uWaveHeight / eps')};
-    vNormal = normalize(mat3(modelMatrix) * n);
+    // The normal is the analytic one of the same displaced sum (SF2fix): the surface's own tangents, pinched and all, not
+    // a difference across 1.5 m of water. wavePatchNormal turns it into the plane's frame: (-dh/dx, +dh/dz, 1) with no
+    // pinch, the sign convention waveNormal.test.ts guards.
+    vNormal = normalize(mat3(modelMatrix) * wavePatchNormal(wxz, t, dist, uWaveHeight));
 
     vWorldPos = (modelMatrix * vec4(p, 1.0)).xyz;
     gl_Position = projectionMatrix * viewMatrix * vec4(vWorldPos, 1.0);
@@ -155,6 +155,9 @@ const FRAGMENT = /* glsl */ `
   uniform float uTime;
   uniform float uWaveHeight;
   uniform float uWaveSpeed;
+  /** How much of the sky's light is the sun's (1 by day, 0 at night): the silt's murk, the crest's lift and most of the
+   *  crest's brightening are sunlight on water, and at night they were a khaki glow beside the stones (SF2fix). */
+  uniform float uSunlight;
   varying vec3 vWorldPos;
   varying vec3 vNormal;
   varying float vWave;
@@ -168,13 +171,13 @@ const FRAGMENT = /* glsl */ `
   ${FOAM_GLSL}
 
   void main() {
-    // The swell at this pixel, from the same sum the near mesh's vertices are displaced by (swell.ts): the slopes over
-    // 1.5 m of water, which is the surface's own analytic tilt, whatever the mesh's spacing is where the pixel lies.
+    // The swell at this pixel, from the same displaced sum the near mesh's vertices carry (swell.ts): the standard
+    // Gerstner normal of the surface's own tangents, whatever the mesh's spacing is where the pixel lies. (SF2fix: this
+    // used to be a 1.5 m forward difference, which ignored the horizontal shift and put a quarter of the chop's period
+    // into its slope.)
     float ft = uTime * uWaveSpeed;
     float fh = waveH(vWorldPos.xz, ft);
-    float fx = waveH(vWorldPos.xz + vec2(1.5, 0.0), ft);
-    float fy = waveH(vWorldPos.xz + vec2(0.0, 1.5), ft);
-    vec3 nPixel = ${normalGlsl('(fx - fh) * uWaveHeight / 1.5', '(fy - fh) * uWaveHeight / 1.5')};
+    vec3 nPixel = waveNormal(vWorldPos.xz, ft, uWaveHeight);
     float vWaveF;
     vec3 n;
     #ifdef FAR
@@ -183,10 +186,14 @@ const FRAGMENT = /* glsl */ `
     vWaveF = fh;
     #else
     // The near patch's vertices carry the swell where the warped grid is dense enough; beyond that the per-pixel sum does.
-    // Both are the same sum, so the two meet without a change of wave, only of who evaluates it.
+    // Both are the same sum, so the two meet without a change of wave, only of who evaluates it. The wave's colour term is
+    // blended toward the per-pixel one on the same ramp (SF2fix): the vertices' sum is faded to nothing at the rim, while
+    // the far plane beyond it carries the whole sum, so leaving vWave alone would draw a flat band of water against a
+    // rippled one at the hand-over.
     float dist = distance(cameraPosition, vWorldPos);
-    n = normalize(mix(normalize(vNormal), nPixel, smoothstep(30.0, 110.0, dist)));
-    vWaveF = vWave;
+    float handover = smoothstep(30.0, 110.0, dist);
+    n = normalize(mix(normalize(vNormal), nPixel, handover));
+    vWaveF = mix(vWave, fh, handover);
     #endif
     vec3 viewDir = normalize(cameraPosition - vWorldPos);
 
@@ -215,9 +222,11 @@ const FRAGMENT = /* glsl */ `
 
     // The first 15–25 m of water from the stone is murky: silt and weed churned up at the sea face, blending into the slate
     // offshore. It is the same baked field the foam reads (shoreField.ts), so it follows the coast exactly.
+    // SF2fix: the silt is sunlight on shallow water, so it is worth only as much of it as the preset has (uSunlight): at
+    // night the band keeps the water's own dark slate instead of glowing khaki, which read as a luminous shoreline.
     if (uFieldReady > 0.5) {
       float murk = 1.0 - smoothstep(8.0, 24.0, shoreDistance(vWorldPos.xz));
-      col = mix(col, uNearShoreColor, murk * uNearShore);
+      col = mix(col, uNearShoreColor, murk * uNearShore * uSunlight);
     }
 
     // A lighter band at the horizon (SF2): the sea's own distance, not the fog's — the far water takes the sky's light and
@@ -234,7 +243,9 @@ const FRAGMENT = /* glsl */ `
     vec3 normalFlat = normalize(vec3(nd.x, 0.0, nd.z) + vec3(1e-5, 0.0, 0.0));
     float facing = max(dot(normalFlat, lightFlat), 0.0);
     float low = 1.0 - smoothstep(0.12, 0.5, uSunDir.y);
-    col += (uColorShallow * 0.85 + uGlintColor * 0.5) * (smoothstep(0.35, 0.95, m) * facing * facing * low * 0.5);
+    // Only the sun lifts light through a crest (SF2fix): the moon's own path is the glint's, and a lift at night brightened
+    // the water beside the stones into the same khaki as the silt.
+    col += (uColorShallow * 0.85 + uGlintColor * 0.5) * (smoothstep(0.35, 0.95, m) * facing * facing * low * 0.5 * uSunlight);
 
     // sun glint
     vec3 gn = nd;
@@ -259,16 +270,25 @@ const FRAGMENT = /* glsl */ `
     // camera, where the eye cannot see it.)
     vec2 lightFlat2 = normalize(uSunDir.xz + vec2(1e-5, 0.0));
     vec2 viewerFlat = normalize(cameraPosition.xz - vWorldPos.xz + vec2(1e-5, 0.0));
-    float path = pow(max(-dot(lightFlat2, viewerFlat), 0.0), 4.0);
-    vec2 across = vec2(-viewerFlat.y, viewerFlat.x);
-    vec2 spt = vec2(dot(vWorldPos.xz, viewerFlat) * 2.2, dot(vWorldPos.xz, across) * 12.0) - vec2(uTime * 0.55, uTime * 0.19);
+    // A narrow cone under the light's azimuth (SF2fix: 4 was a wash — a fifth of the sea sparkled; 32 is the moon's path
+    // and little else), while the broad reflection below keeps the rest of the water alive.
+    float path = pow(max(-dot(lightFlat2, viewerFlat), 0.0), 32.0);
+    // The sparkles' lattice is built on a FIXED basis, the light's own azimuth (SF2fix): it used to be the pixel-to-eye
+    // direction, so the noise pattern swung with the camera and the glitter swam as the car moved. A cell now belongs to a
+    // place in the world: moving the camera moves the view over it, never the sparkle within it.
+    vec2 sptAlong = lightFlat2;
+    vec2 sptAcross = vec2(-lightFlat2.y, lightFlat2.x);
+    vec2 spt = vec2(dot(vWorldPos.xz, sptAlong) * 2.2, dot(vWorldPos.xz, sptAcross) * 12.0) - vec2(uTime * 0.55, uTime * 0.19);
     float sparkle = smoothstep(0.66, 0.93, foamNoise(spt) * 0.62 + foamNoise(spt * 2.3 + 17.0) * 0.38);
     // The sheen: the broad lobe around the reflected direction, so a sparkle only shows where the light could reach the eye.
     float sheen = pow(lobe, max(4.0, uGlintPower * 0.16));
-    col += uGlintColor * (glint * uGlintStrength * (0.4 + 0.8 * path) + sheen * (0.2 + 0.8 * path) * sparkle * uGlintStrength * 1.15);
+    // The broad reflection keeps its floor so the water still catches the light away from the path; the sparkles have none
+    // (SF2fix): they are the path's own, and a 20 % floor scattered them over the whole bay.
+    col += uGlintColor * (glint * uGlintStrength * (0.4 + 0.8 * path) + sheen * path * sparkle * uGlintStrength * 1.15);
 
-    // crest brighten
-    col += pow(max(m - 0.6, 0.0), 2.0) * 0.35;
+    // crest brighten: a sunlit crest's own light, so at night only a trace of it (SF2fix: it was a flat lift over the
+    // whole sea and brightened the shore band as much as the crests).
+    col += pow(max(m - 0.6, 0.0), 2.0) * 0.35 * mix(0.3, 1.0, uSunlight);
 
     float alpha = 0.86 + fresnel * 0.14;
 
@@ -305,6 +325,10 @@ const FRAGMENT = /* glsl */ `
   }
 `
 
+/** Whether the composition pass keeps the water's clock running (`?qa&classes&clock`): the foam's bursts measured over
+ *  time, at the cost of the frozen instant the class pass otherwise counts. */
+const liveClock = typeof location !== 'undefined' && new URLSearchParams(location.search).has('clock')
+
 /** Procedural animated ocean (no textures), decorative (no collider). It follows the camera
  *  horizontally so it reads as open sea to the horizon, with world-space swells that stay put
  *  as it moves and a fog blend that melts the far water into the sky. The surface sits at the
@@ -331,6 +355,7 @@ export function Ocean({
   shore,
   foamColor = [0.94, 0.93, 0.88],
   foamStrength = 1,
+  sunlight = 1,
 }: OceanProps) {
   const { unit, palette, ground } = useWorld()
   const deep = colorDeep ?? palette.waterDeep
@@ -369,6 +394,7 @@ export function Ocean({
       uNearShoreColor: { value: new THREE.Color('#5f6b5e') },
       uNearShore: { value: 0.72 },
       uFoamStrength: { value: foamStrength },
+      uSunlight: { value: sunlight },
       uClassMode: { value: 0 },
     }),
     // The colours, the sun and the glint are written each frame (below), so a change of time never rebuilds the
@@ -406,18 +432,24 @@ export function Ocean({
         fragmentShader: FRAGMENT,
         defines: { FAR: '' },
         transparent: true,
+        // The far plane is a backdrop (SF2fix): it sits at the near water's own mean height, so over the near patch it is
+        // coplanar with it, and the near mesh — drawn after it — must always be the surface where it exists, troughs and
+        // all. Writing no depth is what makes that true.
+        depthWrite: false,
       }),
     [uniforms],
   )
   useEffect(() => () => farMaterial.dispose(), [farMaterial])
-  const live = { deep, shallow, sunPosition, glintColor, glintPower, glintStrength, glintRipple, ripple, skyColor, foamColor, foamStrength }
+  const live = { deep, shallow, sunPosition, glintColor, glintPower, glintStrength, glintRipple, ripple, skyColor, foamColor, foamStrength, sunlight }
   const latest = useRef(live)
   latest.current = live
 
   useFrame((state, delta) => {
     // The composition pass draws the sea in its class mode, where the class is a class wherever the swell is: the clock
     // stops there, so the foam the pass counts is the same foam on every frame and the two counts are comparable runs.
-    if (uniforms.uClassMode.value < 0.5) uniforms.uTime.value += delta
+    // `?qa&classes&clock` keeps it running, so the white water's own coverage can be counted as the crests come and go
+    // (SF2fix: the only way to measure the foam's bursts over ten seconds, since the frozen clock is one instant).
+    if (uniforms.uClassMode.value < 0.5 || liveClock) uniforms.uTime.value += delta
     const now = latest.current
     uniforms.uColorDeep.value.set(now.deep)
     uniforms.uColorShallow.value.set(now.shallow)
@@ -430,6 +462,7 @@ export function Ocean({
     uniforms.uSkyColor.value.set(...now.skyColor)
     uniforms.uFoamColor.value.setRGB(...(now.foamColor as [number, number, number]))
     uniforms.uFoamStrength.value = now.foamStrength
+    uniforms.uSunlight.value = now.sunlight
     // Mirror the world's distance fog so the ocean horizon matches everything else.
     const fog = state.scene.fog
     if (fog && 'near' in fog) {
@@ -464,9 +497,11 @@ export function Ocean({
         <primitive object={nodeMaterial ?? glslMaterial} attach="material" />
       </mesh>
       {farSize > 0 && !nodeMaterial && (
-        // Half a metre under the swells' troughs (the swell's own amplitude below them), drawn first, so the patch's
-        // wave-tops never meet it. It carries the same swell as per-pixel normals out to the horizon.
-        <mesh ref={farRef} position={[initX, y - 0.5 - SWELL_AMPLITUDE * waveHeight * unit, initZ]} rotation={[-Math.PI / 2, 0, 0]} renderOrder={-1} frustumCulled={false}>
+        // The far water at the near water's own mean height (SF2fix): it used to sit 0.5 m below the troughs, so at the
+        // patch's rim — where every wave is faded out and the near surface is flat at the mean — the sea stepped down a
+        // metre in the haze and the same screen row was 170 m further away. Drawn first and writing no depth, it is a
+        // backdrop: the near mesh is always the surface where it exists, even in its troughs.
+        <mesh ref={farRef} position={[initX, y, initZ]} rotation={[-Math.PI / 2, 0, 0]} renderOrder={-1} frustumCulled={false}>
           <planeGeometry args={[farSize * unit, farSize * unit, 1, 1]} />
           <primitive object={farMaterial} attach="material" />
         </mesh>

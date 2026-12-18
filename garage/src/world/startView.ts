@@ -10,7 +10,7 @@
 // `TILE_SPILL` before the frustum looks at it: the reveal must not miss a tile whose geometry pokes into the view.
 
 import { Box3, Frustum, Matrix4, PerspectiveCamera, Vector3 } from 'three';
-import { CHASE_FOV, placedFor, SEA, seaBias, seaTurn } from './chaseRig';
+import { CHASE_FOV, placedFor, SEA, seaEnvelope, seaTurn } from './chaseRig';
 import { TILE } from './format';
 
 /** The world camera's near plane (m): runek's camera, set by the world before anything is compiled (DriveWorld). */
@@ -25,6 +25,15 @@ export const TILE_SPILL = 120;
 /** How tall (m) a tile's box is taken to be, so a building in the view counts even when its ground is hidden by the bonnet. */
 export const TILE_TOP = 120;
 
+/**
+ * The height (m) the car's body rests at, which is `carPhysics.ts`'s `REST_HEIGHT`: the opening camera has to stand where
+ * the car the world reveals actually stands, and that is this, not the bake's guess at a rest height in `area.json`
+ * (SF2fix). It is repeated here rather than imported so that this module's graph stays the one the ready set and the
+ * Playwright specs read — `carPhysics.ts` pulls the engine's wasm loader in behind it, which the specs' own transform
+ * cannot evaluate — and `startView.test.ts` imports both and fails if the two numbers ever differ.
+ */
+export const CAR_REST_HEIGHT = 0;
+
 /** The start camera, as the frustum needs it: the chase camera's pose, runek's 60° lens, and the canvas's aspect. */
 export type StartCamera = { position: [number, number, number]; lookAt: [number, number, number]; fov: number; aspect: number; near: number };
 
@@ -37,19 +46,24 @@ export type StartCamera = { position: [number, number, number]; lookAt: [number,
  * At rest the sea bias is full (SF2), so the opening camera sits `SEA.up` higher, looks `SEA.yaw` toward the sea and drops
  * its look target `SEA.drop`, exactly as chaseRig's `chase` puts it on the first frame: the ready set is measured from the
  * camera that draws the opening view, and `startView.test.ts` holds the two to the same pose.
+ *
+ * The height is the car's own (SF2fix): the baked spawn's y is the bake's guess at a rest height, and the car never goes
+ * there — `spawnCar` puts the body at `REST_HEIGHT` and that is where it stands when the world is revealed. The opening
+ * camera has to be the camera the driver actually gets, so it takes `REST_HEIGHT`, not the guessed y.
  */
 export function startCamera(spawn: { position: [number, number, number]; heading: number }, aspect: number, near: number, coarse = false): StartCamera {
-  const [x, y, z] = spawn.position;
+  const [x, , z] = spawn.position;
   // The chase rig's own yaw for a car at the spawn, at rest: the area's headings are round from -z and the rig's are round
   // from +z. At rest the sea bias is full, so the camera sits `SEA.up` higher and looks `seaTurn` further seaward, which is
   // exactly what `chase` does on the first frame.
   const rigYaw = spawn.heading + Math.PI;
-  const look = rigYaw + seaTurn(rigYaw, seaBias(0, 0));
+  const bias = seaEnvelope(0);
+  const look = rigYaw + seaTurn(rigYaw, bias);
   const [fx, fz] = [Math.sin(look), Math.cos(look)];
   const place = placedFor(aspect, coarse);
   return {
-    position: [x - place.back * fx, y + place.up + SEA.up, z - place.back * fz],
-    lookAt: [x + place.ahead * fx, y + place.lift - SEA.drop * seaBias(0, 0), z + place.ahead * fz],
+    position: [x - place.back * fx, CAR_REST_HEIGHT + place.up + SEA.up * bias, z - place.back * fz],
+    lookAt: [x + place.ahead * fx, CAR_REST_HEIGHT + place.lift - SEA.drop * bias, z + place.ahead * fz],
     fov: CHASE_FOV.base,
     aspect,
     near,

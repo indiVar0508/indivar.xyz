@@ -13,7 +13,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { SWELL, SWELL_AMPLITUDE, SWELL_GLSL, SEAWARD, ONSHORE, LOD_NEAR, LOD_FAR, frequency, periodOf, speedOf, wavenumber } from './swell';
+import { SWELL, SWELL_AMPLITUDE, SWELL_GLSL, SEAWARD, ONSHORE, LOD_NEAR, LOD_FAR, SHIFT_SIGN, displacedAt, frequency, periodOf, speedOf, waveJacobian, waveNormalAt, wavenumber, type SwellWave } from './swell';
 import { TIDE } from './Ocean';
 import { TETRAPOD_TOP_AT_EDGE } from '../../../tools/world/seaface';
 import { WATER_LEVEL } from '../format';
@@ -220,8 +220,11 @@ describe('the GLSL is that same sum', () => {
     expect(vertex).toContain('waveLodH(wxz, t, dist)');
     // The Gerstner pinch moves the surface along the waves' own directions, and nothing else does.
     expect(vertex).toContain('waveShift(wxz, t, dist)');
-    // The per-pixel sum is what the near patch blends into with distance, and what the far plane is drawn from.
-    expect(OCEAN).toContain('mix(normalize(vNormal), nPixel, smoothstep(30.0, 110.0, dist))');
+    // The per-pixel sum is what the near patch blends into with distance, and what the far plane is drawn from. The
+    // wave's own colour term is blended on the same ramp (SF2fix), so the rim and the far plane past it carry one wave.
+    expect(OCEAN).toContain('float handover = smoothstep(30.0, 110.0, dist);');
+    expect(OCEAN).toContain('n = normalize(mix(normalize(vNormal), nPixel, handover));');
+    expect(OCEAN).toContain('vWaveF = mix(vWave, fh, handover);');
     expect(OCEAN).toMatch(/#ifdef FAR\s*\/\/[^\n]*\n\s*n = nPixel;/);
     // The near patch is the warped grid (nearMesh.ts) and the far plane is still one quad.
     expect(OCEAN).toContain('warpedPlane(w, segments)');
@@ -229,5 +232,109 @@ describe('the GLSL is that same sum', () => {
     // The foam's burst is the long swell's own phase from this sum, declared before the foam that reads it.
     expect(FOAM).toContain('float crest = swellCrest(q, t);');
     expect(OCEAN.indexOf('${WAVES}')).toBeLessThan(OCEAN.lastIndexOf('${FOAM_GLSL}'));
+  });
+});
+
+describe('the Gerstner pinch (SF2fix)', () => {
+  // The horizontal shift's sign, read out of the shader: a crest is narrower than its trough only when the shift is
+  // `−d Q A sin θ` paired with the height's `A cos θ`. SF2 wrote `+sin`, which broadened the crests and pinched the
+  // troughs — the opposite of what a real swell does.
+  const shiftIsNegative = SWELL_GLSL.includes('shift += SW_DIR[i] * (-SW_Q[i]');
+
+  /** The displaced position (m, along the wave's own direction) of the surface where its phase is `u`: the point the
+   *  surface shows where `A cos u` is that fraction of the amplitude. */
+  function alongAt(u: number, wave: SwellWave): number {
+    const s = (u - wave.phase) / wavenumber(wave.length);
+    const [x, , z] = displacedAt([wave.dir[0] * s, wave.dir[1] * s], 0, Number.POSITIVE_INFINITY, [wave]);
+    return x * wave.dir[0] + z * wave.dir[1];
+  }
+
+  /** The displaced width of a single wave's crest and of its trough (m): the surface it shows where the height is more than
+   *  half an amplitude up (|u| < 60°) and where it is more than half down (|u − 180°| < 60°). */
+  function widths(wave: SwellWave): { crest: number; trough: number } {
+    const third = Math.PI / 3;
+    return { crest: alongAt(third, wave) - alongAt(-third, wave), trough: alongAt(4 * third, wave) - alongAt(2 * third, wave) };
+  }
+
+  it('sharpens the crests and rounds the troughs, for every wave', () => {
+    expect(shiftIsNegative).toBe(true); // the shader carries the sign the measurement below is made with
+    expect(SHIFT_SIGN).toBe(-1);
+    for (const wave of SWELL) {
+      const { crest, trough } = widths(wave);
+      expect(crest, `${wave.length} m wave`).toBeGreaterThan(0);
+      expect(crest).toBeLessThan(trough);
+      // The difference is the steepness's own share, not a rounding: about 2 Q A per crest at this width.
+      expect(trough - crest).toBeGreaterThan(wave.steepness * wave.amplitude * 1.2);
+    }
+    // And the long swell — the one the eye follows — is the clearest case.
+    const { crest, trough } = widths(SWELL[0]!);
+    expect(trough - crest).toBeGreaterThan(0.05);
+  });
+});
+
+describe('the surface normal (SF2fix)', () => {
+  /** The normal of the displaced surface by a fine central difference of `displacedAt`, in world axes, unit. */
+  function numericNormal(q: [number, number], t: number, waves: readonly SwellWave[], delta = 0.01): [number, number, number] {
+    const at = (x: number, z: number) => displacedAt([x, z], t, Number.POSITIVE_INFINITY, waves);
+    const [xp, yp, zp] = at(q[0] + delta, q[1]);
+    const [xm, ym, zm] = at(q[0] - delta, q[1]);
+    const [xq, yq, zq] = at(q[0], q[1] + delta);
+    const [xr, yr, zr] = at(q[0], q[1] - delta);
+    const tx = [(xp - xm) / (2 * delta), (yp - ym) / (2 * delta), (zp - zm) / (2 * delta)];
+    const tz = [(xq - xr) / (2 * delta), (yq - yr) / (2 * delta), (zq - zr) / (2 * delta)];
+    // cross(tz, tx)
+    const n = [tz[1]! * tx[2]! - tz[2]! * tx[1]!, tz[2]! * tx[0]! - tz[0]! * tx[2]!, tz[0]! * tx[1]! - tz[1]! * tx[0]!];
+    const length = Math.hypot(n[0]!, n[1]!, n[2]!);
+    return [(n[0]! / length), (n[1]! / length), (n[2]! / length)];
+  }
+  const angle = (a: readonly number[], b: readonly number[]) =>
+    (Math.acos(Math.min(1, Math.max(-1, a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!))) * 180) / Math.PI;
+
+  it('is the analytic Gerstner normal of the same displaced sum, to under a degree, for every wave', () => {
+    for (const wave of SWELL) {
+      const T = periodOf(wave.length);
+      let worst = 0;
+      for (let k = 0; k < 40; k++) {
+        // Across a wave period and along its own direction: the worst place for a difference approximation to differ.
+        const t = (k / 40) * T;
+        const s = (k / 40) * wave.length;
+        const q: [number, number] = [wave.dir[0] * s + 3, wave.dir[1] * s - 7];
+        worst = Math.max(worst, angle(waveNormalAt(q, t, Number.POSITIVE_INFINITY, [wave]), numericNormal(q, t, [wave])));
+      }
+      expect(worst, `${wave.length} m wave`).toBeLessThan(1);
+    }
+  });
+
+  it('is the sum’s own normal too, and stays up rather than tilting the sea inside out', () => {
+    let worst = 0;
+    let steepest = 0;
+    for (let a = 0; a < 60; a++) {
+      for (let b = 0; b < 60; b++) {
+        const q: [number, number] = [a * 0.9 - 20, b * 0.9 - 20];
+        for (let t = 0; t < 4.8; t += 0.6) {
+          const n = waveNormalAt(q, t);
+          worst = Math.max(worst, angle(n, numericNormal(q, t, SWELL, 0.02)));
+          steepest = Math.max(steepest, (Math.acos(n[1]) * 180) / Math.PI);
+        }
+      }
+    }
+    expect(worst).toBeLessThan(1);
+    // The surface never folds: the steepest normal is well inside 45°, so the tangents' cross product stays up.
+    expect(steepest).toBeLessThan(45);
+  });
+
+  it('is what the shaders use: analytic tangents, no 1.5 m difference, and the patch’s own frame', () => {
+    // The far sea's per-pixel normal and the near patch's are both `waveNormal`/`wavePatchNormal` of the same sum.
+    expect(OCEAN).toContain('vec3 nPixel = waveNormal(vWorldPos.xz, ft, uWaveHeight);');
+    expect(OCEAN).toContain('wavePatchNormal(wxz, t, dist, uWaveHeight)');
+    // The 1.5 m forward difference is gone (SF2fix): it carried the chop's phase into its slope.
+    expect(OCEAN).not.toContain('(fx - fh)');
+    expect(OCEAN).not.toContain('waveH(vWorldPos.xz + vec2(1.5');
+    expect(SWELL_GLSL).toContain('vec3 waveNormal(vec2 q, float t, float scale)');
+    expect(SWELL_GLSL).toContain('void waveJacobian(vec2 q, float t, out vec2 dh, out vec2 ddx, out vec2 ddz)');
+    expect(SWELL_GLSL).toContain('void waveLodJacobian(vec2 q, float t, float dist, out vec2 dh, out vec2 ddx, out vec2 ddz)');
+    // The Jacobian is the surface's own: the shift's 2×2 is in it, and the height's gradient carries its wave direction.
+    expect(SWELL_GLSL).toContain('ddx += -qa * c * vec2(d.x * d.x, d.x * d.y);');
+    expect(SWELL_GLSL).toContain('dh += -SW_A[i] * SW_K[i] * s * d;');
   });
 });

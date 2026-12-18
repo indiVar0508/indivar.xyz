@@ -51,8 +51,12 @@ const MEASURED: Record<Shape, { water: number; foam: number; revetment: number; 
   // smeared 10–19 m out, so its counted AREA is smaller while the foam at the stone is stronger and whiter — the class counts
   // pixels the frame draws as white, not the foam's strength. The stone itself covers more of the frame than round 1
   // (16 644 against 13 917 px: less burial, lifted tips) and the water it hides is 23 612 against 28 226.
-  desktop: { water: 42_100, foam: 5_642, revetment: 96, tetrapod: 26_390 },
-  phone: { water: 4_412, foam: 813, revetment: 154, tetrapod: 4_348 },
+  // SF2fix re-measured all four with this spec's own counting, three runs a shape (SDD/SF2fix-measure-after.txt): the
+  // opening turn is 5° instead of 8 (item 10: the parked car read as crooked), which costs the sea a fifth of a percent of
+  // the desktop frame and nearly a third of the phone's, and the white water's persistent core is thinner (item 11), so the
+  // foam's counted area is smaller while its bursts are stronger. Every number is the LOWEST of the three runs.
+  desktop: { water: 39_806, foam: 5_291, revetment: 102, tetrapod: 25_179 },
+  phone: { water: 3_356, foam: 673, revetment: 180, tetrapod: 3_504 },
 };
 const FLOOR = Object.fromEntries(
   Object.entries(MEASURED).map(([shape, counts]) => [shape, { water: Math.floor(counts.water * 0.75), foam: Math.floor(counts.foam * 0.75), revetment: Math.floor(counts.revetment * 0.75), tetrapod: Math.floor(counts.tetrapod * 0.75) }]),

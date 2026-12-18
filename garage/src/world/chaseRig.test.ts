@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Euler, Object3D, Quaternion, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { BLEND, BUMPER, BUMPER_FOV, CHASE, CHASE_FOV, CHASE_PORTRAIT, LAG, SEA, SHAKE, blendOf, bumper, chase, createBumper, createRig, damp, fovAt, headingOf, lagAt, placedFor, seaBias, seaTurn, shakeAt, shakeSize, shortest, type CarMotion, type ChaseRig } from './chaseRig';
+import { BLEND, BUMPER, BUMPER_FOV, CHASE, CHASE_FOV, CHASE_PORTRAIT, LAG, SEA, SHAKE, blendOf, bumper, chase, createBumper, createRig, damp, fovAt, headingOf, lagAt, placedFor, seaEnvelope, seaTurn, seaWeight, shakeAt, shakeSize, shortest, type CarMotion, type ChaseRig } from './chaseRig';
 
 const FRAME = 1 / 60;
 /** A 20° slide: the car's travel, off its nose. */
@@ -95,7 +95,7 @@ describe('the blend toward the direction of travel', () => {
    *  sea bias (SF2) is taken back out, so this measures the blend alone: the bias is its own test below. */
   const sliding = (speed: number) => {
     const rig = settle(car([0, 0, 0], 0, [speed * Math.sin(SLIP), 0, speed * Math.cos(SLIP)]));
-    return deg(yawOf(rig) - seaTurn(rig.yaw, rig.sea));
+    return deg(yawOf(rig) - seaTurn(rig.yaw, rig.bias));
   };
 
   it('follows the nose below 8 m/s, and the travel above 8 m/s by `BLEND.yaw` of the way', () => {
@@ -349,43 +349,143 @@ describe('a car that was put somewhere new', () => {
 describe('the sea bias on the opening view (SF2)', () => {
   const KMH = (kmh: number) => kmh / 3.6;
 
-  it('is all there at rest and below 40 km/h, and gone by 40', () => {
-    expect(seaBias(0, 0)).toBe(1);
-    expect(seaBias(KMH(10), KMH(10))).toBeGreaterThan(0.75);
+  it('follows the speed envelope: all of it at rest, half at 20 km/h, none at 40', () => {
+    expect(seaEnvelope(0)).toBe(1);
+    expect(seaEnvelope(KMH(10))).toBeGreaterThan(0.75);
     // 40 km/h is where it ends, and it ends smoothly: a third of the way up it has already given up two thirds.
-    expect(seaBias(SEA.full, SEA.full)).toBe(0);
-    expect(seaBias(SEA.full * 0.5, SEA.full * 0.5)).toBeCloseTo(0.5, 6);
-    expect(seaBias(SEA.full * 2, SEA.full * 2)).toBe(0);
+    expect(seaEnvelope(SEA.full)).toBe(0);
+    expect(seaEnvelope(SEA.full * 0.5)).toBeCloseTo(0.5, 6);
+    expect(seaEnvelope(SEA.full * 2)).toBe(0);
     // Monotone down the whole way, and never outside 0..1.
     let last = 1.0001;
     for (let kmh = 0; kmh <= 80; kmh += 1) {
-      const bias = seaBias(KMH(kmh), KMH(kmh));
-      expect(bias).toBeLessThanOrEqual(last);
-      expect(bias).toBeGreaterThanOrEqual(0);
-      last = bias;
+      const share = seaEnvelope(KMH(kmh));
+      expect(share).toBeLessThanOrEqual(last);
+      expect(share).toBeGreaterThanOrEqual(0);
+      last = share;
     }
+    // The share the rig eases toward is 1 unless the car is reversing — that is the rig's own state, and the reverse
+    // test below measures it from the pose.
   });
 
-  it('is never there while the car reverses, whatever its speed', () => {
-    expect(seaBias(0, -0.1)).toBe(1); // standing, one frame of creep back: still the view
-    expect(seaBias(2, -2)).toBe(0);
-    expect(seaBias(KMH(30), -KMH(30))).toBe(0);
-    // And a reversing car keeps its camera behind its nose, with no lift, no turn and no drop.
-    const rig = settle(car([0, 0, 0], 0, [0, 0, -8]));
-    expect(rig.sea).toBe(0);
-    about(rig.position, [0, CHASE.up, -CHASE.back]);
-    about(rig.lookAt, [0, CHASE.lift, CHASE.ahead]);
+  it('is 0 at 40 km/h however fast the car got there (SF2fix)', () => {
+    // ONE continuous rig at 60 Hz: 0 → 40 km/h in two seconds, every frame of it, on the road.
+    const dt = 1 / 60;
+    const rig = createRig();
+    const at = new Vector3();
+    const speeds: number[] = [];
+    const biases: number[] = [];
+    for (let n = 0; n <= 120; n++) {
+      const t = n * dt;
+      const speed = (SEA.full * Math.min(t, 2)) / 2;
+      chase(rig, { at, heading: 0, velocity: new Vector3(0, 0, speed) }, dt);
+      speeds.push(speed);
+      biases.push(rig.bias);
+      at.z += speed * dt;
+    }
+    // At 40 km/h: no yaw bias and no lift, to a hundredth of a degree and a centimetre.
+    expect(speeds.at(-1)).toBeCloseTo(SEA.full, 12);
+    expect(Math.abs(deg(seaTurn(rig.yaw, rig.bias)))).toBeLessThanOrEqual(0.05);
+    expect(Math.abs(rig.position.y - CHASE.up)).toBeLessThanOrEqual(0.01);
+    expect(rig.bias).toBe(0);
+    // The old order (the envelope inside the damped target) left 2.3° and 23 cm here.
+    expect(Math.min(...biases)).toBe(0);
+
+    // Then back down to a standstill: the bias comes back, and crossing 40 either way never turns the view more than a
+    // fifth of a degree in one frame.
+    let lastYaw = deg(yawOf(rig));
+    for (let n = 0; n <= 120; n++) {
+      const t = n * dt;
+      const speed = SEA.full * (1 - Math.min(t, 2) / 2);
+      chase(rig, { at, heading: 0, velocity: new Vector3(0, 0, speed) }, dt);
+      const now = deg(yawOf(rig));
+      expect(Math.abs(now - lastYaw)).toBeLessThanOrEqual(0.2);
+      lastYaw = now;
+      at.z += speed * dt;
+    }
+    // At rest again the whole view is back: 5° of turn (item 10) and the lift.
+    expect(deg(yawOf(rig)) - deg(rig.yaw)).toBeCloseTo(deg(seaTurn(rig.yaw, 1)), 6);
+    expect(rig.position.y - CHASE.up).toBeCloseTo(SEA.up, 6);
+  });
+
+  it('takes the bias out at once when the car reverses, monotonically and inside 0.3 s (SF2fix)', () => {
+    // The same rig at rest, the view at its full bias, then R: −2 m/s from the first frame after.
+    const dt = 1 / 60;
+    const rig = settle(car([0, 0, 0], 0), 1);
+    expect(rig.bias).toBeCloseTo(1, 9);
+    let last = rig.bias;
+    let atRest = false;
+    let seconds = 0;
+    let biggestStep = 0;
+    for (let n = 1; n <= 27; n++) {
+      chase(rig, car([0, 0, -2 * n * dt], 0, [0, 0, -2]), dt);
+      seconds = n * dt;
+      // Monotone: it never comes back while the car keeps reversing.
+      expect(rig.bias).toBeLessThanOrEqual(last + 1e-12);
+      biggestStep = Math.max(biggestStep, deg(seaTurn(rig.yaw, last - 0)) - deg(seaTurn(rig.yaw, rig.bias)));
+      last = rig.bias;
+      if (!atRest && rig.bias <= 1e-9) atRest = true;
+      if (atRest) break;
+    }
+    // Gone — not 99 % of it on the first frame (which is what the old reverse target did) and not a step: it ramps.
+    expect(rig.bias).toBeLessThanOrEqual(1e-9);
+    expect(seconds).toBeLessThanOrEqual(0.3);
+    expect(seconds).toBeGreaterThan(0.1);
+    expect(biggestStep).toBeLessThan(1);
+    // And the pose is the plain chase camera again: no lift, no turn, no drop (the lag it hangs back by during a reverse
+    // is the driving camera's own, not the bias's).
+    expect(rig.position.y).toBeCloseTo(CHASE.up, 6);
+    expect(rig.lookAt.y).toBeCloseTo(CHASE.lift, 6);
+    expect(yawOf(rig)).toBeCloseTo(rig.yaw, 9);
+    // Kept reversing: it stays out.
+    for (let n = 0; n < 30; n++) chase(rig, car([0, 0, -1 - 2 * n * dt], 0, [0, 0, -2]), dt);
+    expect(rig.bias).toBe(0);
+  });
+
+  it('does not snap the view when the car is pointed straight inland (SF2fix)', () => {
+    // The bearing opposite the sea is where the clamped turn used to flip sign: 2 × SEA.yaw in one frame. Sweep the whole
+    // compass in 1° steps at rest, the camera's own turn at each heading, and nothing jumps.
+    const dt = 1 / 60;
+    const STEP = (1 * Math.PI) / 180;
+    let [worstTurn, worstFar, worstLook] = [0, 0, 0];
+    let worstAt = 0;
+    let lastLook = null as number | null;
+    for (let deg0 = -180; deg0 <= 180; deg0 += 1) {
+      const heading = (deg0 * Math.PI) / 180;
+      const rig = chase(createRig(), car([0, 0, 0], heading), dt);
+      const turn = seaTurn(heading, 1);
+      const look = Math.atan2(rig.lookAt.x - rig.position.x, rig.lookAt.z - rig.position.z);
+      // The bias's own change a step: at the sea's own bearing it tracks the heading one-for-one (that is the view aiming
+      // at the sea), everywhere else it is a clamped, faded constant. The 16° flip was a step in *this*.
+      const turnStep = Math.abs(deg(turn - seaTurn(heading - STEP, 1)));
+      const far = Math.abs(deg(shortest(heading, SEA.bearing))) >= 30;
+      if (turnStep > worstTurn) [worstTurn, worstAt] = [turnStep, deg0];
+      if (far) worstFar = Math.max(worstFar, turnStep);
+      if (lastLook !== null) worstLook = Math.max(worstLook, Math.abs(deg(shortest(lastLook, look))));
+      lastLook = look;
+    }
+    expect(worstFar, `worst step at ${worstAt}°`).toBeLessThan(0.5);
+    expect(worstTurn).toBeLessThanOrEqual(1.01); // the tracking window aims at the sea, one degree for one
+    expect(worstLook).toBeLessThanOrEqual(2.01); // and the look never turns more than two degrees in a 1° step of the car
+    // The weight is full along the shore, half way round to inland, and gone at the bearing opposite the sea.
+    expect(seaWeight(SEA.bearing)).toBe(1);
+    expect(seaWeight(SEA.bearing + Math.PI / 2)).toBe(1);
+    expect(seaWeight(SEA.bearing + Math.PI)).toBe(0);
+    expect(seaWeight(SEA.bearing - Math.PI)).toBe(0);
+    // Continuous there too: a degree either side of the opposite bearing is a degree of the same small change.
+    const inland = SEA.bearing + Math.PI;
+    expect(Math.abs(seaTurn(inland + 0.02, 1) - seaTurn(inland - 0.02, 1))).toBeLessThan(0.01);
   });
 
   it('lifts the camera and turns it toward the sea, by the shares SEA says', () => {
     const rig = chase(createRig(), car([0, 0, 0], 0), FRAME);
-    expect(rig.sea).toBe(1);
+    expect(rig.bias).toBe(1);
     expect(rig.position.y).toBeCloseTo(CHASE.up + SEA.up, 6);
     expect(SEA.up).toBeGreaterThanOrEqual(0.5);
     expect(SEA.up).toBeLessThanOrEqual(0.8);
-    expect(deg(SEA.yaw)).toBeGreaterThanOrEqual(5);
-    expect(deg(SEA.yaw)).toBeLessThanOrEqual(8);
-    // A car facing +z has the sea on its right here (the bearing is about -96°), so the look swings that way by SEA.yaw.
+    // Item 10: 5° of turn, not 8° — the parked car read as crooked, its tail left of centre while the road vanished right.
+    expect(deg(SEA.yaw)).toBe(5);
+    // A car facing +z has the sea on its right here (the bearing is about −96°), so the look swings that way by SEA.yaw.
     const look = rig.lookAt.clone().sub(rig.position);
     expect(Math.atan2(look.x, look.z)).toBeCloseTo(seaTurn(0, 1), 6);
     expect(seaTurn(0, 1)).toBeCloseTo(-SEA.yaw, 6);

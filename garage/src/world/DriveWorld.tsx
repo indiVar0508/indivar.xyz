@@ -27,7 +27,7 @@ import type { LoadProgress } from './loadProgress';
 import { lampLevel, liveHours, night, nightTier, starLevel, starTarget } from './night';
 import { poleSun } from './components/poleShadow';
 import { contactDarkness, groundingAt } from './components/contactShadow';
-import { DAY_FOG, envKey, presetFor, type FogTier, type SkyPreset } from './sky/presets';
+import { DAY_FOG, envKey, presetFor, sunlightOf, type FogTier, type SkyPreset } from './sky/presets';
 import { envBaker, bakedEnv, type EnvBaker } from './sky/environment';
 import { ProgramInventory } from './programInventory';
 import { CompileWorld } from './CompileWorld';
@@ -426,6 +426,9 @@ function CameraRange({ far }: { far: number }) {
 function Sea({ preset, tier }: { preset: SkyPreset; tier: FogTier }) {
   const { sea } = preset;
   const side = OCEAN_SIZE[tier];
+  // How much of the light on the water is the sun's (SF2fix): the silt at the stones and the lift through a crest are
+  // sunlight, so the night preset — whose key light is the moon — turns them off (sky/presets.ts's sunlightOf).
+  const sunlight = sunlightOf(preset);
   // The foam breaks on the sea face's outer edge (area.json's third line), so the water shader needs that line. The file is
   // read without suspending: before it arrives the water is drawn without foam, and the line is written into the shader's
   // uniforms when it does (Ocean's own effect).
@@ -447,6 +450,7 @@ function Sea({ preset, tier }: { preset: SkyPreset; tier: FogTier }) {
       shore={file?.seaface?.revetment}
       foamColor={sea.foam}
       foamStrength={sea.foamStrength}
+      sunlight={sunlight}
     />
   );
 }
