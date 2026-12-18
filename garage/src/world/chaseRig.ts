@@ -39,6 +39,57 @@ export const SHAKE = { from: 80 / 3.6, full: 200 / 3.6, hz: 26, most: 0.005 } as
  *  between: none below `from`, all of it above `to`. Half way at about 10 m/s. */
 export const BLEND = { yaw: 0.3, from: 8, to: 12 } as const;
 
+/**
+ * The opening view's sea bias (M3 SF2): the sea is the point of this drive and from the car it was a thin band at the top
+ * left, so while the car is slow enough that the view is a view rather than a lane, the camera sits `up` metres higher
+ * (it looks over the sitting wall and down onto the water), turns up to `yaw` radians TOWARD THE SEA and drops its look
+ * target `drop` metres, so the lens looks over the wall rather than at the car's roof. All of it eases out by `full` m/s
+ * (40 km/h) — at speed the camera is the driving camera and nothing else — and eases back in as the car stops.
+ *
+ * The height and the turn are the brief's own 0.5–0.8 m and 5–8°; the drop is the third element of the same pose, and it
+ * is what keeps the car's tail out of the frame's bottom edge once the camera has climbed (SF2's measurement: without it
+ * the car's near-bottom corner sits at NDC y −0.990, about four pixels from clipping, and with it at −0.901).
+ *
+ * `bearing` is the sea's own bearing as this module's yaw (a heading with 0 facing +z). It is the shore normal of the sea
+ * face near the start, about (-0.994, -0.112) — measured from area.json's own revetment line by `swell.test.ts` and
+ * `chaseRig.test.ts`, not chosen by hand: the bay faces roughly west-south-west here, and the road runs north along it.
+ *
+ * `yaw` is 5° (SF2fix: 8° read as a crooked car — its tail sat left of centre while the road vanished to its right; the
+ * lift and the drop are unchanged, they are what gives the sea the frame). `fade` is how far the view can turn from the
+ * sea's own bearing before the turn starts giving up (SF2fix): at the bearing opposite the sea the clamped turn used to
+ * flip sign and snap the view 2 × `yaw` in one frame, so it now fades to nothing as the view faces straight inland.
+ * `reverseSeconds` is how long the bias takes to go when the driver selects R (SF2fix): a ramp, not a step, and short
+ * enough that it is gone before the car has moved a metre.
+ */
+export const SEA = {
+  up: 0.8,
+  yaw: (5 * Math.PI) / 180,
+  drop: 0.5,
+  bearing: Math.atan2(-0.994, -0.112),
+  full: 40 / 3.6,
+  seconds: 0.7,
+  reverseSeconds: 0.25,
+  fade: (120 * Math.PI) / 180,
+} as const;
+
+/**
+ * How much of the turn is still worth having at a view's `yaw`: all of it while the sea's bearing is within `SEA.fade` of
+ * the way the camera looks (so a car along the shore gets the whole turn), and nothing at all as the view comes round to
+ * face straight inland — where the clamped turn's sign flips, and multiplying by this weight is what keeps it continuous.
+ */
+export const seaWeight = (yaw: number): number => {
+  const angle = Math.abs(shortest(yaw, SEA.bearing));
+  if (angle <= SEA.fade) return 1;
+  const x = clamp((angle - SEA.fade) / (Math.PI - SEA.fade), 0, 1);
+  return 1 - x * x * (3 - 2 * x);
+};
+
+/** The turn the sea bias adds to the camera's `yaw` at `bias` (0..1): up to `SEA.yaw` toward the sea's bearing, whichever
+ *  side of the nose it is on — so the view leans seaward whichever way the car is pointed along the shore, and sits still
+ *  when the car already looks at the sea. Weighted by `seaWeight`, so the turn eases to nothing as the view comes round
+ *  to face inland instead of snapping from one side to the other (SF2fix). */
+export const seaTurn = (yaw: number, bias: number): number => clamp(shortest(yaw, SEA.bearing), -SEA.yaw, SEA.yaw) * seaWeight(yaw) * bias;
+
 /** The camera's time constants (s): how quickly its yaw swings round after the car, and its field of view after the speed. */
 export const SWING = 0.3;
 export const WIDEN = 0.6;
@@ -87,6 +138,13 @@ export type ChaseRig = {
   lagTo: number;
   /** The speed along the nose last frame (m/s), for this frame's acceleration. */
   along: number;
+  /** How much of the sea bias the camera has now, and the share it is easing toward (SF2): the pose's own share, 1 while
+   *  the view is the slow view's and 0 while the car reverses; the speed envelope is applied on top of it, to the final
+   *  bias the camera is drawn with (SF2fix), so at 40 km/h it is 0 however fast the car got there. */
+  sea: number;
+  seaTo: number;
+  /** The share of the pose this frame actually uses: `sea` × the speed envelope (`seaEnvelope`). */
+  bias: number;
   /** The rig's own clock (s): the shake's phase, so it is the same at any frame rate. */
   time: number;
   /** The fine shake this frame, in the camera's own frame (m, right and up): the camera adds it, the pose does not
@@ -105,6 +163,9 @@ export const createRig = (): ChaseRig => ({
   lag: 0,
   lagTo: 0,
   along: 0,
+  sea: 0,
+  seaTo: 0,
+  bias: 0,
   time: 0,
   shake: [0, 0],
   position: new Vector3(),
@@ -162,6 +223,19 @@ export const fovAt = (speed: number): number => {
   const x = clamp(speed / CHASE_FOV.full, 0, 1);
   return CHASE_FOV.base + CHASE_FOV.gain * x * x * (3 - 2 * x);
 };
+
+/**
+ * The speed's own share of the sea bias (SF2fix): all of it at rest, eased out by `SEA.full` (40 km/h), none above. It is
+ * applied to the FINAL bias — after the damping — so a car that got to 40 km/h in two seconds has no bias at all, which is
+ * what the opening view promised: the bias is a view at a standstill, not a memory of one.
+ *
+ * A curve rather than a step: smoothstep on the speed, with a zero slope at both ends, so crossing 40 km/h (either way)
+ * changes the camera's yaw by well under a degree in a frame.
+ */
+export function seaEnvelope(speed: number): number {
+  const x = clamp(speed / SEA.full, 0, 1);
+  return 1 - x * x * (3 - 2 * x);
+}
 
 /** How far the camera hangs back this frame (m): the acceleration along the car's nose, over `LAG`, held to `LAG.most`
  *  while it eases in and out over `LAG.seconds`. `along` is this frame's speed along the nose, `before` last frame's. */
@@ -240,13 +314,26 @@ export function chase(rig: ChaseRig, car: CarMotion, dt: number, place: { back: 
   rig.along = along;
   rig.yawTo = target;
   rig.fovTo = fovTo;
-  const [sin, cos] = [Math.sin(rig.yaw), Math.cos(rig.yaw)];
+  // The sea bias (SF2, SF2fix): `sea` is the pose's own eased share — all of it while the car is not reversing, and
+  // ramped to none over `reverseSeconds` when it is, so selecting R takes the view back to the nose without a snap. The
+  // speed envelope is then applied to the FINAL bias, so at 40 km/h there is no yaw and no lift however fast the car got
+  // there: this is the guarantee the old order (envelope into the damped target) could not keep. A car that jumped (a
+  // reset, the start) takes it at once.
+  const reversing = along < -STILL;
+  const seaTo = reversing ? 0 : 1;
+  if (snap) rig.sea = seaTo;
+  else if (seaTo < rig.sea) rig.sea = Math.max(0, rig.sea - dt / SEA.reverseSeconds);
+  else rig.sea = damp(rig.sea, rig.seaTo, seaTo, dt, SEA.seconds);
+  rig.seaTo = seaTo;
+  const bias = (rig.bias = rig.sea * seaEnvelope(speed));
+  const yaw = rig.yaw + seaTurn(rig.yaw, bias);
+  const [sin, cos] = [Math.sin(yaw), Math.cos(yaw)];
   // A few millimetres of shake, in the camera's own frame, none when the car is stopped. ChaseCamera applies it: the
   // rig's own pose stays the one a composition is pinned to.
   rig.shake = shakeAt(speed, rig.time);
   const back = place.back + rig.lag;
-  rig.position.set(car.at.x - back * sin, car.at.y + place.up, car.at.z - back * cos);
-  rig.lookAt.set(car.at.x + place.ahead * sin, car.at.y + place.lift, car.at.z + place.ahead * cos);
+  rig.position.set(car.at.x - back * sin, car.at.y + place.up + SEA.up * bias, car.at.z - back * cos);
+  rig.lookAt.set(car.at.x + place.ahead * sin, car.at.y + place.lift - SEA.drop * bias, car.at.z + place.ahead * cos);
   (rig.at ??= new Vector3()).copy(car.at);
   return rig;
 }

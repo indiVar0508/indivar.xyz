@@ -13,6 +13,7 @@
 // left shoulder, so it front-lights the Art Deco row on the right and Malabar Hill ahead, while the sea on the left is
 // lit from beside — the spec's success picture. It is close to 7° up, warm, and the lamps have just come on.
 import { Color } from 'three';
+import { smoothstep } from '../../math';
 import { LIT_SHARE, nightFactor, PRESET_DARK } from '../night';
 import type { TimeOfDay } from '../ui/Settings';
 import { MUMBAI, skyDirection, sunPosition } from './moon';
@@ -104,6 +105,13 @@ export type SkyPreset = {
    *  glints from). */
   lightDirection: Vec3;
 };
+
+/**
+ * How much of the light on the water is the sun's (SF2fix), 1 by day and 0 at night: the sea's silt at the stones and the
+ * light through a crest are sunlight, and the night preset — whose key light is the moon 11° up — turned them into a khaki
+ * glow beside the stones. Live fades between over the same dusk the lamps come on in.
+ */
+export const sunlightOf = (preset: { dark: number }): number => 1 - smoothstep(0.6, 0.95, preset.dark);
 
 /** Where the golden-hour sun is: 6–8° up at an azimuth of 285°, within the plan's 245–295° sunset range. */
 export const GOLDEN_SUN = { azimuth: 285 * DEG, altitude: 7 * DEG };
