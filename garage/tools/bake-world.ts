@@ -35,7 +35,7 @@ import { contains, coverage, type Point, type Polygon, type Polyline } from './w
 import { AREA, placeOf, projection } from './world/project.ts'
 import { medianPieces, medians } from './world/median.ts'
 import { people, peopleRows, promenadeOf, streetFurniture, streetRows } from './world/people.ts'
-import { roadCoords } from './world/roadFrame.ts'
+import { markingFrame, roadCoords } from './world/roadFrame.ts'
 import { buildRoads } from './world/roads.ts'
 import { DEFAULT_START, findSpawn } from './world/spawn.ts'
 import { TETRAPOD_ARM } from '../src/world/tetrapod.ts'
@@ -111,17 +111,14 @@ const roadMesh = flat(roads.surfaces, ROAD_Y, 'a road surface', where, stOf)
 // Pavements stop at the shore, at the barrier's land face, and at the area's edge (for a kerb that ends under the barrier).
 // The promenade takes over the seaward kerb along the stretch, so no 3 m pavement is laid there.
 const pavement = pavements(face.pavementKerbs, { roads: roads.surfaces, buildings: footprints, shore: [...face.boundary, ...edgeFaces, ...edges], aside: [face.promenadePlan] })
-// The markings' third baked number is the metres inside the marking's own edge (its centreline and half-width from its
-// own vertices), so the shader chips the paint's edge (surfaceMaterial.ts's MARKING_BODY) rather than fading it whole.
+// The markings carry the STRIPE's own frame (roadFrame.ts's markingFrame): the signed metres across its centre and its
+// half-width, so the shader computes the distance to the painted edge per fragment (`half - |t|`) and chips only the edge
+// (surfaceMaterial.ts's MARKING_BODY). The old third number — the distance from the edge, 0 at both edges of a stripe —
+// erased every stripe's interior once it was interpolated across it (C2fix item 2).
 const markingMesh = merge(
   roads.markings.map(({ ring }) => {
-    const places = ring.map((p) => frame(p, ring))
-    const centre = places.reduce((sum, place) => sum + place[1], 0) / places.length
-    const reach = places.reduce((widest, place) => Math.max(widest, Math.abs(place[1] - centre)), 0)
-    return flat([ring], MARKING_Y, 'a lane marking', where, (p) => {
-      const place = frame(p, ring)
-      return [place[0], place[1], Math.max(0, reach - Math.abs(place[1] - centre))]
-    })
+    const marking = markingFrame(ring.map((p) => frame(p, ring)))
+    return flat([ring], MARKING_Y, 'a lane marking', where, (p) => marking(frame(p, ring)))
   }),
 )
 const render: [WorldMesh, Mesh][] = [

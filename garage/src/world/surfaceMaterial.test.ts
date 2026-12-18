@@ -87,6 +87,36 @@ describe('the surface patch', () => {
     expect(MARKING_LOOK.chipDepth[1]).toBeCloseTo(0.15, 6);
   });
 
+  it('computes the paint’s edge distance per fragment from the stripe’s own centre and half-width (C2fix item 2)', () => {
+    // The bake writes the stripe's signed transverse coordinate as vSt.y and its half-width as vSt.z (roadFrame.ts's
+    // markingFrame): the distance to the painted edge is `half - |t|`, the same rule as the carriageway's (RD1 fix 1).
+    expect(SURFACE_GLSL.marking).toContain('float edge = vSt.z - abs(t);');
+    // The old third number was the edge distance itself, 0 at BOTH edges of a rectangular stripe: interpolated across it,
+    // the interior was 0 too, and the chips erased the whole stripe.
+    expect(SURFACE_GLSL.marking).not.toContain('float edge = vSt.z;');
+    // Emulate the shader's edge and chip at the stripe's centre and at its edge: a 25 cm lane line (half 0.125 m).
+    const smoothstep = (a: number, b: number, x: number) => {
+      const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+      return t * t * (3 - 2 * t);
+    };
+    // How much of the paint is chipped away there (1 = gone): the shader's own `chip = chipZone * (1 - smoothstep(...))`,
+    // with the zone at its worst.
+    const chipped = (t: number, half: number, depth: number): number => {
+      const edge = half - Math.abs(t);
+      return 1 - smoothstep(depth - 0.01, depth + 0.01, edge);
+    };
+    // At the stripe's centre there are 12.5 cm of paint inside the edge, so a 5 cm chip does not reach it (and a 15 cm
+    // chip, the worst, is for a wider band: on a 25 cm line it eats the whole width through the chip zone, as it always
+    // meant to).
+    expect(chipped(0, 0.125, 0.05)).toBe(0);
+    // At the painted edge there are none: the chip is whole (the paint is gone, which is what a chip is).
+    expect(chipped(0.125, 0.125, 0.05)).toBe(1);
+    expect(chipped(-0.125, 0.125, 0.03)).toBe(1);
+    // The old bake wrote 0 inside the edge at every vertex of a rectangular stripe, so the whole interior interpolated 0
+    // inside and chipped away; with the fixed bake the centre of the same stripe is a full half-width inside.
+    expect(1 - smoothstep(0.05 - 0.01, 0.05 + 0.01, 0.125)).toBe(0);
+  });
+
   it('lifts the unlit pavement at night from the shared uNight uniform', () => {
     // The lift is the shader's own constants, at the night preset's exposure, toward display #242735.
     const lift = CONCRETE_LOOK.nightLift.map((value) => Number(value.toFixed(4))).join(', ');

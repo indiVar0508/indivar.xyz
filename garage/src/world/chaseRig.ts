@@ -251,12 +251,20 @@ export const shakeSize = (speed: number): number => {
 };
 
 /** The shake at `speed` (m/s) and `time` (s), as the camera's own offset in x and y (m): none below 80 km/h, up to a
- *  few millimetres at 200, and smoothed noise rather than a jitter, so it reads as the road's surface, not as a fault. */
-export function shakeAt(speed: number, time: number): [number, number] {
+ *  few millimetres at 200, and smoothed noise rather than a jitter, so it reads as the road's surface, not as a fault.
+ *  Written into `out` (the rig's own tuple), so a frame of driving allocates nothing; it is returned for a caller that has
+ *  no tuple of its own. */
+export function shakeAt(speed: number, time: number, out: [number, number] = [0, 0]): [number, number] {
   const size = shakeSize(speed);
-  if (!(size > 0)) return [0, 0];
+  if (!(size > 0)) {
+    out[0] = 0;
+    out[1] = 0;
+    return out;
+  }
   const phase = time * SHAKE.hz;
-  return [size * smoothNoise(phase), size * smoothNoise(phase + 41.7)];
+  out[0] = size * smoothNoise(phase);
+  out[1] = size * smoothNoise(phase + 41.7);
+  return out;
 }
 
 /** Smoothed value noise in -1..1: a hash at each whole step, eased between them. */
@@ -330,7 +338,7 @@ export function chase(rig: ChaseRig, car: CarMotion, dt: number, place: { back: 
   const [sin, cos] = [Math.sin(yaw), Math.cos(yaw)];
   // A few millimetres of shake, in the camera's own frame, none when the car is stopped. ChaseCamera applies it: the
   // rig's own pose stays the one a composition is pinned to.
-  rig.shake = shakeAt(speed, rig.time);
+  shakeAt(speed, rig.time, rig.shake);
   const back = place.back + rig.lag;
   rig.position.set(car.at.x - back * sin, car.at.y + place.up + SEA.up * bias, car.at.z - back * cos);
   rig.lookAt.set(car.at.x + place.ahead * sin, car.at.y + place.lift - SEA.drop * bias, car.at.z + place.ahead * cos);

@@ -28,6 +28,8 @@ interface Built {
   positions: Float32Array;
   st: Float32Array;
   indices: Uint32Array;
+  /** The tile's paint: the stripe's own signed coordinate (`st[1]`) and half-width (`st[2]`), and its triangles. */
+  marking?: { st: Float32Array; indices: Uint32Array };
 }
 
 let tiles: Built[] = [];
@@ -39,16 +41,25 @@ beforeAll(async () => {
     TILES.map(async (name): Promise<Built | null> => {
       const document: Document = await io.readBinary(new Uint8Array(readPacked(resolve(DIR, 'tiles', `${name}.glb`))));
       const mesh = document.getRoot().listMeshes().find((m) => m.getName() === 'road');
-      // A tile of open sea (or of the promenade alone) has no road of its own.
-      if (!mesh) return null;
-      const primitive = mesh.listPrimitives()[0]!;
-      const st = primitive.getAttribute('_ST');
-      expect(st, `${name}'s road carries its own metres`).toBeTruthy();
+      const paint = document.getRoot().listMeshes().find((m) => m.getName() === 'marking');
+      // A tile of open sea (or of the promenade alone) has neither a road nor its paint.
+      if (!mesh && !paint) return null;
+      const primitive = mesh?.listPrimitives()[0];
+      const markingPrimitive = paint?.listPrimitives()[0];
+      const st = primitive?.getAttribute('_ST');
+      if (mesh) expect(st, `${name}'s road carries its own metres`).toBeTruthy();
+      const marking = markingPrimitive
+        ? {
+            st: markingPrimitive.getAttribute('_ST')!.getArray()!.slice() as Float32Array,
+            indices: markingPrimitive.getIndices()!.getArray()!.slice() as Uint32Array,
+          }
+        : undefined;
       return {
         name,
-        positions: primitive.getAttribute('POSITION')!.getArray()!.slice() as Float32Array,
-        st: st!.getArray()!.slice() as Float32Array,
-        indices: primitive.getIndices()!.getArray()!.slice() as Uint32Array,
+        positions: (primitive?.getAttribute('POSITION')!.getArray()!.slice() ?? new Float32Array()) as Float32Array,
+        st: (st?.getArray()!.slice() ?? new Float32Array()) as Float32Array,
+        indices: (primitive?.getIndices()!.getArray()!.slice() ?? new Uint32Array()) as Uint32Array,
+        marking,
       };
     }),
   );
@@ -158,5 +169,65 @@ describe('the opening carriageway’s baked coordinates', () => {
     }
     console.log(`${checked} carriageway edges under 6 m checked; the worst overshoot is ${worst.jump.toFixed(2)} m on a ${worst.edge.toFixed(2)} m edge (${worst.at})`);
     expect(checked).toBeGreaterThan(40);
+  });
+});
+
+// C2fix item 2: the paint's baked frame. The third number is the STRIPE's half-width and the second the signed metres
+// across its centre, so the shader's `half - |t|` (src/world/surfaceMaterial.ts's MARKING_BODY) is the distance to the
+// painted edge per fragment. The old third number was the distance from the edge, 0 at BOTH edges of a rectangular stripe:
+// its interior interpolated to 0 and the chips erased it.
+describe('the paint’s own baked frame (C2fix item 2)', () => {
+  it('keeps the interior of every stripe: no marking triangle is 0 at all three corners', () => {
+    let triangles = 0;
+    let flat = 0;
+    for (const tile of tiles) {
+      const marking = tile.marking;
+      if (!marking) continue;
+      for (let k = 0; k + 2 < marking.indices.length; k += 3) {
+        const corners = [marking.indices[k]!, marking.indices[k + 1]!, marking.indices[k + 2]!].map((v) => marking.st[v * 3 + 2]!);
+        triangles++;
+        // The old bake wrote `reach - |t - centre|`: 0 at every corner of a quad, so the interpolated interior was 0 too.
+        if (corners.every((edge) => edge < 0.001)) flat++;
+      }
+    }
+    console.log(`${flat} of ${triangles} marking triangles have all three edge values below 1 mm`);
+    expect(triangles).toBeGreaterThan(1000);
+    expect(flat).toBe(0);
+  });
+
+  it('bakes the stripe’s half-width as the third number and its signed coordinate across as the second', () => {
+    let vertices = 0;
+    let worstOutside = 0;
+    const reached = new Map<number, number>();
+    for (const tile of tiles) {
+      const marking = tile.marking;
+      if (!marking) continue;
+      const count = marking.st.length / 3;
+      for (let v = 0; v < count; v++) {
+        const across = marking.st[v * 3 + 1]!;
+        const half = marking.st[v * 3 + 2]!;
+        vertices++;
+        // Never zero (a zero would be the old folded distance). Most are lane stripes, 3-25 cm half-wide; the widest are
+        // painted areas (a crossing, a hatch) at about 4 m, whose chips are at their outline.
+        expect(half).toBeGreaterThan(0);
+        expect(half).toBeLessThanOrEqual(6);
+        worstOutside = Math.max(worstOutside, Math.abs(across) - half);
+      }
+      // Each stripe's vertices reach its own half-width on both sides (it is the max |t - centre| the bake measured), so a
+      // stripe's centre is between its two painted edges: interpolating the paint's `t` across it runs -half to +half.
+      for (let v = 0; v < count; v++) {
+        const half = marking.st[v * 3 + 2]!;
+        const reach = Math.abs(marking.st[v * 3 + 1]!) / half;
+        const group = reached.get(Number(half.toFixed(3)));
+        reached.set(Number(half.toFixed(3)), Math.max(group ?? 0, reach));
+      }
+    }
+    const reaches = [...reached.values()];
+    console.log(`${vertices} marking vertices; the furthest outside its half-width is ${worstOutside.toFixed(4)} m; ${reaches.length} half-widths, each stripe's vertices reaching ${Math.min(...reaches).toFixed(4)}-${Math.max(...reaches).toFixed(4)} of its own half-width`);
+    expect(vertices).toBeGreaterThan(1000);
+    // The signed coordinate never leaves the stripe — and every stripe's vertices do reach its half-width on both sides.
+    expect(worstOutside).toBeLessThan(0.01);
+    expect(Math.min(...reaches)).toBeGreaterThan(0.99);
+    expect(Math.max(...reaches)).toBeLessThanOrEqual(1 + 1e-6);
   });
 });

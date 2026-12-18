@@ -3,9 +3,10 @@
 import { useFrame } from '@react-three/fiber';
 import { useAfterPhysicsStep, useBeforePhysicsStep, useRapier, type RapierRigidBody } from '@react-three/rapier';
 import { useEffect, useMemo, useRef, type RefObject } from 'react';
-import { DynamicDrawUsage, InstancedBufferAttribute, InstancedMesh, MeshBasicMaterial, MeshLambertMaterial, PlaneGeometry, ShaderChunk, type BufferGeometry } from 'three';
+import { DynamicDrawUsage, InstancedBufferAttribute, InstancedMesh, MeshBasicMaterial, MeshLambertMaterial, PlaneGeometry, type BufferGeometry } from 'three';
 import { QA } from '../../qa';
 import { useArea } from '../Area';
+import { patchInstancedLambert } from '../instancedLambert';
 import type { CarHandle } from '../Car';
 import { STEP } from '../carPhysics';
 import { TRAFFIC_GROUPS } from '../groups';
@@ -233,20 +234,10 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
   const { world, rapier } = useRapier();
   const { area } = useArea();
   const parts = useMemo(() => {
-    const body = new MeshLambertMaterial({
-      vertexColors: true,
-    });
     // The instance's paint is applied only where a vertex is paintable: glass, plates, lamps and bumpers are baked, so a
-    // red car does not come with red glass. It is still the one shared Lambert program.
-    // three's own colour chunk multiplies every vertex by the instance colour; this one multiplies only the paintable ones.
-    // three's own colour chunk multiplies every vertex by the instance colour; this one only the paintable ones.
-    const colourChunk = ShaderChunk.color_vertex.replace('vColor.rgb *= instanceColor.rgb;', 'vColor.rgb *= mix( vec3( 1.0 ), instanceColor.rgb, vPaint );');
-    body.onBeforeCompile = (shader) => {
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute float paint;\nvarying float vPaint;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPaint = paint;')
-        .replace('#include <color_vertex>', colourChunk);
-    };
+    // red car does not come with red glass. The patch is the world's one instanced-Lambert program (instancedLambert.ts):
+    // the stone, the tanks and the median take the same one, so this material adds no program of its own.
+    const body = patchInstancedLambert(new MeshLambertMaterial({ vertexColors: true }));
     // Pulled toward the eye a little, so a lit strip over the bus's glass doesn't fight it.
     const glow = new MeshBasicMaterial({ fog: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
     const models = Object.fromEntries(MODEL_NAMES.map((name) => [name, instanced(buildGeometry(name), body)])) as Record<ModelName, InstancedMesh>;

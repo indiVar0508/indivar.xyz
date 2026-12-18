@@ -28,6 +28,7 @@ import { Box3, BufferGeometry, Color, InstancedBufferAttribute, InstancedMesh, M
 import { useCutoff } from './Cutoffs'
 import { awayAt, boundsAt, boundsDistance, boundsOf, frameView, haze, type Bounds, type View } from './haze'
 import { night } from './night'
+import { patchInstancedLambert } from './instancedLambert'
 import { PERSON, STREET, TILE } from './format'
 import { figureParts, FIGURE_HEIGHT, furnitureParts, STRIDE, type FigureParts } from './peopleFigure'
 
@@ -192,11 +193,11 @@ export function peopleGeometries() {
   return geometries
 }
 
-/** The crowd's one material: the traffic's own instanced Lambert (vertex coloured, per-instance colour), named for the
- *  composition pass. Shared by every block, every pose and the furniture, as the tetrapods' stone is. */
+/** The crowd's one material: the traffic's own instanced Lambert (vertex coloured, per-instance colour, the shared program
+ *  of instancedLambert.ts), named for the composition pass. Shared by every block, every pose and the furniture, as the tetrapods' stone is. */
 let peopleMaterial: MeshLambertMaterial | null = null
 export function crowdMaterial(): MeshLambertMaterial {
-  peopleMaterial ??= new MeshLambertMaterial({ name: 'people', vertexColors: true })
+  peopleMaterial ??= patchInstancedLambert(new MeshLambertMaterial({ name: 'people', vertexColors: true }))
   return peopleMaterial
 }
 

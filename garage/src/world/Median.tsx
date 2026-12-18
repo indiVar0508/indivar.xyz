@@ -18,6 +18,7 @@ import { useLayoutEffect, useMemo } from 'react';
 import { useCutoff } from './Cutoffs';
 import { MEDIAN, medianAt, TILE } from './format';
 import { awayAt, boundsAt, boundsOf, frameView, haze, type Bounds } from './haze';
+import { patchInstancedLambert } from './instancedLambert';
 import { BOUGAINVILLEA, FOLIAGE, colourOf, flowerColour, hash, kerbPaint, treeColours } from './medianLook';
 import { ashokaGeometry, flowerGeometry, kerbGeometry, palmGeometry, shrubGeometry } from './medianShapes';
 
@@ -61,7 +62,7 @@ export function Median({ pieces }: { pieces: number[] }) {
   const parts = useMemo(() => {
     // The traffic's own material settings, so the median links no program of its own: instanced, vertex-coloured (its
     // geometries carry a white `color` attribute, which the per-instance colour then multiplies).
-    const material = new MeshLambertMaterial({ vertexColors: true });
+    const material = patchInstancedLambert(new MeshLambertMaterial({ vertexColors: true }));
     const white = (geometry: BufferGeometry): BufferGeometry => {
       const count = geometry.attributes.position.count;
       geometry.setAttribute('color', new Float32BufferAttribute(new Float32Array(count * 3).fill(1), 3));

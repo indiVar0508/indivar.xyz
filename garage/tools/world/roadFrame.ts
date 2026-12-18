@@ -27,6 +27,18 @@ import { contains, type Point, type Polygon, type Polyline } from './polygon.ts'
 /** A carriageway (or marking) vertex's place: metres along the way, metres across from its centreline, half its width. */
 export type RoadPlace = [s: number, t: number, half: number]
 
+/** A marking's own frame, from the stripe's vertices' places: `t` becomes the signed metres across the STRIPE's centre and
+ *  the third number the stripe's half-width, so the shader computes the edge distance per fragment as `half - |t|` — RD1's
+ *  rule for the carriageway, applied to the paint (C2fix item 2). The third number used to be the UNSIGNED distance from
+ *  the marking's edge, which is 0 at BOTH edges of a rectangular stripe: its interior then interpolated to 0 too and the
+ *  chips erased it (49 089 of the committed 64 402 marking triangles were all-zero). */
+export function markingFrame(places: readonly RoadPlace[]): (place: RoadPlace) => RoadPlace {
+  if (places.length === 0) return (place) => place;
+  const centre = places.reduce((sum, place) => sum + place[1], 0) / places.length;
+  const half = Math.max(1e-3, places.reduce((widest, place) => Math.max(widest, Math.abs(place[1] - centre)), 0));
+  return ([s, t]) => [s, t - centre, half];
+}
+
 const CELL = 16 // m: the grid segments are indexed on
 const RINGS = 4 // how far out from a vertex's cell the nearest segment is looked for
 const SAMPLE = 2 // m between the samples that decide which way a polygon is a strip of

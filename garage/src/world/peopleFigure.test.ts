@@ -9,6 +9,7 @@ import { ashokaGeometry, flowerGeometry, kerbGeometry, palmGeometry, shrubGeomet
 import { BOUGAINVILLEA, FOLIAGE } from './medianLook'
 import { MEDIAN, medianAt } from './format'
 import { SHRUB_SINK, shrubPlacement } from './Median'
+import { INSTANCED_LAMBERT_KEY } from './instancedLambert'
 
 const triangles = (geometry: BufferGeometry): number => (geometry.index ? geometry.index.count : geometry.getAttribute('position').count) / 3
 const bounds = (geometry: BufferGeometry) => {
@@ -242,5 +243,13 @@ describe('releasePeopleModels', () => {
     // Nothing is lost: the next world's renderer uploads the same arrays again.
     expect(peopleGeometries().poses[1]!.top.getAttribute('position').count).toBeGreaterThan(0)
     expect(crowdMaterial().vertexColors).toBe(true)
+  })
+})
+
+describe('the crowd material', () => {
+  // The traffic, tanks, stone and median share one instanced Lambert program through a fixed cache key; a crowd material
+  // without it is keyed by its own (absent) patch and links a 26th program.
+  it('links the shared instanced Lambert program', () => {
+    expect(crowdMaterial().customProgramCacheKey()).toBe(INSTANCED_LAMBERT_KEY)
   })
 })

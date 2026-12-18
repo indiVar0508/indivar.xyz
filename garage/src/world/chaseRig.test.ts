@@ -250,6 +250,30 @@ describe('the camera at speed (RD1)', () => {
     expect(shakeAt(60, clock(30))).toEqual(shakeAt(60, clock(30)));
   });
 
+  it('writes the shake into the rig’s own tuple: a frame of driving allocates no array (C2fix item 4)', () => {
+    const rig = settle(car([0, 0, 0], 0, [0, 0, 40]));
+    const own = rig.shake;
+    // One tuple, from the first frame on: `chase` writes the shake into it instead of making a new one a frame.
+    for (let n = 0; n < 60; n++) {
+      chase(rig, car([0, 0, n * 0.7], 0, [0, 0, 40]), FRAME);
+      expect(rig.shake).toBe(own);
+    }
+    // And the values really do move frame to frame (it is the same tuple, not a frozen one).
+    const seen = new Set<string>();
+    for (let n = 0; n < 10; n++) {
+      chase(rig, car([0, 0, n], 0, [0, 0, 40]), FRAME);
+      seen.add(`${rig.shake[0]},${rig.shake[1]}`);
+    }
+    expect(seen.size).toBeGreaterThan(1);
+    // shakeAt writes into a tuple it is given, and its default keeps a caller with none of its own able to read one.
+    const out: [number, number] = [9, 9];
+    expect(shakeAt(0, 1.5, out)).toBe(out);
+    expect(out).toEqual([0, 0]);
+    const fast = shakeAt(200 / 3.6, 1.5);
+    expect(fast).toHaveLength(2);
+    expect(fast).not.toBe(shakeAt(200 / 3.6, 1.5));
+  });
+
   it('leaves the opening view’s lens and lag as they were: no lag, no shake, runek’s 60°', () => {
     const rig = chase(createRig(), car([0, 0, 0], 0), FRAME);
     expect([rig.fov, rig.lag]).toEqual([CHASE_FOV.base, 0]);

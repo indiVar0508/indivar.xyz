@@ -177,13 +177,17 @@ const CONCRETE_BODY = /* glsl */ `
 `;
 
 // Worn paint: faded a little along its length, never pure white (the material's own colour), and its edge lost in irregular
-// 3-15 cm chips (RD1 fix 12): the baked third number is the metres inside the marking's own edge, so a chip is a bite out
-// of the edge, not a translucent wash. Eight hashes at worst.
+// 3-15 cm chips (RD1 fix 12): the bake writes the STRIPE's own signed transverse coordinate and half-width, so the edge
+// distance `half - |t|` is computed per fragment — a chip is a bite out of the edge, not the whole stripe (C2fix item 2;
+// the old unsigned third number was 0 at both edges of a rectangle, so the interpolation erased its interior). Eight
+// hashes at worst.
 const MARKING_BODY = /* glsl */ `
   {
     float s = vSt.x;
     float t = vSt.y;
-    float edge = vSt.z;
+    // Metres inside the painted edge: the stripe's own half-width less the distance from its centre (roadFrame.ts's
+    // markingFrame), per fragment — a quad's four vertices are its edges, and its interior is a full half-width of paint.
+    float edge = vSt.z - abs(t);
     // Where the paint has chipped away: about a tenth of its length, in runs a few metres long.
     float along = stNoise(vec2(s * 0.45, t * 3.0));
     float chipZone = smoothstep(0.76, 0.88, along);

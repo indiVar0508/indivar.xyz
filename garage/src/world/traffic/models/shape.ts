@@ -140,10 +140,12 @@ function coloured(g: BufferGeometry, paint: Paint, yFrom: number, yTo: number): 
   }
   g.setAttribute('color', new BufferAttribute(colours, 3));
   // The instance's colour multiplies only the vertices that are pure white: glass, plates, lamps and bumpers are baked and
-  // must not be tinted by a private car's paint (Traffic.tsx's Lambert material reads this).
+  // must not be tinted by a private car's paint (instancedLambert.ts reads this). The flag is `unpaint` — 1 where the
+  // instance colour must NOT be applied — so a geometry without the attribute (the stone, the tanks, the median) reads 0
+  // and takes the full instance colour.
   const flags = new Float32Array(count);
-  for (let i = 0; i < count; i++) flags[i] = colours[i * 3]! > 0.999 && colours[i * 3 + 1]! > 0.999 && colours[i * 3 + 2]! > 0.999 ? 1 : 0;
-  g.setAttribute('paint', new BufferAttribute(flags, 1));
+  for (let i = 0; i < count; i++) flags[i] = colours[i * 3]! > 0.999 && colours[i * 3 + 1]! > 0.999 && colours[i * 3 + 2]! > 0.999 ? 0 : 1;
+  g.setAttribute('unpaint', new BufferAttribute(flags, 1));
   return g;
 }
 
