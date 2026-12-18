@@ -2,7 +2,7 @@
 // from its kind's envelope; when a slot changes model (a double-decker where a single-decker was, a taxi where either
 // was) this resizes the one collider it has. The vertical placement must go through the *parent*: the body is the
 // frame the model is drawn in, and a collider whose translation is set outright keeps a stale world height.
-import { MODEL_SIZE, type ModelName } from './sizes';
+import { MODEL_SIZE, type ModelName } from './sizes.ts';
 
 /** The part of a Rapier collider this touches (the page's collider and a test's both have it). */
 export type Fittable = {

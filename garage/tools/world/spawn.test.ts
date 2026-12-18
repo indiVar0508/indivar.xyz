@@ -130,20 +130,21 @@ describe('the start\'s lane', () => {
     const measured = { halfWidth: 4, oneWay: true, lanesForward: 3, lanesBackward: 0 }
     const outer = findSpawn(osm, proj, { way: START_WAY, at: SPAWN_IN, lane: 'outer' }, measured)
     const inner = findSpawn(osm, proj, { way: START_WAY, at: SPAWN_IN, lane: 'inner' }, measured)
-    // A 4.0 m half-width draws three lanes in to 2.45 m each (the traffic's laneLayout), not the snapshot's LANE_WIDTH.
-    expect(outer.offset).toBeCloseTo(2.45, 9)
-    expect(inner.offset).toBeCloseTo(-2.45, 9)
+    // A 4.0 m half-width draws three lanes in to 2.39 m each (the traffic's laneLayout, with the widest bus now its real
+    // 2.62 m — half a bus plus the kerb margin off the carriageway), not the snapshot's LANE_WIDTH.
+    expect(outer.offset).toBeCloseTo(2.39, 9)
+    expect(inner.offset).toBeCloseTo(-2.39, 9)
     expect(outer.offset).toBeLessThan(LANE_WIDTH)
   })
 
   it('drops a lane when the measured carriageway is too narrow, as the traffic does', () => {
     const line = north()
     const osm = withTags({ lanes: '3' }, line)
-    // 3.0 m half-width: the traffic's layout keeps two lanes 2.9 m apart, and the outer one is 1.45 m out.
+    // 3.0 m half-width: the traffic's layout keeps two lanes 2.78 m apart, and the outer one is 1.39 m out.
     const outer = findSpawn(osm, proj, { way: START_WAY, at: SPAWN_IN, lane: 'outer' }, { halfWidth: 3, oneWay: true, lanesForward: 3, lanesBackward: 0 })
     const inner = findSpawn(osm, proj, { way: START_WAY, at: SPAWN_IN, lane: 'inner' }, { halfWidth: 3, oneWay: true, lanesForward: 3, lanesBackward: 0 })
-    expect(outer.offset).toBeCloseTo(1.45, 9)
-    expect(inner.offset).toBeCloseTo(-1.45, 9)
+    expect(outer.offset).toBeCloseTo(1.39, 9)
+    expect(inner.offset).toBeCloseTo(-1.39, 9)
   })
 
   it('starts anywhere along a way, in either lane', () => {

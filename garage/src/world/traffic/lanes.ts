@@ -4,7 +4,7 @@
 // a short connector lane (a quadratic Bezier, tangent to both), so vehicles never jump at a junction. Lanes never
 // connect against a one-way road and never U-turn unless the junction is a dead end.
 import { ROAD_CLASSES } from '../format.ts';
-import { HALF_BUS } from './sizes';
+import { HALF_BUS } from './sizes.ts';
 
 /** The width of one lane, in metres. */
 export const LANE_WIDTH = 3.2;

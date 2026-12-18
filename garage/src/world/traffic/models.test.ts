@@ -61,16 +61,13 @@ describe('the procedural vehicle models', () => {
     }
   });
 
-  it.each(names)('%s: has a far model of the same silhouette within %i triangles', (name) => {
-    const near = boxOf(buildGeometry(name));
+  it.each(names)('%s: has a far model within %i triangles, on the road', (name) => {
+    // The silhouette itself is compared as projected front and side masks in models.shape.test.ts (IoU >= 0.85), which
+    // is what a bounding box cannot say: TR1's box test passed while the far models had lost the bus's glazing.
     const far = buildFarGeometry(name);
     expect(triangles(far)).toBeGreaterThan(20);
     expect(triangles(far)).toBeLessThanOrEqual(FAR_TRIANGLE_LIMIT);
-    const small = boxOf(far);
-    expect(Math.abs(small.length - near.length)).toBeLessThan(0.15);
-    expect(Math.abs(small.height - near.height)).toBeLessThan(0.15);
-    expect(Math.abs(small.width - near.width)).toBeLessThan(0.25);
-    expect(Math.abs(small.floor)).toBeLessThan(0.01);
+    expect(Math.abs(boxOf(far).floor)).toBeLessThan(0.01);
   });
 
   it('has the proportions of its kind', () => {

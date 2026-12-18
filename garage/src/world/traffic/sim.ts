@@ -4,9 +4,9 @@
 // the connectors, and vehicles merging into one lane see each other ordered by distance to the merge. One step is
 // O(N) after a per-lane ordering.
 import { forward, ROAD_CLASSES } from '../format';
-import { CURVE_DECEL, pointAt, type Lane, type LaneGraph } from './lanes';
-import { mulberry32 } from './random';
-import { MODEL_SIZE, modelOf, SIZE } from './sizes';
+import { CURVE_DECEL, pointAt, type Lane, type LaneGraph } from './lanes.ts';
+import { mulberry32 } from './random.ts';
+import { MODEL_SIZE, modelOf, SIZE } from './sizes.ts';
 
 /** The kinds of traffic vehicle. */
 export type VehicleKind = 'taxi' | 'bus' | 'car';

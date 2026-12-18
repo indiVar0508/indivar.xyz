@@ -2,7 +2,7 @@
   "version": 6,
   "tile": 256,
   "bounds": {"minX":-1211.43,"maxX":1211.43,"minZ":-2047.83,"maxZ":2047.79},
-  "spawn": {"position":[258.577,0.5,446.598],"heading":-0.112},
+  "spawn": {"position":[258.637,0.5,446.605],"heading":-0.112},
   "credit": "© OpenStreetMap contributors",
   "seaface": {
     "kerb": [
