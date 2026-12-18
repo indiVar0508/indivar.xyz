@@ -36,6 +36,24 @@ const DRAWN: readonly Drawn[] = ['kerb', 'foliage', 'foliage', 'foliage', 'palm'
 const KERB_HEIGHT = 0.18;
 /** A tree's own height (m) as its geometry is built: the instance's scale is the baked height over this. */
 const TREE_BUILT = { palm: 4.9, ashoka: 4.4 } as const;
+/** How far a shrub's base is sunk into the bed (m): its lobes' own rim would otherwise be a flat line on the bed, and the
+ *  bed's own top is not quite level. Within the ±2 cm a base is held to (PE1fix 4). */
+export const SHRUB_SINK = 0.015;
+
+/**
+ * How a shrub's own lobes sit on the bed (PE1fix 4). The geometry is built one unit tall with its base on y = 0
+ * (medianShapes.ts's shrubGeometry), so an instance's vertical scale is the shrub's height in metres and its origin is the
+ * ground. The review found every base 21-68 cm over the bed: the origin was placed at half the height, which is where a
+ * geometry centred on itself would go — this one is not. The flowers ride on the same instance (they are in the same unit
+ * space, above the crown), so they take the same place, with no extra lift of their own.
+ */
+export function shrubPlacement(piece: { x: number; z: number; kind: number; width: number; length: number }, index: number, flowers = false): { width: number; height: number; length: number; y: number } {
+  const seed = piece.x * 0.37 + piece.z * 0.61 + index * 0.017;
+  const tall = piece.kind === 2 ? FOLIAGE.shrub : 1;
+  const height = (FOLIAGE.height[0] + (FOLIAGE.height[1] - FOLIAGE.height[0]) * hash(seed * 5.9)) * tall;
+  const squash = 0.9 + 0.2 * hash(seed * 7.3);
+  return { width: piece.width * (flowers ? 1.04 : 1), height: height * squash, length: piece.length * (flowers ? 1.04 : 1), y: -SHRUB_SINK };
+}
 
 /** The planted median of the area's pieces (`area.json`'s `median`, MEDIAN numbers each), or nothing if it has none. */
 export function Median({ pieces }: { pieces: number[] }) {
@@ -109,16 +127,12 @@ export function Median({ pieces }: { pieces: number[] }) {
           const shade = 0.88 + 0.24 * hash(piece.x * 3.3 + piece.z * 4.1);
           mesh.instanceColor!.setXYZ(n, shade, shade, shade);
         } else {
-          // A shrub: three overlapping lobes, its own height and squash, sunk a few centimetres into the bed so the tops are
-          // uneven and no flat rim shows. A shrub piece (kind 2) is a size up; a bougainvillea (kind 3) is the same mass in
-          // the bougainvillea's own greens, with its flowers over it.
-          const seed = piece.x * 0.37 + piece.z * 0.61 + index * 0.017;
-          const tall = piece.kind === 2 ? FOLIAGE.shrub : 1;
-          const height = (FOLIAGE.height[0] + (FOLIAGE.height[1] - FOLIAGE.height[0]) * hash(seed * 5.9)) * tall;
-          const squash = 0.9 + 0.2 * hash(seed * 7.3);
-          const lift = flowers ? height * 0.03 : 0;
-          scale.set(piece.width * (flowers ? 1.04 : 1), height * squash, piece.length * (flowers ? 1.04 : 1));
-          matrix.makeRotationY(piece.yaw).scale(scale).setPosition(piece.x, (height * squash) / 2 - 0.06 + lift, piece.z);
+          // A shrub: three overlapping lobes, its own height and squash, its base on the bed (shrubPlacement). A shrub piece
+          // (kind 2) is a size up; a bougainvillea (kind 3) is the same mass in the bougainvillea's own greens, with its
+          // five flower lobes over it.
+          const place = shrubPlacement(piece, index, flowers);
+          scale.set(place.width, place.height, place.length);
+          matrix.makeRotationY(piece.yaw).scale(scale).setPosition(piece.x, place.y, piece.z);
           const colour = flowers ? flowerColour(piece, index) : colourOf(piece, index);
           mesh.instanceColor!.setXYZ(n, colour.r, colour.g, colour.b);
         }

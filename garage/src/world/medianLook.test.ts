@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { BOUGAINVILLEA, FOLIAGE, KERB_PAINT, KERB_STEP, TREE, colourOf, flowerColour, hash, kerbPaint, treeColours } from './medianLook';
 
 const hex = (colour: number | Color): string => `#${(typeof colour === 'number' ? new Color(colour) : colour).getHexString()}`;
-const NAMES = ['#2f4630', '#3f5533', '#4f6437', '#5a6d3c'];
+const NAMES = ['#31532a', '#47752f', '#68933c', '#91ac48'];
 
 /** How much a colour was scaled from `base` (its channels' median ratio), or null if its channels disagree (not `base`). */
 function scale(base: Color, colour: Color): number | null {
@@ -39,6 +39,36 @@ describe('the median’s foliage', () => {
     expect(FOLIAGE.top).toBeGreaterThan(1.05);
     expect(FOLIAGE.mottle).toBeGreaterThan(0);
     expect(FOLIAGE.mottle).toBeLessThan(0.2);
+  });
+
+  // PE1fix look 1: the bed lost its hierarchy — four greens within a few percent of each other read as one flat dark green.
+  // They now run from a hedge's #31532a to a sunlit #91ac48, a vertex ramp of 0.55 to 1.45, and each planting group keeps
+  // its green for 3-6 m so the bed has rhythm.
+  it('spreads its greens from the hedge’s shade to a sunlit one, with a group’s rhythm', () => {
+    const luma = (hex: number): number => {
+      const colour = new Color(hex);
+      return 0.2126 * colour.r + 0.7152 * colour.g + 0.0722 * colour.b;
+    };
+    const values = FOLIAGE.greens.map(luma).sort((a, b) => a - b);
+    console.log(`foliage luminance: ${values.map((v) => v.toFixed(3)).join(', ')} (brightest/darkest ${(values[values.length - 1]! / values[0]!).toFixed(1)}×)`);
+    expect(values[values.length - 1]! / values[0]!, 'the brightest green against the darkest').toBeGreaterThan(2.2);
+    // The vertex ramp the lobes carry: 0.55 under the leaves to 1.45 on an exposed top.
+    expect(FOLIAGE.base).toBeCloseTo(0.55, 6);
+    expect(FOLIAGE.top).toBeCloseTo(1.45, 6);
+    // A strip of clusters 1.2 m apart: the runs of one green along it are the planting groups, 3-6 m long.
+    const names: string[] = [];
+    for (let k = 0; k < 160; k++) names.push(baseOf(NAMES, colourOf({ x: 240, z: -k * 1.2, kind: 1, width: 1.6, length: 1.2 }, k))!);
+    const runs: number[] = [];
+    for (let i = 0; i < names.length; i++) {
+      if (i === 0 || names[i] !== names[i - 1]) runs.push(0);
+      runs[runs.length - 1]!++;
+    }
+    const lengths = runs.slice(1, -1).map((n) => n * 1.2).sort((a, b) => a - b);
+    const middle = lengths[Math.floor(lengths.length / 2)]!;
+    console.log(`planting groups: ${runs.length} runs over ${(160 * 1.2).toFixed(0)} m, median ${middle.toFixed(1)} m, longest ${lengths[lengths.length - 1]!.toFixed(1)} m`);
+    expect(middle, 'a group lasts a few metres').toBeGreaterThan(2.5);
+    expect(middle).toBeLessThan(7);
+    expect(new Set(names).size, 'and the bed is not one green').toBeGreaterThan(1);
   });
 
   it('varies a piece’s colour by no more than its own 7%', () => {
@@ -78,9 +108,7 @@ describe('the median’s bougainvillea', () => {
     // The flowers sit above the green mass and out over one side, not all over it.
     expect(BOUGAINVILLEA.rise).toBeGreaterThan(0.2);
     expect(BOUGAINVILLEA.side).toBeGreaterThan(0.2);
-    expect(BOUGAINVILLEA.in).toBeGreaterThanOrEqual(6);
-    expect(BOUGAINVILLEA.in).toBeLessThanOrEqual(14);
-    console.log(`bougainvillea: 1 in ${BOUGAINVILLEA.in} of the bed’s clusters, flowers ${hex(BOUGAINVILLEA.flowers[0])}`);
+    console.log(`bougainvillea: flowers ${hex(BOUGAINVILLEA.flowers[0])}, tip ${hex(BOUGAINVILLEA.tip)}`);
   });
 });
 

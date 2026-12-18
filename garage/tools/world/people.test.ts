@@ -23,7 +23,10 @@ import {
   streetFurniture,
   streetRows,
 } from './people.ts'
-import { PROMENADE_WIDTH, WALL_TOP, WALL_WIDTH } from './seaface.ts'
+import { CAP_LAND, CAP_SEA, sitterLateral } from './people.ts'
+import { PROMENADE_WIDTH, WALL_ROLL, WALL_TOP, WALL_WIDTH } from './seaface.ts'
+import { FIGURE_HEIGHT } from '../../src/world/figureSize.ts'
+import { skeleton } from '../../src/world/peopleFigure.ts'
 import { AREA_VERSION, PERSON as PERSON_STRIDE, STREET as STREET_STRIDE } from '../../src/world/format.ts'
 
 const area = JSON.parse(readFileSync(new URL('../../public/world/mumbai/area.json', import.meta.url), 'utf8')) as {
@@ -229,6 +232,61 @@ describe('the committed area file', () => {
     }
     expect(seated).toBeGreaterThan(60)
     console.log(`committed: ${committed} people, ${seated} of them seated on the wall`)
+  })
+
+  // PE1fix 5: the review found 35 sitters with both ankles inside the cap's footprint — their feet in the wall. The seat is
+  // now placed by the edge the sitter faces and its own scaled thigh: the shins hang over that edge.
+  it('seats every sitter so its shins hang over the edge it faces, never inside the cap', () => {
+    const promenade = promenadeOf(area.seaface.kerb as [number, number][])
+    const sitters: number[][] = []
+    for (let i = 0; i < area.people.length; i += PERSON) {
+      const row = area.people.slice(i, i + PERSON)
+      if (row[4] === POSES.indexOf('sit')) sitters.push(row)
+    }
+    expect(sitters.length).toBeGreaterThan(60)
+    const ankle = skeleton(0).legs[0].ankle
+    let sea = 0
+    let land = 0
+    let worst = 0
+    for (const [x, z, , yaw, , height, build] of sitters as [number, number, number, number, number, number, number][]) {
+      const scale = height / FIGURE_HEIGHT
+      // The seat is on the cap's flat top, clear of both of its edges.
+      const seat = stationOn(promenade, [x, z])
+      expect(seat.lateral, 'the seat on the cap').toBeGreaterThan(PROMENADE_WIDTH + 0.04)
+      expect(seat.lateral, 'the seat on the cap').toBeLessThan(PROMENADE_WIDTH + WALL_WIDTH - 0.02)
+      expect(seat.lateral, 'the seat clear of the roll').toBeGreaterThan(CAP_LAND - 0.02)
+      // The figure's own ankle, turned by its yaw and scaled by its height, in the world.
+      const [ax, az] = [ankle[0] * scale * build, ankle[2] * scale]
+      const world: [number, number] = [x + ax * Math.cos(yaw) + az * Math.sin(yaw), z - ax * Math.sin(yaw) + az * Math.cos(yaw)]
+      const at = stationOn(promenade, world)
+      const facingSea = at.lateral > seat.lateral
+      if (facingSea) {
+        sea++
+        // Past the seaward edge: the shins hang over it, and the ankle is outside the cap's footprint.
+        expect(at.lateral, 'a sea-facing sitter’s ankles over the sea edge').toBeGreaterThan(CAP_SEA)
+        worst = Math.max(worst, Math.abs(at.lateral - CAP_SEA))
+      } else {
+        land++
+        expect(at.lateral, 'a land-facing sitter’s ankles over the land edge').toBeLessThan(CAP_LAND)
+        worst = Math.max(worst, Math.abs(at.lateral - CAP_LAND))
+      }
+    }
+    console.log(`sitters: ${sitters.length}, ${sea} facing the sea, ${land} the promenade; ankles up to ${worst.toFixed(2)} m past the edge`)
+    expect(sea, 'most sit facing the sea').toBeGreaterThan(land)
+    // And the seat is chosen from the facing and the height, never one lateral for all of them: at every height in the
+    // crowd's band, the seat is on the cap and the ankle is past the edge it faces.
+    const ankleReach = -skeleton(0).legs[0].ankle[2]
+    for (const height of [1.5, 1.7, 1.88]) {
+      const reach = ankleReach * (height / FIGURE_HEIGHT)
+      for (const facing of ['sea', 'land'] as const) {
+        const seat = sitterLateral(facing, height)
+        expect(seat, 'the seat on the flat top').toBeGreaterThan(CAP_LAND - 0.02)
+        expect(seat, 'the seat on the flat top').toBeLessThan(CAP_SEA + 0.02)
+      }
+      expect(sitterLateral('sea', height) + reach, 'a sea-facing ankle past the sea edge').toBeGreaterThan(CAP_SEA)
+      expect(sitterLateral('land', height) - reach, 'a land-facing ankle past the land edge').toBeLessThan(CAP_LAND)
+    }
+    expect(WALL_ROLL).toBeGreaterThan(0)
   })
 
   it('carries the furniture, all of it on the far side of the walkers', () => {

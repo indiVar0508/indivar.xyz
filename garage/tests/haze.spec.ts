@@ -36,7 +36,7 @@ type HazeReport = {
   truncated: boolean;
   flips: HazeFlip[];
   added: HazeAdded[];
-  instances: { what: string; from: number; to: number }[];
+  instances: { what: string; from: number; to: number; depth: number; distance: number; inframe: boolean; near: number; far: number; step: number; slack: number }[];
 };
 
 type HazeQa = {
@@ -55,6 +55,10 @@ const MAX_TRIANGLES = 600_000;
 const MAX_JUMP = 90;
 /** The floating-point hair on top of a frame's own pose change (the recorder measures that part). */
 const SLACK = 0.05;
+/** How many instances have to come or go at once to be a pop rather than a fade (PE1fix 3). The crowd's blocks used to
+ *  switch between 0 and their whole count at 150 m, where golden-hour fog is 2.3% opaque; they now thin out a figure at a
+ *  time across 70 m, so a change of this many at once is a switch the haze did not hide. */
+const POP = 5;
 
 const report = (page: Page): Promise<HazeReport> => page.evaluate(() => (window as unknown as HazeQa).garageHaze.read());
 const startWatch = (page: Page) => page.evaluate(() => (window as unknown as HazeQa).garageHaze.start());
@@ -144,6 +148,15 @@ test('nothing appears or disappears where the haze is under 80% opaque, and the 
   expect(early, `${early.length} of ${inframe.length} changes before the haze hid them: ${JSON.stringify(early.slice(0, 8))}`).toEqual([]);
   // The whole city was in before the drive: nothing was added to the scene mid-measurement.
   expect(seen.addedCount, 'meshes added during the settled drive').toBe(0);
+  // An instance count is a pop too (PE1fix 3): a block of figures that switches between 0 and its whole draw at 150 m
+  // appears in clear air, and the old spec recorded that change without ever judging it. A fade of a few figures a frame
+  // passes; a switch of POP or more where the haze is under 80% does not.
+  const counted = seen.instances.filter((change) => change.inframe);
+  const pops = counted.filter((change) => Math.abs(change.to - change.from) >= POP && change.what.startsWith('people') && change.depth < opaquesAt(change.near, change.far, 0.8) - change.slack - SLACK);
+  // eslint-disable-next-line no-console
+  console.log(`[haze] ${phone ? 'phone' : 'desktop'}: ${seen.instanceCount} instance-count changes (${counted.length} in view), the largest ${Math.max(0, ...counted.map((change) => Math.abs(change.to - change.from)))}, ${pops.length} pop(s) of people inside the haze`);
+  testInfo.annotations.push({ type: 'instances', description: `${seen.instanceCount} instance-count changes, ${counted.length} in view, largest ${Math.max(0, ...counted.map((change) => Math.abs(change.to - change.from)))}, ${pops.length} people pop(s) inside the haze` });
+  expect(pops, `${pops.length} counts of people appeared or vanished inside the haze: ${JSON.stringify(pops.slice(0, 8))}`).toEqual([]);
   expectBudget(seen);
 });
 

@@ -24,7 +24,9 @@ export function rod(from: Vec, to: Vec, r0: number, r1: number, sides = 6): Buff
   }
   for (let side = 0; side < sides; side++) {
     const [a0, a1] = [side, (side + 1) % sides]
-    indices.push(a0, a1, sides + a1, a0, sides + a1, sides + a0)
+    // Wound outward (PE1fix 4): the ring runs anticlockwise seen from +y with the angles it is built from, so the triangle
+    // that faces out of the prism is (lower a, upper a+1, lower a+1) — the other order winds every rod inside out.
+    indices.push(a0, sides + a1, a1, a0, sides + a0, sides + a1)
   }
   geometry.setAttribute('position', new Float32BufferAttribute(positions, 3))
   geometry.setIndex(indices)
@@ -42,7 +44,9 @@ export function box(size: Vec, at: Vec, turn = 0): BufferGeometry {
     [-x, -y, -z], [x, -y, -z], [x, y, -z], [-x, y, -z],
     [-x, -y, z], [x, -y, z], [x, y, z], [-x, y, z],
   ]
-  const faces = [0, 1, 2, 0, 2, 3, 5, 4, 7, 5, 7, 6, 4, 0, 3, 4, 3, 7, 1, 5, 6, 1, 6, 2, 3, 2, 6, 3, 6, 7, 4, 5, 1, 4, 1, 0]
+  // The six faces, each triangle wound anticlockwise seen from outside the box (PE1fix 4: they were all wound inward, so
+  // every box this world builds — a shoe, a leaf, a bench slat — was lit from the wrong side and its faces culled).
+  const faces = [0, 2, 1, 0, 3, 2, 5, 7, 4, 5, 6, 7, 4, 3, 0, 4, 7, 3, 1, 6, 5, 1, 2, 6, 3, 6, 2, 3, 7, 6, 4, 1, 5, 4, 0, 1]
   geometry.setAttribute('position', new Float32BufferAttribute(faces.flatMap((i) => corners[i]!), 3))
   geometry.setIndex(Array.from({ length: 36 }, (_, i) => i))
   geometry.computeVertexNormals()
@@ -95,4 +99,31 @@ export function mergePainted(parts: [BufferGeometry, number | Vec][]): BufferGeo
   if (!merged) throw new Error('the parts did not merge')
   merged.computeBoundingSphere()
   return merged
+}
+
+/** Parts that are already painted, merged into one geometry: a plant or a figure whose own parts carry their vertex
+ *  colours (a palm's fronds are each their own green, so `mergePainted`'s one colour a part is not enough). */
+export function mergePaintedParts(parts: BufferGeometry[]): BufferGeometry {
+  const merged = mergeGeometries(parts, false)
+  for (const part of parts) part.dispose()
+  if (!merged) throw new Error('the parts did not merge')
+  merged.computeBoundingSphere()
+  return merged
+}
+
+/** An octahedron (`radius`), scaled and moved: 8 triangles — the bougainvillea's flattened flower lobes (PE1fix look 2).
+ *  Wound outward, as `blob`'s icosahedron is. */
+export function octahedron(radius: number, at: Vec, scale: Vec = [1, 1, 1]): BufferGeometry {
+  const [r] = [radius]
+  const corners: Vec[] = [
+    [r, 0, 0], [-r, 0, 0], [0, r, 0], [0, -r, 0], [0, 0, r], [0, 0, -r],
+  ]
+  const faces = [0, 2, 4, 2, 1, 4, 1, 3, 4, 3, 0, 4, 2, 0, 5, 1, 2, 5, 3, 1, 5, 0, 3, 5]
+  const geometry = new BufferGeometry()
+  geometry.setAttribute('position', new Float32BufferAttribute(faces.flatMap((i) => corners[i]!), 3))
+  geometry.setIndex(Array.from({ length: 24 }, (_, i) => i))
+  geometry.scale(...scale)
+  geometry.translate(...at)
+  geometry.computeVertexNormals()
+  return geometry
 }

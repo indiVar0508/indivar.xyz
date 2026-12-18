@@ -11,14 +11,16 @@
 
 import { BufferGeometry, Float32BufferAttribute } from 'three'
 import { blob, box, mergePainted, paint, rod, type Vec } from './lowpoly'
+import { FIGURE_HEIGHT, SIT_REACH } from './figureSize'
 
-/** The height the figures are built at (m): an instance's vertical scale is its own height over this. */
-export const FIGURE_HEIGHT = 1.7
+/** The height the figures are built at (m): an instance's vertical scale is its own height over this (figureSize.ts, where
+ *  the bake reads it too). */
+export { FIGURE_HEIGHT }
 /** The hair's share of the skin's colour: a near-black cap whatever the person's skin, and no fourth draw. */
 export const HAIR_SHADE = 0.11
 
-/** The joints a pose is built from. */
-type Skeleton = {
+/** The joints a pose is built from (exported for the tests that hold a sitter's ankles to the wall's cap). */
+export type Skeleton = {
   shoulderY: number
   headY: number
   headZ: number
@@ -29,7 +31,7 @@ type Skeleton = {
 }
 
 /** The four poses' skeletons, in the figure's own metres (1.7 m tall, facing -z, feet — or the sitter's seat — at 0). */
-function skeleton(pose: number): Skeleton {
+export function skeleton(pose: number): Skeleton {
   const x = 0.1
   if (pose === 0) {
     // Sitting on the wall's cap: the seat is the origin, the thighs run forward (-z), the shins hang over the side.
@@ -39,9 +41,11 @@ function skeleton(pose: number): Skeleton {
       headZ: -0.02,
       torso: { waist: [0, 0.2, 0], chest: [0, 0.55, -0.01] },
       pelvis: [0, 0.16, 0.01],
+      // The shins reach SIT_REACH forward of the seat at its cap (figureSize.ts): the bake seats them by that number, so
+      // the wall's edge lands where the shin leaves the cap rather than inside it.
       legs: [
-        { hip: [-x, 0.13, 0], knee: [-x - 0.01, 0.1, -0.34], ankle: [-x - 0.01, -0.24, -0.38] },
-        { hip: [x, 0.13, 0], knee: [x + 0.01, 0.1, -0.34], ankle: [x + 0.01, -0.24, -0.38] },
+        { hip: [-x, 0.13, 0], knee: [-x - 0.01, 0.1, -0.34], ankle: [-x - 0.01, -0.24, -(SIT_REACH + 0.1)] },
+        { hip: [x, 0.13, 0], knee: [x + 0.01, 0.1, -0.34], ankle: [x + 0.01, -0.24, -(SIT_REACH + 0.1)] },
       ],
       arms: [
         { shoulder: [-0.19, 0.54, 0], elbow: [-0.2, 0.4, -0.12], hand: [-0.17, 0.3, -0.26] },
@@ -106,9 +110,19 @@ function skeleton(pose: number): Skeleton {
 /** One pose's parts: the skin (with the hair, a dark multiple of it), the upper garment and the lower garment. */
 export type FigureParts = { skin: BufferGeometry; top: BufferGeometry; bottom: BufferGeometry }
 
-/** The three geometries of a pose. They are the same for every instance; only the instance's colour, size and place differ. */
-export function figureParts(pose: number): FigureParts {
-  const joints = skeleton(pose)
+/** How long a moving figure's half stride is (m, at FIGURE_HEIGHT): the distance it covers on one leg before the other
+ *  takes over. A walker's step is shorter than a jogger's. */
+export const STRIDE = [0.75, 1.15] as const
+
+/**
+ * The three geometries of a pose. They are the same for every instance; only the instance's colour, size and place differ.
+ * `stride` is the half-stride a mover is on, 0 or 1 (PE1fix look 5): the walk and the jog are built with their legs and arms
+ * on one side of the step, and the second build swaps them — opposing legs, and the arms opposing them — so a walker that
+ * has covered STRIDE metres is drawn on the other foot.
+ */
+export function figureParts(pose: number, stride = 0): FigureParts {
+  const forward = skeleton(pose)
+  const joints = stride && (pose === 2 || pose === 3) ? { ...forward, legs: [forward.legs[1], forward.legs[0]] as Skeleton['legs'], arms: [forward.arms[1], forward.arms[0]] as Skeleton['arms'] } : forward
   const skin: [BufferGeometry, number][] = []
   const top: [BufferGeometry, number][] = []
   const bottom: [BufferGeometry, number][] = []
@@ -128,12 +142,22 @@ export function figureParts(pose: number): FigureParts {
     skin.push([rod(arm.elbow, arm.hand, 0.05, 0.04, 6), 1])
     skin.push([box([0.07, 0.085, 0.06], [arm.hand[0], arm.hand[1] - 0.03, arm.hand[2]]), 1])
   }
+  // The soles on the ground (PE1fix 5): the standing pose was built with its ankles at 0.06 m and the jogging one at 0.14–
+  // 0.20, so the bake's ground height left the shoes floating 6–13 cm over the paving. The lower foot's sole is the
+  // figure's own y = 0, and the other keeps its lift above it; a sitter's shoes hang from its ankles below the wall's cap.
+  const grounded = pose !== 0
+  const lowest = grounded ? Math.min(...joints.legs.map((leg) => leg.ankle[1])) : 0
+  if (lowest) for (const leg of joints.legs) leg.ankle = [leg.ankle[0], leg.ankle[1] - lowest, leg.ankle[2]]
   // The hips, the legs and the shoes.
   bottom.push([rod([joints.pelvis[0], joints.pelvis[1] - 0.06, joints.pelvis[2]], [joints.pelvis[0], joints.pelvis[1] + 0.05, joints.pelvis[2]], 0.145, 0.14, 6), 1])
   for (const leg of joints.legs) {
     bottom.push([rod(leg.hip, leg.knee, 0.088, 0.068, 6), 1])
-    bottom.push([rod(leg.knee, leg.ankle, 0.068, 0.05, 6), 1])
-    bottom.push([box([0.09, 0.07, 0.23], [leg.ankle[0], leg.ankle[1] + 0.035, leg.ankle[2] - 0.06]), 1])
+    // A grounded shin stops 2 cm over the sole (the shoe hides it): its end ring is cut square to its own axis, and a
+    // slanted shin's ring would otherwise dip a few millimetres under the shoe's sole.
+    const end: Vec = grounded ? [leg.ankle[0], Math.max(0.02, leg.ankle[1]), leg.ankle[2]] : leg.ankle
+    bottom.push([rod(leg.knee, end, 0.068, 0.05, 6), 1])
+    const sole = grounded ? 0 : leg.ankle[1]
+    bottom.push([box([0.09, 0.07, 0.23], [leg.ankle[0], sole + 0.035, leg.ankle[2] - 0.06]), 1])
   }
   return { skin: mergePainted(skin), top: mergePainted(top), bottom: mergePainted(bottom) }
 }

@@ -15,7 +15,8 @@
 // (src/world/People.tsx). Everything is seeded: one number, and the same promenade is placed on every bake.
 
 import { mulberry32 } from '../../src/random.ts'
-import { PROMENADE_HEIGHT, PROMENADE_WIDTH, WALL_TOP, WALL_WIDTH } from './seaface.ts'
+import { FIGURE_HEIGHT, SIT_REACH } from '../../src/world/figureSize.ts'
+import { PROMENADE_HEIGHT, PROMENADE_WIDTH, WALL_ROLL, WALL_TOP, WALL_WIDTH } from './seaface.ts'
 import type { Point, Polyline } from './polygon.ts'
 
 /** The bake's seed: one number, and the promenade's people are placed the same way at every bake (a test holds it). */
@@ -153,6 +154,23 @@ const bands: Record<Pose, { lateral: readonly [number, number]; y: number }> = {
   jog: { lateral: [WALK_BAND[0] + 0.6, WALK_BAND[1] - 0.6], y: PROMENADE_HEIGHT },
 }
 
+/** The wall cap's flat top, as a lateral from the kerb (m): where the roll has risen to the crest on the promenade side,
+ *  and the cap's seaward edge. A sitter's shins hang over one of them (PE1fix 5). */
+export const CAP_LAND = PROMENADE_WIDTH + WALL_ROLL
+export const CAP_SEA = PROMENADE_WIDTH + WALL_WIDTH
+
+/**
+ * The lateral a sitter's seat takes so that its shins hang over the edge it faces (PE1fix 5). The review found 35 sitters
+ * with both ankles inside the cap's footprint: their feet were in the wall. The seat sits SIT_REACH inside the edge its
+ * facing looks over (scaled by the figure's own height, which is what scales its thigh), which leaves the knee on the cap
+ * and the shin and the shoe clear of the wall's face below it. `figureSize.ts` holds the reach the figure is built to, so the
+ * two cannot drift apart.
+ */
+export function sitterLateral(facing: 'sea' | 'land', height: number): number {
+  const reach = SIT_REACH * (height / FIGURE_HEIGHT)
+  return facing === 'sea' ? CAP_SEA - reach : CAP_LAND + reach
+}
+
 /** A person at `station` and `lateral` on the promenade, facing `facing` ('sea', 'land' or 'along'/'against' the line). */
 function personAt(
   promenade: Promenade,
@@ -165,8 +183,9 @@ function personAt(
   // The kerb's right is the sea, as the sea face's own lines are offset.
   const seaward: Point = [-dir[1], dir[0]]
   const band = bands[pose]
-  const lateral = between(random, band.lateral)
-  const [x, z] = [point[0] + seaward[0] * lateral, point[1] + seaward[1] * lateral]
+  // The lateral is drawn here, at its own place in the seed's sequence, even where a sitter's seat overrides it below: the
+  // rest of the promenade is then placed by the same numbers the bake drew before this fix.
+  const drawn = between(random, band.lateral)
   const toSea = Math.atan2(-seaward[0], -seaward[1])
   const along2 = Math.atan2(-dir[0], -dir[1])
   const yaw = facing === 'sea' ? toSea : facing === 'land' ? toSea + Math.PI : facing === 'along' ? along2 : along2 + Math.PI
@@ -176,14 +195,19 @@ function personAt(
   const top = sari ? pick(random, TOPS.deep) : random() < 0.16 ? pick(random, TOPS.deep) : random() < 0.5 ? pick(random, TOPS.pale) : pick(random, TOPS.pastel)
   const bottom = sari ? top : random() < 0.12 ? pick(random, BOTTOMS.light) : random() < 0.3 ? pick(random, BOTTOMS.jeans) : pick(random, BOTTOMS.dark)
   const school = pose !== 'sit' && random() < 0.06
+  const height = round(between(random, [1.5, 1.88]), 2)
+  const build = round(between(random, [0.88, 1.18]), 2)
+  // A sitter's seat is chosen by the edge it faces; everyone else stands where the band drew.
+  const lateral = pose === 'sit' ? sitterLateral(facing === 'land' ? 'land' : 'sea', height) : drawn
+  const [x, z] = [point[0] + seaward[0] * lateral, point[1] + seaward[1] * lateral]
   return {
     x: round(x, 1),
     z: round(z, 1),
     y: band.y,
     yaw: round(yaw, 3),
     pose: POSES.indexOf(pose),
-    height: round(between(random, [1.5, 1.88]), 2),
-    build: round(between(random, [0.88, 1.18]), 2),
+    height,
+    build,
     top: school ? pick(random, TOPS.uniform) : top,
     bottom,
     skin: pick(random, SKINS),

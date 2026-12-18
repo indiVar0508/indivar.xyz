@@ -31,14 +31,17 @@ export const PLANT_WIDTH = [1.4, 2.0] as const
 /** The kerb blocks' length: one a metre, so a strip reads black and yellow the length of it. */
 const KERB_BLOCK = 1.02
 /** A cluster of foliage every 1.05-1.4 m, overlapping; a taller shrub every 3-11 m; and, among the clusters, a bougainvillea
- *  shrub every so often (BOUGAINVILLEA.in of them, medianLook.ts) and a tall palm or ashoka every 30-60 m. A cluster is three
+ *  in irregular runs (BOUGAINVILLEA_RUN below) and a tall palm or ashoka every 30-60 m. A cluster is three
  *  lobes now, not one (PE1), and each lobe's own vertices carry its shading, so the count comes down and the bed still covers
  *  itself: that is what keeps the whole median inside the brief's 60k-triangle start view. */
 const CLUSTER = [1.05, 1.4] as const
 const SHRUB = [3, 11] as const
 const TREE = [30, 60] as const
-/** A bougainvillea's share of the bed's clusters (1 in this many): a green shrub with magenta flower lobes on it. */
-const BOUGAINVILLEA_IN = 9
+/** A bougainvillea's place among the bed's clusters (PE1fix look 2): the pink comes in irregular runs of 1-3 clusters
+ *  every 6-9, so it reads as clumps of bougainvillea along the bed — about every fifth cluster, as the brief asks — rather
+ *  than a regular tick. */
+const BOUGAINVILLEA_RUN = [1, 3] as const
+const BOUGAINVILLEA_GAP = [6, 9] as const
 /** A tree's trunk's width (m), which is the piece's own footprint: the crown overhangs it, as a real crown does. */
 const TRUNK = 0.5
 
@@ -168,6 +171,8 @@ export function piecesOf(strip: MedianStrip): MedianPiece[] {
   // Foliage clusters, 2-3 per 2 m, overlapping and jittered across the bed. One in nine is a bougainvillea: the same
   // cluster, but the world draws it as a green shrub with magenta flower lobes on its top and one side (kind 3).
   let cluster = 0
+  let painting = 0
+  let quiet = 2
   for (let d = 0.35; d < length; d += between(cluster * 3.7 + strip.s0, CLUSTER[0], CLUSTER[1]), cluster++) {
     const { across, half, i } = at(d)
     const bed = bedOf(half)
@@ -176,7 +181,13 @@ export function piecesOf(strip: MedianStrip): MedianPiece[] {
     const offset = (hash(cluster * 2.9 + i) - 0.5) * Math.max(0, bed - width)
     const [x, z] = place(d, across, offset)
     const yaw = Math.atan2(-across[1], across[0]) + (hash(cluster * 4.4 + i) - 0.5) * 0.5
-    const kind = hash(cluster * 6.7 + i) * BOUGAINVILLEA_IN < 1 ? 3 : 1
+    // A run of bougainvillea, then a stretch of plain green: the clumps the brief asks for, in irregular lengths.
+    if (painting === 0 && --quiet <= 0) {
+      painting = BOUGAINVILLEA_RUN[0] + Math.floor(hash(cluster * 2.3 + i) * (BOUGAINVILLEA_RUN[1] - BOUGAINVILLEA_RUN[0] + 1))
+      quiet = BOUGAINVILLEA_GAP[0] + Math.floor(hash(cluster * 5.9 + i) * (BOUGAINVILLEA_GAP[1] - BOUGAINVILLEA_GAP[0] + 1))
+    }
+    const kind = painting > 0 ? 3 : 1
+    if (painting > 0) painting--
     pieces.push({ x, z, yaw: round(yaw, 3), kind, width: round(width, 2), length: round(along, 2), station: round(d, 1) })
   }
 
