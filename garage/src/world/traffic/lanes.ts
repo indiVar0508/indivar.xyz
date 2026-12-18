@@ -4,6 +4,7 @@
 // a short connector lane (a quadratic Bezier, tangent to both), so vehicles never jump at a junction. Lanes never
 // connect against a one-way road and never U-turn unless the junction is a dead end.
 import { ROAD_CLASSES } from '../format.ts';
+import { HALF_BUS } from './sizes.ts';
 
 /** The width of one lane, in metres. */
 export const LANE_WIDTH = 3.2;
@@ -11,7 +12,8 @@ export const LANE_WIDTH = 3.2;
 export const MIN_LANE_WIDTH = 2;
 /** The lane's line keeps this far from the kerb besides half the widest vehicle (a bus, 2.5 m): the baked carriageway's margin, in metres. */
 export const KERB_MARGIN = 0.3;
-export const HALF_BUS = 1.25;
+/** Re-exported for the lane tests: half the widest body that drives, from the one size table (sizes.ts). */
+export { HALF_BUS };
 /** A road whose baked carriageway reaches less than this far from its centreline (m) carries no traffic: a car's half-width and a little more. */
 export const MIN_HALF_WIDTH = 1;
 
@@ -230,6 +232,9 @@ function slicePolyline(points: Float32Array, total: number, start: number, end: 
   if (Math.hypot(out[n - 2] - last.x, out[n - 1] - last.z) > 1e-6) out.push(last.x, last.z);
   return Float32Array.from(out);
 }
+
+/** The braking deceleration (m/s^2) the sim's speed plan assumes for a limit ahead (sim.ts). */
+export const CURVE_DECEL = 1.4;
 
 /** The curvature limit per point: min(speed, sqrt(2.5 / curvature)); ends use the speed. */
 function limits(points: Float32Array, speed: number): Float32Array {

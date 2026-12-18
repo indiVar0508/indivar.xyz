@@ -4,8 +4,9 @@
 // the connectors, and vehicles merging into one lane see each other ordered by distance to the merge. One step is
 // O(N) after a per-lane ordering.
 import { forward, ROAD_CLASSES } from '../format';
-import { pointAt, type Lane, type LaneGraph } from './lanes';
-import { mulberry32 } from './random';
+import { CURVE_DECEL, pointAt, type Lane, type LaneGraph } from './lanes.ts';
+import { mulberry32 } from './random.ts';
+import { MODEL_SIZE, modelOf, SIZE } from './sizes.ts';
 
 /** The kinds of traffic vehicle. */
 export type VehicleKind = 'taxi' | 'bus' | 'car';
@@ -56,12 +57,6 @@ export interface Traffic {
   step(dt: number, player: Player): void;
 }
 
-const SIZE: Record<VehicleKind, { length: number; width: number }> = {
-  bus: { length: 11.5, width: 2.5 },
-  taxi: { length: 3.7, width: 1.6 },
-  car: { length: 4.2, width: 1.75 },
-};
-
 // IDM constants. A bus accelerates and follows more gently, and leaves a longer headway.
 const B = 2.0;
 const S0 = 2.5;
@@ -70,6 +65,12 @@ const CAR_T = 1.4;
 const BUS_A = 0.8;
 const BUS_T = 1.8;
 const LOOKAHEAD = 30;
+/** The braking deceleration (m/s^2) the speed plan assumes for a limit ahead: gentler than IDM's own, so a vehicle
+ *  slows into a bend instead of arriving at it at the last moment. */
+const PLAN_DECEL = CURVE_DECEL;
+/** The plan keeps a little in hand at the limit itself: IDM approaches a lowered v0 from above, and a bend taken a
+ *  fraction over its curvature limit is exactly what the bend test forbids. */
+const PLAN_MARGIN = 0.92;
 const SPAWN_CLEARANCE = 25;
 const NEXT_LEADER_RANGE = 80;
 const JUNCTION_REQUEST = 12;
@@ -86,6 +87,20 @@ const ADOPT_REACH = 12;
 const ADOPT_SETTLE = 5;
 /** Sweeps of the seeder's random lane picks, before a population is taken as full when the view cannot seat one more. */
 const SEED_SWEEPS = 5;
+/** The opening moment (TR1): how far (m) back down the next lane the seeded kaali-peeli starts. Far enough that the
+ *  reveal's 20 m clearance holds for the first second and a half, close enough that it is alongside in about four. */
+const OPENING_BACK = 55;
+/** Its speed as a multiple of its lane's, so it still comes up alongside a player who pulls away at once. */
+const OPENING_SPEED = 1.2;
+/** How far (m) past the player it drops that advantage: from there it is an ordinary taxi in its lane's traffic. */
+const OPENING_SETTLE = 4;
+/** The pace it settles to, as a multiple of its lane's: the seeder starts its own vehicles at 0.7 and lets them pull
+ *  away, so a kaali-peeli that has just overtaken eases off to that pace and is an ordinary taxi from then on. */
+const OPENING_SETTLED = 0.7;
+/** How far (m) the next lane's line runs from the player's: nearer than a lane is the player's own, farther is another road. */
+const OPENING_LATERAL = { min: 2.4, max: 6 };
+/** A lane counts as going the player's way within this much of its heading (cos of 15 degrees). */
+const OPENING_SAME_WAY = Math.cos((15 * Math.PI) / 180);
 const MAX_YAW_STEP = (22 * Math.PI) / 180;
 
 /** A running traffic population on a lane graph. */
@@ -105,6 +120,8 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
   let vehicles: Vehicle[] = [];
   let nextId = 1;
   let firstStep = true;
+  /** The opening kaali-peeli's id while it still drives faster than its lane, or -1 (it settles once it has passed). */
+  let openingId = -1;
 
   // Per-vehicle state indexed by id; ids are assigned in order and never reused.
   const factor: number[] = [];
@@ -310,9 +327,11 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       let kind: VehicleKind;
       if (busLane && rng() < 0.1) kind = 'bus';
       else kind = rng() < 0.55 ? 'taxi' : 'car';
-      const variant = Math.floor(rng() * 8);
-      const size = SIZE[kind];
+      const variant = Math.floor(rng() * 10);
       const id = nextId++;
+      // The model this vehicle will be drawn with decides how much road it takes: the sim keeps the same gap the page's
+      // collider does, so a double-decker is spaced as 10.07 m and a single-decker as 12.05 m (TR1fix, one size table).
+      const size = MODEL_SIZE[modelOf(kind, variant, id)];
       const vehicle: Vehicle = {
         id,
         kind,
@@ -335,6 +354,71 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
     return null;
   }
 
+  /**
+   * The opening moment: a kaali-peeli seeded in the next lane back down the road, closing on the player, so it comes up
+   * alongside and passes in the first few seconds. It keeps to its own lane line (so it is never nearer than the two
+   * lanes' centres allow), starts OPENING_BACK m behind (the reveal keeps its 20 m clearance), and drives faster than its
+   * lane's traffic so it also catches a player who pulls away at once. Null when no lane beside the player goes its way
+   * with room behind it.
+   */
+  function opening(player: Player): Vehicle | null {
+    let best: { lane: Lane; s: number; lateral: number } | null = null;
+    for (const lane of lanes) {
+      if (lane.connector || lane.length < OPENING_BACK + 6) continue;
+      const points = lane.points;
+      for (let i = 0; i + 3 < points.length; i += 2) {
+        const [ax, az, bx, bz] = [points[i]!, points[i + 1]!, points[i + 2]!, points[i + 3]!];
+        const [dx, dz] = [bx - ax, bz - az];
+        const span = dx * dx + dz * dz;
+        if (span < 1e-9) continue;
+        const length = Math.sqrt(span);
+        const [tx, tz] = [dx / length, dz / length];
+        // The player has to be *beside* this stretch of the lane: its foot on the segment, not past either end.
+        const along = (player.x - ax) * tx + (player.z - az) * tz;
+        if (along < 0 || along > length) continue;
+        // And a lane's width across it, measured across the lane's own line (its normal), not radially from the player:
+        // radial distance read a lane's *end* near the player as an adjacent lane and seeded the opening taxi nearly in
+        // the player's own lane (0.28 m across at the start; the review measured 0.70 m between the bodies).
+        const lateral = Math.abs((player.x - ax) * tz - (player.z - az) * tx);
+        if (lateral < OPENING_LATERAL.min || lateral > OPENING_LATERAL.max) continue;
+        const s = lane.lengths[i / 2]! + along;
+        if (s < OPENING_BACK + 2 || lane.length - s < 2) continue;
+        if (best && lateral >= best.lateral) continue;
+        const heading = pointAt(lane, s).yaw;
+        if (Math.cos(heading - player.heading) < OPENING_SAME_WAY) continue;
+        best = { lane, s, lateral };
+      }
+    }
+    if (!best) return null;
+    const back = best.s - OPENING_BACK;
+    if (!spawnClear(best.lane.id, back)) return null;
+    const at = pointAt(best.lane, back);
+    const id = nextId++;
+    // Its personal speed factor, not just its opening speed: the step re-derives every speed from the lane's, so a
+    // faster first frame alone would last one step. At 1.2 it keeps closing on the player; once it is past (see step)
+    // it drops to the lane's pace and is an ordinary taxi.
+    factor[id] = OPENING_SPEED;
+    openingId = id;
+    route[id] = chooseNext(best.lane.id);
+    return {
+      id,
+      kind: 'taxi',
+      variant: Math.floor(rng() * 10),
+      lane: best.lane.id,
+      s: back,
+      // Faster than the lane's traffic (but not absurdly), so it comes up alongside even if the player drives off at once.
+      speed: Math.min(16, best.lane.speed * OPENING_SPEED),
+      // Its own collider is sized from MODEL_SIZE when the page places it, and so is the spacing it keeps.
+      length: MODEL_SIZE.taxi.length,
+      width: MODEL_SIZE.taxi.width,
+      x: at.x,
+      z: at.z,
+      yaw: at.yaw,
+      braking: false,
+      waiting: 0,
+    };
+  }
+
   function dropIds(ids: Set<number>): void {
     if (!ids.size) return;
     vehicles = vehicles.filter((vehicle) => !ids.has(vehicle.id));
@@ -347,26 +431,36 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
 
   const distanceTo = (vehicle: Vehicle, player: Player): number => Math.hypot(vehicle.x - player.x, vehicle.z - player.z);
 
-  /** The lowest limit over the next LOOKAHEAD metres of the vehicle's actual route, connectors included. */
+  /**
+   * The speed the vehicle may hold now, from the limits on the next LOOKAHEAD metres of its actual route (connectors
+   * included): a limit `v` `d` m ahead allows `sqrt(v^2 + 2 * PLAN_DECEL * d)` here (with a margin at the limit
+   * itself), so a vehicle brakes into a bend
+   * over a braking distance. Applying the lowest limit of the whole lookahead at once (TR1's bug) made a car crawl the
+   * last 30 m before a 2 m turning connector at the turn's own 0.4 m/s, and the queue that piled up behind it read as
+   * gridlock once the buses were their real length.
+   */
   function limitAhead(laneId: number, s: number, next: number): number {
     let best = Infinity;
-    let remaining = LOOKAHEAD;
+    let reach = 0;
     let cur = laneId;
     let at = s;
     let hop = next;
     let guard = 0;
-    while (remaining > 1e-6 && cur >= 0 && guard++ < 10) {
+    while (reach < LOOKAHEAD && cur >= 0 && guard++ < 10) {
       const lane = lanes[cur];
-      const end = Math.min(lane.length, at + remaining);
       const lengths = lane.lengths;
       let k = 0;
       while (k + 1 < lengths.length && lengths[k + 1] < at - 1e-6) k++;
-      for (; k < lengths.length && lengths[k] <= end + 1e-6; k++) {
-        if (lane.limit[k] < best) best = lane.limit[k];
+      for (; k < lengths.length; k++) {
+        const distance = reach + Math.max(0, lengths[k]! - at);
+        if (distance > LOOKAHEAD) break;
+        const limit = lane.limit[k]! * PLAN_MARGIN;
+        const allowed = Math.sqrt(limit * limit + 2 * PLAN_DECEL * distance);
+        if (allowed < best) best = allowed;
       }
-      const used = end - at;
-      remaining -= used;
-      if (end < lane.length || used <= 1e-9) break;
+      const toEnd = lane.length - at;
+      if (toEnd <= 1e-9) break;
+      reach += toEnd;
       cur = hop;
       at = 0;
       if (cur < 0) break;
@@ -418,6 +512,12 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       const seeding = opts.seedInView === true;
       // A quarter of a seeded population goes in view within 130 m, so the opening view has traffic in it.
       const ahead = seeding ? Math.ceil(target / 4) : 0;
+      // The opening moment: the kaali-peeli that comes up the next lane and passes in the first seconds (TR1). It takes
+      // one of the population's places, so the count and the top-ups are unchanged when it cannot be placed.
+      if (seeding) {
+        const taxi = opening(player);
+        if (taxi) vehicles.push(taxi);
+      }
       // A sweep of `spawn`'s random lane picks can come up empty (every one of them crowded, or off the view) without the
       // view being full: a few sweeps more, so the world opens with its whole population and never one short (C1 fix 8).
       let misses = 0;
@@ -438,6 +538,18 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
     const count = vehicles.length;
     if (!count) return;
     grow(count);
+
+    // The opening kaali-peeli has come up alongside and passed: it settles into its lane's pace, so the traffic behind
+    // it (and the player driving into it) sees an ordinary taxi, not one that runs away.
+    if (openingId >= 0) {
+      const escort = vehicles.find((vehicle) => vehicle.id === openingId);
+      const [pfx, pfz] = forward(player.heading);
+      const ahead = escort ? (escort.x - player.x) * pfx + (escort.z - player.z) * pfz : 0;
+      if (!escort || ahead > OPENING_SETTLE) {
+        if (escort) factor[openingId] = OPENING_SETTLED;
+        openingId = -1;
+      }
+    }
 
     for (let i = 0; i < count; i++) ensureRoute(vehicles[i].id, vehicles[i].lane);
 

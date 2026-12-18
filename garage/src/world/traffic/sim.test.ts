@@ -114,6 +114,51 @@ describe('car following (IDM)', () => {
     expect(follower.speed).toBeLessThan(1);
   });
 
+  it('brakes into a sharp turn instead of crawling the last 30 m to it (TR1fix)', () => {
+    // Two straight one-way roads meeting at about 104°: the connector between them is a 2-3 m hairpin, whose curvature
+    // limit is under half a metre a second. The vehicle must brake into that limit, not adopt it 30 m early: with the
+    // old fixed lookahead a car crawled the whole approach at the bend's own speed, and the queue behind it looked
+    // like gridlock in the soak.
+    const turn = (104 * Math.PI) / 180;
+    const graph = buildLanes(
+      [
+        [[0, 0], [200, 0]],
+        [[200, 0], [200 + 200 * Math.cos(turn), 200 * Math.sin(turn)]],
+      ],
+      [1, 1, 0, RESIDENTIAL, 1, 1, 0, RESIDENTIAL],
+    );
+    const first = lanesOf(graph, 0)[0];
+    const connector = graph.lanes[first.next[0]];
+    expect(connector.connector).toBe(true);
+    expect(Math.min(...connector.limit)).toBeLessThan(1.5);
+    const far: Player = { x: 1e6, z: 1e6, heading: 0, speed: 0 };
+    const traffic = createTraffic(graph, { seed: 23, target: 1, spawnMin: 0, spawnMax: 1e9, clearOfView: 0, despawn: 1e9 });
+    traffic.step(1 / 30, far);
+    const vehicle = traffic.vehicles[0]!;
+    place(vehicle, first, 0, 12);
+    // Its speed with 20 m still to run to the turn's mouth.
+    let atTwenty = 0;
+    let entrySpeed = 0;
+    let fastestInTurn = 0;
+    for (let i = 0; i < 40 * 30; i++) {
+      traffic.step(1 / 30, far);
+      if (byId(traffic, vehicle.id) === undefined) break;
+      const before = first.length - vehicle.s;
+      if (vehicle.lane === first.id && before >= 20) atTwenty = vehicle.speed;
+      if (vehicle.lane !== first.id) {
+        if (entrySpeed === 0) entrySpeed = vehicle.speed;
+        fastestInTurn = Math.max(fastestInTurn, vehicle.speed);
+      }
+      if (vehicle.lane !== first.id && fastestInTurn > 0.1 && vehicle.lane !== connector.id) break;
+    }
+    // Twenty metres out it is still driving, braking into the turn over a braking distance; in the turn it is at the
+    // turn's own pace (it enters at the plan's allowance and sheds the rest inside the 3 m bend).
+    expect(atTwenty).toBeGreaterThan(4);
+    // It meets the turn's own pace at the mouth (a little over, as IDM sheds speed, not exactly on the limit).
+    expect(entrySpeed).toBeLessThan(connector.limit[0]! + 0.5);
+    expect(entrySpeed).toBeGreaterThan(2);
+  });
+
   it('slows below 5.2 m/s through a 90° bend of radius 10 m', () => {
     const radius = 10;
     const segments = 12;
@@ -192,6 +237,7 @@ describe('junctions', () => {
     let firstCrossed = false;
     let firstSpeed = Infinity;
     let firstClearedAt = Infinity;
+    let slowestInTurn = Infinity;
     let secondCrossedAt = Infinity;
     let thirdCrossedAt = Infinity;
     let secondLeftEarly = false;
@@ -207,6 +253,7 @@ describe('junctions', () => {
         firstCrossed = true;
         firstSpeed = first.speed;
       }
+      if (firstCrossed && graph.lanes[first.lane]!.connector) slowestInTurn = Math.min(slowestInTurn, first.speed);
       if (firstCrossed && firstClearedAt === Infinity) {
         if (byId(traffic, first.id) === undefined || first.s >= 8) firstClearedAt = time;
       }
@@ -216,8 +263,10 @@ describe('junctions', () => {
     }
 
     expect(firstCrossed).toBe(true);
-    // Every turn out of this junction is 90°, so curvature caps the first below 3.6 m/s.
-    expect(firstSpeed).toBeLessThan(3.6);
+    // Every turn out of this junction is 90°, so the first takes the turn at curvature's pace, not the lane's 6.9 m/s:
+    // it carries the plan's allowance into the mouth and is under 3.6 m/s in the turn itself.
+    expect(firstSpeed).toBeLessThan(4.2);
+    expect(slowestInTurn).toBeLessThan(3.6);
     expect(firstClearedAt).toBeLessThan(Infinity);
     expect(secondLeftEarly).toBe(false);
     expect(secondCrossedAt).toBeGreaterThan(firstClearedAt);
@@ -490,6 +539,65 @@ describe('the real area', () => {
     expect(elapsed).toBeLessThan(1500);
   });
 
+  it('opens with a kaali-peeli that comes up alongside and passes in the first few seconds (TR1)', () => {
+    const spawn: Player = { x: area.spawn.position[0], z: area.spawn.position[2], heading: area.spawn.heading, speed: 0 };
+    const traffic = createTraffic(graph, { seed: 20261214, target: 60, seedInView: true });
+    traffic.step(1 / 30, spawn);
+    const [fx, fz] = forward(spawn.heading);
+    const along = (v: Vehicle) => (v.x - spawn.x) * fx + (v.z - spawn.z) * fz;
+    const lateral = (v: Vehicle) => Math.abs((v.x - spawn.x) * fz - (v.z - spawn.z) * fx);
+    // The opening kaali-peeli is the population's first vehicle (it is placed before the seeder fills the rest): behind
+    // the player in the next lane, clear of the reveal's 20 m.
+    const taxi = traffic.vehicles[0];
+    expect(taxi, 'no taxi seeded behind the start').toBeDefined();
+    expect(taxi!.kind).toBe('taxi');
+    expect(along(taxi!)).toBeLessThan(-25);
+    expect(Math.hypot(taxi!.x - spawn.x, taxi!.z - spawn.z)).toBeGreaterThan(20);
+    // It closes, comes alongside (within 4 m along, and a lane away sideways), then goes on ahead.
+    let alongside = 0;
+    let nearest = Infinity;
+    for (let step = 0; step < 30 * 6; step++) {
+      const vehicle = traffic.vehicles.find((v) => v.id === taxi!.id);
+      if (!vehicle) break;
+      // Only once it is up beside the player: far behind, the two lanes' lines have not diverged yet.
+      if (Math.abs(along(vehicle)) < 15) nearest = Math.min(nearest, lateral(vehicle));
+      if (Math.abs(along(vehicle)) < 4) {
+        alongside++;
+        // Never nearer than the lane allows: it keeps to its own lane's line.
+        expect(lateral(vehicle)).toBeGreaterThan(2);
+      }
+      traffic.step(1 / 30, spawn);
+    }
+    // Beside the player for a few steps in the first six seconds, and it never came into the player's lane.
+    expect(alongside).toBeGreaterThan(0);
+    expect(nearest).toBeGreaterThan(2);
+    const after = traffic.vehicles.find((v) => v.id === taxi!.id);
+    expect(after, 'the taxi was dropped in the six seconds').toBeDefined();
+    expect(along(after!)).toBeGreaterThan(4);
+  });
+
+  it('opens from the lane beside the player, not the one he is standing on (TR1fix)', () => {
+    // The player stands on his own lane 2.5 m before its gentle bend. Read radially, that lane's nearest point (the bend
+    // vertex) is 2.5 m away, inside the adjacent-lane range, and the old opening pass seeded the taxi *there*: on the
+    // player's own line. Read across the lane, it is 0 m away, and the lane beside it (3.2 m) is the opening lane.
+    const graph = buildLanes(
+      [
+        [[0, 300], [0, 2.5], [5, -97.5]],
+        [[3.2, 300], [3.2, -300]],
+      ],
+      [1, 1, 0, RESIDENTIAL, 1, 1, 0, RESIDENTIAL],
+    );
+    const player: Player = { x: 0, z: 0, heading: 0, speed: 0 };
+    const traffic = createTraffic(graph, { seed: 41, target: 8, seedInView: true });
+    traffic.step(1 / 30, player);
+    const taxi = traffic.vehicles[0]!;
+    expect(taxi.kind).toBe('taxi');
+    // Across the player's heading (he faces -z) the taxi's lane is a lane away, and the taxi is behind him.
+    expect(Math.abs(taxi.x)).toBeGreaterThan(2);
+    expect(Math.abs(taxi.x)).toBeLessThan(6);
+    expect(taxi.z).toBeGreaterThan(20);
+  });
+
   it('spawns buses only in lane index 0 of primary, secondary and link lanes, and about 55% taxis', () => {
     const far: Player = { x: 1e6, z: 1e6, heading: 0, speed: 0 };
     const traffic = createTraffic(graph, {
@@ -509,7 +617,8 @@ describe('the real area', () => {
     for (const vehicle of traffic.vehicles) {
       const lane = graph.lanes[vehicle.lane];
       expect(vehicle.variant).toBeGreaterThanOrEqual(0);
-      expect(vehicle.variant).toBeLessThanOrEqual(7);
+      // Ten variants since TR1 (ten paints for the cars, and each model has its own look).
+      expect(vehicle.variant).toBeLessThanOrEqual(9);
       expect(Number.isInteger(vehicle.variant)).toBe(true);
       if (vehicle.kind === 'taxi') taxis++;
       if (vehicle.kind === 'bus') {
