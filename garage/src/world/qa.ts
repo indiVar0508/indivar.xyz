@@ -37,8 +37,9 @@ export interface GarageWorldQa {
   shadows: () => ShadowStats & { draws: number; drawn: number };
   /** The player's car's shadow instance (x, y, z, alpha), or null before it is written. */
   carShadow: () => { x: number; y: number; z: number; alpha: number } | null;
-  /** The tail lamps' and the road just behind the car's screen positions (drawing-buffer pixels), for the pixel probe. */
-  lampScreens: () => { tail: [number, number]; tailBox: [number, number, number, number]; road: [number, number] } | null;
+  /** The tail lamps' and the road behind the car's screen positions (drawing-buffer pixels), for the pixel probe: the road
+   *  point is `behind` m behind the car's centre (2.5 by default, which is just past the rear bumper at 2.2 m). */
+  lampScreens: (behind?: number) => { tail: [number, number]; tailBox: [number, number, number, number]; road: [number, number] } | null;
   /** The drawn scene and its camera, for a test that measures what the fog hides (the no-pop check, G2). */
   scene: () => Object3D;
   camera: () => Camera;
@@ -106,7 +107,7 @@ export function useWorldQa(car: RefObject<CarHandle | null>, live = false, keys?
         const m = mesh.instanceMatrix.array as Float32Array;
         return { x: m[12]!, y: m[13]!, z: m[14]!, alpha: mesh.instanceColor ? (mesh.instanceColor.array as Float32Array)[0]! : 1 };
       },
-      lampScreens: () => {
+      lampScreens: (behind = 2.5) => {
         const root = car.current?.object;
         const at = car.current?.body?.translation();
         if (!root || !at) return null;
@@ -145,7 +146,7 @@ export function useWorldQa(car: RefObject<CarHandle | null>, live = false, keys?
           const hit = world.castRay(new rapier.Ray({ x, y: 5, z }, { x: 0, y: -1, z: 0 }), 50, true, rapier.QueryFilterFlags.EXCLUDE_DYNAMIC);
           return project(x, (hit ? 5 - hit.timeOfImpact : 0) + 0.02, z);
         };
-        return { tail: project(centre.x, centre.y, centre.z), tailBox: [minX, minY, maxX, maxY] as [number, number, number, number], road: roadAt(2.5) };
+        return { tail: project(centre.x, centre.y, centre.z), tailBox: [minX, minY, maxX, maxY] as [number, number, number, number], road: roadAt(behind) };
       },
       scene: () => scene,
       camera: () => camera,

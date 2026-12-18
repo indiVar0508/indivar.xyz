@@ -96,7 +96,11 @@ test('draws at most 350 calls and 600k triangles at the night start and at the d
 });
 
 test('stops at a lamp post: a car driven at one at full throttle does not pass through it, and passes beside it', async ({ page }) => {
-  await open(page);
+  // Traffic off (INT2fix 1). The head-on run stands the car in a live lane, and a traffic car 5–13 m behind it catches the
+  // standing car during the 4 s and shoves it sideways — the path drifts up to 1.4 m off the lamp's line and the post is
+  // never nearer than 1.3 m, so the car goes *beside* it, not through it. With nothing else moving, a car aimed at the post
+  // stops on it on every run (2.36–2.41 m). The subject here is the post's collider, not the traffic.
+  await open(page, '?qa&drive&traffic=off');
   await allAttached(page);
   const file = (await areaFromResponse(await page.request.get(`world/mumbai/area.json?v=${AREA_VERSION}`))) as { lamps: number[]; spawn: { position: number[] } };
   /** Puts the car 8 m from (x, z) along the lamp's arm, `side` metres to one side, facing along it, and holds the throttle for 4 s: how far it gets along the line, and how near the post. */

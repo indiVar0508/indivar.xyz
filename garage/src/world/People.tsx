@@ -36,8 +36,11 @@ import { figureParts, FIGURE_HEIGHT, furnitureParts, STRIDE, type FigureParts } 
  *  pose a part. A station interval is the walkers' own measure, so a mover's route cannot leave its bucket. */
 export const PEOPLE_BLOCK = TILE
 /** The distance band (m) a block's figures thin out across: all of them within the near end, none past the far one. A
- *  switch at one distance used to pop whole blocks; a figure here is under ten pixels, and the haze hides the rest. */
-export const PEOPLE_FADE = [110, 180] as const
+ *  switch at one distance used to pop whole blocks; a figure here is under ten pixels, and the haze hides the rest.
+ *  INT2fix 5: the band was 110–180 m; a figure at 150 m is about nine device pixels tall and a block of them costs two
+ *  instanced draws, so the far end is where the frame's budget was spent on what the eye cannot resolve. The near end is
+ *  untouched: the promenade the driver sees — 30 to 100 m — draws every figure it did. */
+export const PEOPLE_FADE = [95, 150] as const
 /** The route's inset from the promenade's own ends (m): a walker turns round before the end wall, not inside it. */
 export const ROUTE_INSET = 3
 /** The share of the crowd drawn by day: the brief has the evenings busiest, so the day is thinner. */

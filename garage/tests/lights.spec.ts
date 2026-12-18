@@ -14,7 +14,7 @@ type V1Qa = {
     carDrive(): { kmh: number; gear: number } | null;
     carPosition(): [number, number, number] | null;
     carShadow(): { x: number; y: number; z: number; alpha: number } | null;
-    lampScreens(): { tail: [number, number]; tailBox: [number, number, number, number]; road: [number, number] } | null;
+    lampScreens(behind?: number): { tail: [number, number]; tailBox: [number, number, number, number]; road: [number, number] } | null;
     groundAt(x: number, z: number): number | null;
     placeCar(x: number, z: number, yaw: number): void;
   };
@@ -254,15 +254,34 @@ test('the tail lamps glow red, and brighter and redder when braking at Night, wi
   await page.keyboard.press('Escape');
   await page.waitForTimeout(2500);
 
-  const points = () => page.evaluate(() => (window as unknown as V1Qa).garageWorld.lampScreens());
-  // Rolling, nothing on the pedals: the tail lamps are lit by the lamps' level alone.
+  // The road patch 2.3 m behind the car's centre: past the rear bumper (2.2 m, so on road and not under the car) and on the
+  // brake's spill (0.75–4.95 m behind the centre), whose bright body is at 1.9–2.7 m. Two and a half metres was inside the
+  // frame only while the car was still fast (INT2fix 4): SF2's sea bias lifts the camera and drops its look-at while the
+  // car is slow, and the point slid below the canvas's bottom edge as the car slowed — where the pixel probe read
+  // transparent black and the road looked unlit. The brake is tried at road speed, where the driving camera shows it.
+  const points = () => page.evaluate(() => (window as unknown as V1Qa).garageWorld.lampScreens(2.3));
+  // Rolling at road speed, nothing on the pedals: the tail lamps are lit by the lamps' level alone. The brake is tried at
+  // a driving speed (INT2fix 4): at 25 km/h SF2's sea bias still holds the camera in its rest pose — 0.8 m higher with its
+  // look-at 0.5 m lower — and the road the sample reads (2.5 m behind the car's centre, the middle of the brake's spill) is
+  // 14 px below the bottom edge of the canvas, where the pixel probe read transparent black and the road looked unlit. Above
+  // 40 km/h the bias is gone, the camera is the driving camera, and the spill is in frame on every run.
   await page.keyboard.press('r');
   await page.keyboard.down('w');
-  await expect.poll(() => page.evaluate(() => (window as unknown as V1Qa).garageWorld.carDrive()?.kmh ?? 0), { timeout: 30_000 }).toBeGreaterThan(25);
+  await expect.poll(() => page.evaluate(() => (window as unknown as V1Qa).garageWorld.carDrive()?.kmh ?? 0), { timeout: 40_000 }).toBeGreaterThan(60);
   await page.keyboard.up('w');
   await page.waitForTimeout(120);
   const coastPoints = await points();
   expect(coastPoints).not.toBeNull();
+  // The sample has to be on the canvas: a point past its bottom edge reads transparent black, not road.
+  const canvas = () => page.evaluate(() => { const c = document.querySelector('canvas') as HTMLCanvasElement; return { width: c.width, height: c.height }; });
+  const onScreen = async (label: string) => {
+    const [size, at] = [await canvas(), (await points())!.road];
+    expect(at[0], `${label}: the road sample is on the canvas, x`).toBeGreaterThan(4);
+    expect(at[0], `${label}: the road sample is on the canvas, x`).toBeLessThan(size.width - 4);
+    expect(at[1], `${label}: the road sample is on the canvas, y`).toBeGreaterThan(4);
+    expect(at[1], `${label}: the road sample is on the canvas, y`).toBeLessThan(size.height - 4);
+  };
+  await onScreen('coasting');
   const coast = await pixels(page, coastPoints!);
 
   // The brake held while still moving (the automatic box turns the car round only at a standstill).
@@ -270,6 +289,7 @@ test('the tail lamps glow red, and brighter and redder when braking at Night, wi
   await page.waitForTimeout(320);
   const brakePoints = await points();
   expect(brakePoints).not.toBeNull();
+  await onScreen('braking');
   const brake = await pixels(page, brakePoints!);
   await page.keyboard.up('s');
   await page.keyboard.up('w');

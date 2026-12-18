@@ -1,3 +1,6 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createServer, type AddressInfo } from 'node:net';
+import { resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 
 // LD1's loading changes, checked on the running page rather than on the bake, and LD1fix's corrections:
@@ -18,13 +21,60 @@ const marksOn = (page: Page): Promise<string[]> =>
 
 const gzipped = (body: Buffer): boolean => body.length > 2 && body[0] === 0x1f && body[1] === 0x8b;
 
+/**
+ * The Pages-like server for the wire check, started for this spec alone (LD1fix, INT2fix 7). `vite preview` never gzips a
+ * GLB, so the old check failed in every ordinary suite run whatever the world was; the rule it is about — GitHub Pages
+ * gzips every type over 512 bytes — is only true of GitHub Pages, so the spec brings that server (tools/serve-pages.ts)
+ * with it and asks *it* for the files. It serves the same `dist` the drive is served from, so the body is the file the
+ * world loads; it listens on a port of its own, so the spec passes against any `GARAGE_URL`.
+ */
+let pages: { url: string; child: ChildProcess } | undefined;
+
+/** A port nothing is listening on: asked for by the kernel, then given up for the server to take. */
+const freePort = (): Promise<number> =>
+  new Promise((found, failed) => {
+    const probe = createServer();
+    probe.on('error', failed);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address() as AddressInfo;
+      probe.close(() => found(port));
+    });
+  });
+
+test.beforeAll(async () => {
+  const [port, root] = [await freePort(), resolve(import.meta.dirname, '../dist')];
+  const child = spawn(process.execPath, [resolve(import.meta.dirname, '../tools/serve-pages.ts'), root, String(port)], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const url = `http://127.0.0.1:${port}/`;
+  // It answers before the checks run: a refused connection a second after the spawn would otherwise be the test's first.
+  const ready = (async () => {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      try {
+        if ((await fetch(`${url}world/mumbai/area.json`)).ok) return;
+      } catch {
+        // not listening yet
+      }
+      await new Promise((wake) => setTimeout(wake, 100));
+    }
+    throw new Error(`tools/serve-pages.ts did not serve ${root} on ${url}`);
+  })();
+  pages = { url, child };
+  await ready;
+});
+
+test.afterAll(() => {
+  // The server this spec started, and only it: the drive's own server is the suite's.
+  pages?.child.kill();
+  pages = undefined;
+});
+
 test('every world file is baked plain, and the host gzips it on the wire', async ({ page }) => {
   // LD1fix: GitHub Pages gzips EVERY type it serves (model/gltf-binary, application/octet-stream, JSON, wasm, …), so the
   // bake writes every file plain and lets the host compress it. (LD1 gzipped the GLB and the field because the preview
-  // host left those types raw; production never did.) The test runs against the Pages-like server (tools/serve-pages.ts),
-  // so `Content-Encoding` is what production sends; Playwright decodes it, so the body is the plain file.
+  // host left those types raw; production never did.) The wire is asked of the Pages-like server started above, so
+  // `Content-Encoding` is what production sends; Playwright decodes it, so the body is the plain file.
+  const wire = pages!.url;
   for (const name of ['tiles/0_0.glb', 'shore.bin', 'area.json', 'tiles/0_0.col', 'tiles/0_0.tet']) {
-    const response = await page.request.get(`./world/mumbai/${name}`, { headers: { 'Accept-Encoding': 'gzip' } });
+    const response = await page.request.get(`${wire}world/mumbai/${name}`, { headers: { 'Accept-Encoding': 'gzip' } });
     expect(response.status(), name).toBe(200);
     const body = await response.body();
     expect(gzipped(body), `${name} is plain in the bake`).toBe(false);
