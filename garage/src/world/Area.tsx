@@ -30,8 +30,9 @@ import { areaQa, noFailed, noQueue, watchTile } from './qa';
 import { ahead, createAttacher, createCounter, createStreamer, nearSet, timeoutSignal } from './streaming';
 import { tileTetrapods, type Tetrapod } from './tetrapod';
 import { patchSurface } from './surface';
-import { releaseShoreField, setShoreField } from './shoreTexture';
-import { SHORE_FILE } from './shoreField';
+import { applyShoreField, releaseShoreField } from './shoreTexture';
+import { SHORE_FILE, type Point2, type ShoreField } from './shoreField';
+import { decodeOrBuild, pageShore, type ShoreReady } from './shoreLoad';
 import { releaseStoneModels, Tetrapods } from './Tetrapods';
 import type { FogTier } from './sky/presets';
 
@@ -40,8 +41,9 @@ const ROOT = `${import.meta.env.BASE_URL}world/mumbai/`;
 /** A tile, ready to draw and to collide with: its meshes, its ground with kerbs and its walls (each a trimesh or null),
  *  and its tetrapods (empty if the tile has no revetment). */
 export type Tile = { name: string; scene: Object3D; surface: Trimesh | null; walls: Trimesh | null; tetrapods: Tetrapod[] };
-/** The area, the tiles that make the world ready (those within `NEAR_RADIUS` of the spawn), and the view they were chosen for. */
-export type LoadedArea = { area: AreaFile; near: Tile[]; view: string };
+/** The area, the tiles that make the world ready (those within `NEAR_RADIUS` of the spawn), the view they were chosen
+ *  for, and the coast's field (already decoded or built: LD1fix awaits it with the tiles, before the reveal). */
+export type LoadedArea = { area: AreaFile; near: Tile[]; view: string; shore: ShoreField | null };
 
 /** The tiles within this many metres of the spawn are loaded before the world is ready. */
 export const NEAR_RADIUS = 300;
@@ -184,18 +186,21 @@ let areaJson: Promise<AreaFile> | null = null;
 /**
  * The coast's distance field as it is served (`shore.bin`, tools/bake-world.ts), kept for the page once fetched: the
  * field is a property of the area, and computing it on the main thread was 1.5–2.2 s of every trip (LD1, review item
- * 1). It is fetched with area.json — in the same round trip, but NOT awaited with it: its 20 KB gzip pays the page's
- * first DecompressionStream, which cost 400–600 ms of the area phase when the area's mark waited for it. A world opened
- * again reuses these bytes.
+ * 1). LD1fix (review A1): its bytes are validated, a failure is retried twice with backoff, and the field is AWAITED
+ * beside the near tiles before the reveal — a slow download used to leave foam and the near-shore tint missing for
+ * visible frames, and a failed one cached null, so every later trip rebuilt the field on the main thread.
  */
-let shoreBytes: Promise<ArrayBuffer | null> | null = null;
+let shoreLoad: Promise<ShoreReady> | null = null;
+function startShore(signal: AbortSignal): Promise<ShoreReady> {
+  return pageShore(
+    () => fetched(`${ROOT}${SHORE_FILE}?v=${AREA_VERSION}`, signal).then((r) => r.arrayBuffer()).then((body) => inflate(body, SHORE_FILE)),
+    { aborted: () => signal.aborted },
+  );
+}
 function loadAreaJson(): Promise<AreaFile> {
   areaJson ??= tracked(async (signal) => {
-    // Started now so it overlaps the area's own fetch and parse; the map waits for it when the area mounts, seconds later.
-    shoreBytes = fetched(`${ROOT}${SHORE_FILE}?v=${AREA_VERSION}`, signal)
-      .then((r) => r.arrayBuffer())
-      .then((body) => inflate(body, SHORE_FILE))
-      .catch(() => null);
+    // Started now so it overlaps the area's own fetch and parse, and awaited with the near tiles below.
+    shoreLoad ??= startShore(signal);
     const response = await fetched(`${ROOT}area.json?v=${AREA_VERSION}`, signal);
     const file = JSON.parse(await inflateText(await response.arrayBuffer(), 'area.json')) as AreaFile;
     checkAreaVersion(file);
@@ -252,14 +257,21 @@ async function load(aspect: number, view: string, tier: FogTier): Promise<Loaded
   loadEvent({ kind: 'map', tiles: near.length, view });
   areaFiles.total += near.length;
   let arrived = 0;
-  const tiles = await Promise.all(
-    near.map(async ({ i, j, tetrapods }) => {
-      const name = tileName(i, j);
-      const tile = await counter.count(token, loadTile(name, tetrapods));
-      loadEvent({ kind: 'tile', done: ++arrived, total: near.length, tile: name, view });
-      return tile;
-    }),
-  );
+  // The coast's field arrives with the near tiles (LD1fix, review A1): both are awaited before the reveal, so the first
+  // visible frame already has foam and the near-shore tint. `shore` resolves rather than rejecting (a failure falls back
+  // to building the field once).
+  const [tiles, shore] = await Promise.all([
+    Promise.all(
+      near.map(async ({ i, j, tetrapods }) => {
+        const name = tileName(i, j);
+        const tile = await counter.count(token, loadTile(name, tetrapods));
+        loadEvent({ kind: 'tile', done: ++arrived, total: near.length, tile: name, view });
+        return tile;
+      }),
+    ),
+    (shoreLoad ??= startShore(new AbortController().signal)),
+  ]);
+  const shoreField = decodeOrBuild(shore.bytes, area.seaface.revetment as Point2[], area.seaface.kerb as Point2[]);
   // Only the newest view describes the world: a prefetch started from an old aspect (a phone turned landscape before
   // the click) may finish after the world's own recomputation, and must not put its portrait set back on the hooks.
   if (generation === newest) {
@@ -268,7 +280,7 @@ async function load(aspect: number, view: string, tier: FogTier): Promise<Loaded
     areaQa.total = area.tiles.length;
     areaQa.loaded = () => decoded.size;
   }
-  return { area, near: tiles, view };
+  return { area, near: tiles, view, shore: shoreField };
 }
 
 type ReadyLoad = { promise: Promise<LoadedArea>; loaded: boolean };
@@ -564,7 +576,8 @@ function TileView({ tile: { name, scene, surface, walls, tetrapods }, lamps, tan
  * it unmounts, and aborts what is still loading.
  */
 export function Area({ streaming, focus, lights }: { streaming: boolean; focus: Focus; lights?: { state: LampState; tier: NightTier } }) {
-  const { area: file, near, view } = useArea();
+  const loaded = useArea();
+  const { area: file, near, view, shore } = loaded;
   const { gl, scene, camera } = useThree();
   const [streamed, setStreamed] = useState<Tile[]>([]);
   const [attacher, setAttacher] = useState<ReturnType<typeof createAttacher<Tile>> | null>(null);
@@ -579,22 +592,12 @@ export function Area({ streaming, focus, lights }: { streaming: boolean; focus: 
   }, [near]);
 
   // The coast's distance field — the foam's, the near-shore water's and the paving's road-side strip — is baked from the
-  // area's two lines when they arrive (src/world/shoreTexture.ts): one texture, one fetch a fragment.
+  // area's two lines when they arrive (src/world/shoreTexture.ts): one texture, one fetch a fragment. LD1fix: it was
+  // awaited with the near tiles (load), so it is ready for the first visible frame; the data lives for the page.
   useEffect(() => {
-    // The field's bytes are already on their way (loadAreaJson); hand them over when they land. Until then the shaders
-    // read no field (open water), which is over a second before the reveal. `alive` keeps a late load from uploading a
-    // texture into a world that has closed.
-    let alive = true;
-    const apply = (bytes: ArrayBuffer | null) => {
-      if (alive) setShoreField(file.seaface.revetment, file.seaface.kerb, bytes);
-    };
-    if (shoreBytes) void shoreBytes.then(apply);
-    else apply(null);
-    return () => {
-      alive = false;
-      releaseShoreField();
-    };
-  }, [file]);
+    applyShoreField(shore);
+    return () => releaseShoreField();
+  }, [shore]);
 
   // The parts every tile shares and the page keeps — the tanks' model and material, the stone's models and material — are
   // no tile's: freed when the area closes, or three's 'dispose' listeners on them keep every closed world's renderer, and

@@ -11,6 +11,11 @@
 //   node tools/perf.ts load --url http://localhost:4211/ --runs 3 [--phone] [--case immediate|idle|both]
 //   node tools/perf.ts frames --url http://localhost:4211/ --time night|day [--phone] [--seconds 10]
 //
+// LOAD NUMBERS MUST COME FROM `tools/serve-pages.ts`, NOT `vite preview` (LD1fix): production is GitHub Pages, which gzips
+// every type it serves, and the preview leaves a .glb raw — so a load measured on the preview waits for bytes production
+// compresses. `node tools/serve-pages.ts garage/dist 4239` serves a dist the way Pages does. Frame numbers do not depend
+// on it (nothing streams during the measured frames), but serve both from the same server anyway.
+//
 // Every run gets a fresh browser. A run that fails one of the checks in `rejections()` is thrown away and repeated,
 // at most twice; what was rejected and why is reported with the numbers. `--phone` is Playwright's Pixel 7 profile;
 // for `load` it also throttles the CPU 4x and the network to 12 Mbps down, 4 Mbps up and 70 ms, all through CDP. For

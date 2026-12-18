@@ -35,6 +35,12 @@ it("declares the attributes the tile's GLB writes, and adds no loop to the fragm
   expect(shader.fragmentShader).toContain('vFacade');
   expect(shader.fragmentShader).toContain('vLayout');
   expect(shader.fragmentShader).toContain('vTrim');
+  // The layout and trim codes are constant across a triangle: flat in both stages, literally, in the GLSL3 source
+  // (LD1fix, review A3). Interpolation could round the low bits before the fragment's mod/floor decoding.
+  expect(shader.vertexShader).toContain('flat out float vLayout;');
+  expect(shader.vertexShader).toContain('flat out float vTrim;');
+  expect(shader.fragmentShader).toContain('flat in float vLayout;');
+  expect(shader.fragmentShader).toContain('flat in float vTrim;');
   expect(shader.fragmentShader).not.toMatch(/for\s*\(/);
   // The lit windows' uniform is the preset's own object, so a change of time of day relights without a recompile.
   expect(shader.uniforms.uLitShare).toBe(windowLevel.share);

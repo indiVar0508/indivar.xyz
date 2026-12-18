@@ -189,47 +189,130 @@ export interface Tetrapod {
   proud: number
 }
 
-/** A tile's tetrapods: `<i>_<j>.tet` is "TDP1", the count as a little-endian u32, then 13 float32 per unit (the 12th is
- *  its exposure and the 13th its proudness; round 1's files had 11). */
-export const TETRAPOD_MAGIC = 'TDP1'
-export const TETRAPOD_STRIDE = 13
-const HEADER = TETRAPOD_MAGIC.length + 4
+/** The cell a tile's stone is chunked into (m): one instanced mesh a level of detail a cell (Tetrapods.tsx). The file
+ *  stores a unit's position within one of these cells, so its 16 bits resolve 64 m to a millimetre. */
+export const TETRAPOD_CELL = 64
+
+/** A tile's tetrapods: `<i>_<j>.tet` — the magic "TDP2", a u16 version, the count as a u32, the cell grid's world origin
+ *  and the ranges the quantized fields are read over, then 24 bytes a unit (LD1fix: 52 bytes of float32 a unit before).
+ *
+ *  Per instance: the cell (4 bits each of i and j), x and z within that 64 m cell as u16 (0.98 mm a step), y as u16 over
+ *  the file's y range, the rotation as four signed-normalized int16 components (renormalized on read: 0.002°), the scale
+ *  as u16 over the file's range, the tint's three sRGB channels as u8, exposure as u16 over its range, and `proud` at its
+ *  full float32: the level of detail draws a prefix of the proudest-first order, so a tie the quantization invented would
+ *  change which stone the near level draws (the real placement has units less than 30 µm apart). 26 bytes a unit.
+ *  Normals and indices are NOT in the file: tetrapodMesh builds them from this module's rings (tetrapod.ts:93–139).
+ *
+ *  Version 2 is LD1fix's: the format is quantized, so an old float32 file (TDP1) fails loudly here and the bake regenerates
+ *  it. */
+export const TETRAPOD_MAGIC = 'TDP2'
+/** The file-format version this code writes and reads (`TET_VERSION`): the quantized layout of LD1fix. */
+export const TET_VERSION = 2
+/** Bytes a unit takes in the file. */
+export const TET_STRIDE = 26
+const HEADER = TETRAPOD_MAGIC.length + 2 + 4 + 4 + 4 + 3 * 8
+/** A float field's range in the file: its minimum and maximum over the tile's units. */
+type Range = { min: number; max: number }
+const rangeOf = (values: number[]): Range => {
+  if (values.length === 0) return { min: 0, max: 0 }
+  let min = Infinity
+  let max = -Infinity
+  for (const value of values) {
+    if (value < min) min = value
+    if (value > max) max = value
+  }
+  return { min, max }
+}
+const quantize = (value: number, range: Range): number => (range.max <= range.min ? 0 : Math.max(0, Math.min(65535, Math.round(((value - range.min) / (range.max - range.min)) * 65535))))
+const dequantize = (bits: number, range: Range): number => (range.max <= range.min ? range.min : range.min + (bits / 65535) * (range.max - range.min))
+/** The rotation's components: signed 16-bit normalized, clamped so -1 and 1 are both representable. */
+const snorm = (value: number): number => Math.max(-32767, Math.min(32767, Math.round(value * 32767)))
+const desnorm = (bits: number): number => bits / 32767
 
 export function encodeTetrapods(units: readonly Tetrapod[]): Uint8Array {
-  const buffer = new ArrayBuffer(HEADER + units.length * TETRAPOD_STRIDE * 4)
+  const ys = rangeOf(units.map((unit) => unit.y))
+  const scales = rangeOf(units.map((unit) => unit.scale))
+  const exposures = rangeOf(units.map((unit) => unit.exposure))
+  // The cell grid's origin: the least cell any unit is in, so the per-unit cell is a 4-bit offset from it.
+  const cells = units.map((unit) => [Math.floor(unit.x / TETRAPOD_CELL), Math.floor(unit.z / TETRAPOD_CELL)] as const)
+  const cellI = Math.min(...cells.map(([i]) => i))
+  const cellJ = Math.min(...cells.map(([, j]) => j))
+  const buffer = new ArrayBuffer(HEADER + units.length * TET_STRIDE)
   const view = new DataView(buffer)
   for (let k = 0; k < TETRAPOD_MAGIC.length; k++) view.setUint8(k, TETRAPOD_MAGIC.charCodeAt(k))
-  view.setUint32(TETRAPOD_MAGIC.length, units.length, true)
+  view.setUint16(4, TET_VERSION, true)
+  view.setUint32(6, units.length, true)
+  view.setFloat32(10, cellI * TETRAPOD_CELL, true)
+  view.setFloat32(14, cellJ * TETRAPOD_CELL, true)
+  const ranges = [ys, scales, exposures]
+  ranges.forEach((range, k) => {
+    view.setFloat32(18 + k * 8, range.min, true)
+    view.setFloat32(22 + k * 8, range.max, true)
+  })
   let at = HEADER
-  for (const unit of units) {
-    for (const value of [unit.x, unit.y, unit.z, unit.qx, unit.qy, unit.qz, unit.qw, unit.scale, unit.r, unit.g, unit.b, unit.exposure, unit.proud]) {
-      view.setFloat32(at, value, true)
-      at += 4
-    }
-  }
+  units.forEach((unit, k) => {
+    const [i, j] = cells[k]!
+    view.setUint8(at, ((i - cellI) << 4) | (j - cellJ))
+    // Within its own cell: x and z in [0, 64), so 16 bits are 0.98 mm.
+    view.setUint16(at + 1, Math.round(((unit.x - i * TETRAPOD_CELL) / TETRAPOD_CELL) * 65535), true)
+    view.setUint16(at + 3, Math.round(((unit.z - j * TETRAPOD_CELL) / TETRAPOD_CELL) * 65535), true)
+    view.setUint16(at + 5, quantize(unit.y, ys), true)
+    view.setInt16(at + 7, snorm(unit.qx), true)
+    view.setInt16(at + 9, snorm(unit.qy), true)
+    view.setInt16(at + 11, snorm(unit.qz), true)
+    view.setInt16(at + 13, snorm(unit.qw), true)
+    view.setUint16(at + 15, quantize(unit.scale, scales), true)
+    view.setUint8(at + 17, Math.max(0, Math.min(255, Math.round(unit.r * 255))))
+    view.setUint8(at + 18, Math.max(0, Math.min(255, Math.round(unit.g * 255))))
+    view.setUint8(at + 19, Math.max(0, Math.min(255, Math.round(unit.b * 255))))
+    view.setUint16(at + 20, quantize(unit.exposure, exposures), true)
+    // `proud` whole: the ordering it defines is drawn, and two units of the real field can be 30 µm apart.
+    view.setFloat32(at + 22, unit.proud, true)
+    at += TET_STRIDE
+  })
   return new Uint8Array(buffer)
 }
 
-/** A tile's units, from its `.tet` file; `name` heads any error. */
+/** A tile's units, from its `.tet` file; `name` heads any error. The quantized fields are read back to their ranges; the
+ *  rotation is renormalized (the four int16 components are each a little off the unit sphere). */
 export function decodeTetrapods(buffer: ArrayBuffer, name = 'tetrapod file'): Tetrapod[] {
   const view = new DataView(buffer)
   const magic = buffer.byteLength >= HEADER ? String.fromCharCode(...new Uint8Array(buffer, 0, TETRAPOD_MAGIC.length)) : ''
-  if (magic !== TETRAPOD_MAGIC) throw new Error(`${name}: not a tetrapod file: it does not start with ${TETRAPOD_MAGIC}`)
-  const count = view.getUint32(TETRAPOD_MAGIC.length, true)
-  if (buffer.byteLength !== HEADER + count * TETRAPOD_STRIDE * 4) {
-    throw new Error(`${name}: ${buffer.byteLength} bytes; ${count} tetrapods need ${HEADER + count * TETRAPOD_STRIDE * 4}`)
+  if (magic !== TETRAPOD_MAGIC) throw new Error(`${name}: not a tetrapod file: it does not start with ${TETRAPOD_MAGIC} (an older file: rebake)`)
+  const version = view.getUint16(TETRAPOD_MAGIC.length, true)
+  if (version !== TET_VERSION) throw new Error(`${name}: tetrapod file version ${version}; this build reads version ${TET_VERSION} (rebake)`)
+  const count = view.getUint32(6, true)
+  if (buffer.byteLength !== HEADER + count * TET_STRIDE) {
+    throw new Error(`${name}: ${buffer.byteLength} bytes; ${count} tetrapods need ${HEADER + count * TET_STRIDE}`)
   }
-  const read = ((): (() => number) => {
-    let at = HEADER
-    return () => {
-      const value = view.getFloat32(at, true)
-      at += 4
-      return value
+  const cellOriginX = view.getFloat32(10, true)
+  const cellOriginZ = view.getFloat32(14, true)
+  const read = (k: number): Range => ({ min: view.getFloat32(18 + k * 8, true), max: view.getFloat32(22 + k * 8, true) })
+  const [ys, scales, exposures] = [read(0), read(1), read(2)]
+  return Array.from({ length: count }, (_, k) => {
+    const at = HEADER + k * TET_STRIDE
+    const cell = view.getUint8(at)
+    const [i, j] = [cell >> 4, cell & 15]
+    const x = cellOriginX + i * TETRAPOD_CELL + (view.getUint16(at + 1, true) / 65535) * TETRAPOD_CELL
+    const z = cellOriginZ + j * TETRAPOD_CELL + (view.getUint16(at + 3, true) / 65535) * TETRAPOD_CELL
+    const y = dequantize(view.getUint16(at + 5, true), ys)
+    const [qx, qy, qz, qw] = [view.getInt16(at + 7, true), view.getInt16(at + 9, true), view.getInt16(at + 11, true), view.getInt16(at + 13, true)].map(desnorm) as [number, number, number, number]
+    const length = Math.hypot(qx, qy, qz, qw) || 1
+    return {
+      x,
+      y,
+      z,
+      qx: qx / length,
+      qy: qy / length,
+      qz: qz / length,
+      qw: qw / length,
+      scale: dequantize(view.getUint16(at + 15, true), scales),
+      r: view.getUint8(at + 17) / 255,
+      g: view.getUint8(at + 18) / 255,
+      b: view.getUint8(at + 19) / 255,
+      exposure: dequantize(view.getUint16(at + 20, true), exposures),
+      proud: view.getFloat32(at + 22, true),
     }
-  })()
-  return Array.from({ length: count }, () => {
-    const unit = { x: read(), y: read(), z: read(), qx: read(), qy: read(), qz: read(), qw: read(), scale: read(), r: read(), g: read(), b: read(), exposure: read(), proud: read() }
-    return unit
   })
 }
 

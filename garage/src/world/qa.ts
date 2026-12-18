@@ -8,6 +8,7 @@ import { QA } from '../qa';
 import type { CarHandle } from './Car';
 import { beginShadowFrame, shadowStats, shadowSubmissions, type ShadowStats } from './components/ContactShadows';
 import { driveIo, place } from './carPhysics';
+import { shoreUniforms } from './shoreTexture';
 
 /** Shift pulses the car has been given (QA): a pad bumper pressed behind the curtain must not be one of them. */
 export const shiftPulses = { count: 0 };
@@ -184,6 +185,8 @@ export interface GarageAreaQa {
   failedTiles: () => string[];
   /** The streaming queue: tiles waiting for a fetch slot, in flight, and decoded but not yet attached. */
   queue: () => { queued: number; inFlight: number; ready: number };
+  /** 1 once the coast's field is in the shaders (0: open water): LD1fix awaits it before the reveal. */
+  shoreFieldReady: () => number;
 }
 
 type Part = (BufferGeometry | Material) & { _listeners?: { dispose?: unknown[] } };
@@ -229,6 +232,7 @@ export function watchTile(scene: Object3D): void {
     totalTiles: () => areaQa.total,
     failedTiles: () => areaQa.failed(),
     queue: () => areaQa.queue(),
+    shoreFieldReady: () => shoreUniforms.uFieldReady.value,
   };
   Object.assign(window, { garageArea: hooks });
 }

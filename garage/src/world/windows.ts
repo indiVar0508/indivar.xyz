@@ -55,6 +55,10 @@ const HASH = /* glsl */ `
   }
 `;
 
+// The layout and trim codes are constant across a building's triangle, so they are `flat`: interpolation would let
+// perspective rounding disturb the low bits before the fragment's mod/floor decoding (LD1fix, review A3). Written as
+// `flat out`/`flat in` rather than `flat varying`: three compiles world shaders as GLSL3 (WebGL2), and the literal
+// qualifier is what the compiled source must carry.
 const VERTEX_DECL = /* glsl */ `
   attribute vec3 _facade;
   attribute float _building;
@@ -63,10 +67,10 @@ const VERTEX_DECL = /* glsl */ `
   varying vec3 vWinPos;
   varying vec3 vWinNrm;
   varying vec3 vFacade;
-  varying float vLayout;
-  varying vec3 vTint;
-  varying float vBuild;
-  varying float vTrim;
+  flat out float vLayout;
+  out vec3 vTint;
+  out float vBuild;
+  flat out float vTrim;
   ${PALETTE}
 `;
 
@@ -90,10 +94,10 @@ const FRAGMENT_DECL = /* glsl */ `
   varying vec3 vWinPos;
   varying vec3 vWinNrm;
   varying vec3 vFacade;
-  varying float vLayout;
-  varying vec3 vTint;
-  varying float vBuild;
-  varying float vTrim;
+  flat in float vLayout;
+  in vec3 vTint;
+  in float vBuild;
+  flat in float vTrim;
   ${PALETTE}
   ${CONSTANTS}
   ${HASH}

@@ -1,12 +1,11 @@
-// A world file may be gzipped (LD1): the bake writes each tile's GLB and the coast's field that way, because the host
-// serves those uncompressed (a GLB's model/gltf-binary, the field's application/octet-stream, are not in the preview
-// host's compress list), and they are the two big types. area.json and the `.col`/`.tet` files are left as they are: the
-// host gzips them on the wire, so gzipping them here would only make the page inflate them twice. The loader inflates
-// whatever is gzipped and passes the rest through — the same rule for every file.
+// A world file may be gzipped: the bake writes every file PLAIN now (LD1fix — GitHub Pages gzips every type it serves on
+// the wire, so a gzipped file on disk would only add a page-side inflate), but an older checkout, a browser cache, or a
+// host that leaves a type raw may still hand this loader a gzip member. The loader inflates whatever is gzipped and passes
+// the rest through — the same rule for every file.
 //
 // A file's first two bytes say whether it is gzipped (gzip's magic), so an unpacked file is read as it always was: the
-// loader has one path, and a stale file (a browser's cache, an older checkout) or a host that compresses the GLB too
-// never needs a matching code change. The same rule is in tools/world/packed.ts for Node.
+// loader has one path, and a stale file never needs a matching code change. The same rule is in tools/world/packed.ts for
+// Node.
 
 /** Gzip's magic: a member starts with 0x1f 0x8b. */
 export function isPacked(bytes: Uint8Array | ArrayBuffer): boolean {

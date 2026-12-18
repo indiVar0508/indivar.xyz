@@ -42,7 +42,7 @@ export type StageEvent =
   | { kind: 'physics'; done: number; total: number }
   | { kind: 'map'; tiles: number; view: string }
   | { kind: 'tile'; done: number; total: number; tile: string; view: string }
-  | { kind: 'compile'; done: number; total: number }
+  | { kind: 'compile'; done: number; total: number; source?: 'link' | 'texture' }
   | { kind: 'frame' };
 
 /** What the loading screen and the early indicator draw. */
