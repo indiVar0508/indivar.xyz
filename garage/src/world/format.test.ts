@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeCollision, encodeCollision, forward, tileName } from './format';
+import { AREA_VERSION, checkAreaVersion, decodeCollision, encodeCollision, forward, lampAt, LAMPS, ROAD_CLASSES, roadInfoOf, ROAD_INFO, tileName } from './format';
 
 // Two triangles of ground, one of kerb, none of wall; x y z per vertex.
 const ground = new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, -1, 10.5, 0, 3.25, 11, 0, 3, 10, 0, 2.75]);
@@ -12,6 +12,13 @@ describe('collision files', () => {
     expect(decoded.ground).toEqual(ground);
     expect(decoded.kerbs).toEqual(kerbs);
     expect(decoded.walls).toEqual(walls);
+  });
+
+  it('decode as views on the file’s own bytes, not copies', () => {
+    const buffer = encodeCollision({ ground, kerbs, walls });
+    const decoded = decodeCollision(buffer);
+    expect(decoded.ground.buffer).toBe(buffer);
+    expect(decoded.kerbs.buffer).toBe(buffer);
   });
 
   it('start with COL1 and the three triangle counts, then the float32 lists', () => {
@@ -54,5 +61,37 @@ describe('tiles and headings', () => {
     expect([x0, z0 + 1].map((v) => Math.abs(v) < 1e-12)).toEqual([true, true]);
     const [x1, z1] = forward(Math.PI / 2);
     expect([x1 + 1, z1].map((v) => Math.abs(v) < 1e-12)).toEqual([true, true]);
+  });
+});
+
+describe('road info and lamps', () => {
+  const file = { roadInfo: [1, 3, 0, 1, 41, 0, 2, 1, 3, 25], lamps: [1.5, -2.25, 0.75, 0, 10, 20, -1, 2] };
+
+  it('reads one road of the parallel road info', () => {
+    expect(roadInfoOf(file, 0)).toEqual({ dir: 1, lanesForward: 3, lanesBackward: 0, cls: 1, halfWidth: 41 });
+    expect(roadInfoOf(file, 1)).toEqual({ dir: 0, lanesForward: 2, lanesBackward: 1, cls: 3, halfWidth: 25 });
+    expect(ROAD_INFO).toBe(5);
+  });
+
+  it('reads one lamp', () => {
+    expect(lampAt(file, 0)).toEqual({ x: 1.5, z: -2.25, yaw: 0.75, kind: 0 });
+    expect(lampAt(file, 1)).toEqual({ x: 10, z: 20, yaw: -1, kind: 2 });
+    expect(LAMPS).toBe(4);
+  });
+
+  it('names the road classes in index order', () => {
+    expect(ROAD_CLASSES).toEqual(['motorway', 'primary', 'secondary', 'tertiary', 'residential', 'service', 'living_street', 'unclassified', 'link']);
+  });
+});
+
+describe('the area file’s version', () => {
+  it('is asked for by version, so a browser’s cached older file is never paired with this code', () => {
+    expect(AREA_VERSION).toBe(8);
+  });
+
+  it('is checked: another version is an error that says what to do', () => {
+    expect(() => checkAreaVersion({ version: 8 })).not.toThrow();
+    expect(() => checkAreaVersion({ version: 5 })).toThrow(/area\.json.*version 5.*8/);
+    expect(() => checkAreaVersion({})).toThrow(/area\.json/);
   });
 });

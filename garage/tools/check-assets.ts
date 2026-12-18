@@ -3,7 +3,7 @@
 // (spec 2026-10-11 "engine running" §3), and public/models/p60b40-turbo.glb against the game turbo kit's (spec 2026-10-18
 // §2), and public/models/drivetrain.glb against the drivetrain's (spec 2026-10-26 §2), each with its budgets; and the
 // drive world's area.json and tiles in public/world/mumbai/ against the world's (spec 2026-11-28 §5.2).
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { getBounds, NodeIO, type Document, type Mesh, type Node } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
@@ -12,8 +12,11 @@ import { assetErrors, DRIVE_WHEEL_NODES, STEER_NODES } from '../src/car/manifest
 import { CLUTCH_NODES, DOG_NODES, DRIVE_PIVOTS, driveAssetErrors, ROLLER_NODES } from '../src/drive/manifest.ts';
 import { ENGINE_PARTS, engineAssetErrors, INTERNALS_NODES, internalsAssetErrors, partNode, turboAssetErrors, type Box } from '../src/engine/manifest.ts';
 import type { Vec3 } from '../src/math.ts';
-import { decodeCollision } from '../src/world/format.ts';
+import { decodeCollision, type Area } from '../src/world/format.ts';
+import { decodeTetrapods } from '../src/world/tetrapod.ts';
+import { decodeShoreField, SHORE_FILE } from '../src/world/shoreField.ts';
 import { worldAssetErrors, type WorldTileFacts } from '../src/world/manifest.ts';
+import { readPacked, readPackedBuffer, readPackedJson } from './world/packed.ts';
 
 const models = resolve(import.meta.dirname, '../public/models');
 await MeshoptDecoder.ready;
@@ -119,22 +122,31 @@ const drivetrain = await check('drivetrain.glb', (document, bytes) => {
 
 async function checkWorld(): Promise<boolean> {
   const dir = resolve(import.meta.dirname, '../public/world/mumbai');
-  const area = JSON.parse(readFileSync(join(dir, 'area.json'), 'utf8'));
+  // The world's files are served gzipped (tools/world/packed.ts): `bytes` below is the served size, which is the budget.
+  const area = readPackedJson<Area>(join(dir, 'area.json'));
   const tiles: WorldTileFacts[] = [];
   for (const file of readdirSync(join(dir, 'tiles')).filter((name) => name.endsWith('.glb')).sort()) {
     const name = file.slice(0, -'.glb'.length);
-    const [glb, col] = [join(dir, 'tiles', file), join(dir, 'tiles', `${name}.col`)];
-    const meshes = Object.fromEntries((await io.read(glb)).getRoot().listMeshes().map((mesh) => [mesh.getName(), meshTriangles(mesh)]));
-    const data = existsSync(col) ? readFileSync(col) : null;
-    const ground = data && decodeCollision(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer).ground.length / 9;
-    tiles.push({ name, bytes: statSync(glb).size + (data?.byteLength ?? 0), meshes, ground });
+    const [glb, col, tet] = [join(dir, 'tiles', file), join(dir, 'tiles', `${name}.col`), join(dir, 'tiles', `${name}.tet`)];
+    const meshes = Object.fromEntries((await io.readBinary(new Uint8Array(readPacked(glb)))).getRoot().listMeshes().map((mesh) => [mesh.getName(), meshTriangles(mesh)]));
+    const data = existsSync(col) ? statSync(col).size : null;
+    const ground = data === null ? 0 : decodeCollision(readPackedBuffer(col), `${name}.col`).ground.length / 9;
+    let tetrapods: number | null = null;
+    if (existsSync(tet)) tetrapods = decodeTetrapods(readPackedBuffer(tet), `${name}.tet`).length;
+    tiles.push({ name, bytes: statSync(glb).size + (data ?? 0) + (existsSync(tet) ? statSync(tet).size : 0), meshes, ground, tetrapods });
   }
+  // The coast's baked distance field (LD1, review item 1): a missing or malformed file would make every trip pay the
+  // 1.5–2.2 s scan on the main thread again, with nothing in the picture to show for it.
+  const shoreFile = join(dir, SHORE_FILE);
+  const field = existsSync(shoreFile) ? decodeShoreField(readPackedBuffer(shoreFile)) : null;
   const errors = worldAssetErrors({ area, tiles });
+  if (!field) errors.unshift(`${SHORE_FILE} is missing; the coast's field would be rebuilt on the page`);
+  else if (field.data.length !== field.frame.width * field.frame.height) errors.unshift(`${SHORE_FILE} does not hold ${field.frame.width}x${field.frame.height} texels`);
   if (errors.length > 0) {
     console.error(`world/mumbai breaks its asset contract:\n${errors.join('\n')}`);
     return false;
   }
-  const megabytes = (tiles.reduce((sum, tile) => sum + tile.bytes, 0) + statSync(join(dir, 'area.json')).size) / 1048576;
+  const megabytes = (tiles.reduce((sum, tile) => sum + tile.bytes, 0) + statSync(join(dir, 'area.json')).size + statSync(shoreFile).size) / 1048576;
   const triangles = tiles.reduce((sum, tile) => sum + Object.values(tile.meshes).reduce((a, b) => a + b, 0), 0);
   console.log(`world/mumbai OK: ${tiles.length} tiles, ${megabytes.toFixed(1)} MB, ${triangles} triangles.`);
   return true;

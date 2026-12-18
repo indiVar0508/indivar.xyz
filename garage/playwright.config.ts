@@ -16,7 +16,9 @@ export default defineConfig({
   },
   webServer: external ? undefined : { command: 'npm run build && npx vite preview --port 4176 --strictPort', url: 'http://localhost:4176/', reuseExistingServer: true, timeout: 240_000 },
   projects: [
-    { name: 'desktop', use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } } },
-    { name: 'phone', use: { ...devices['Pixel 7'] } },
+    { name: 'desktop', testIgnore: /frametime\.spec/, use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } } },
+    { name: 'phone', testIgnore: /frametime\.spec/, use: { ...devices['Pixel 7'] } },
+    // The frame-time budget is measured alone, once the others are done: anything beside it slows the frame.
+    { name: 'frame', testMatch: /frametime\.spec/, dependencies: ['desktop', 'phone'], use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 }, trace: 'off' } },
   ],
 });

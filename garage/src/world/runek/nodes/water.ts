@@ -35,6 +35,8 @@ export interface WaterShape {
   world: boolean
   /** How much sky tints the water at grazing angles. */
   sky: number
+  /** How much fine ripple varies the normal across the surface (0: the swells alone). */
+  ripple?: number
   /** Sun glint exponent and strength. */
   glint: [number, number]
   /** Crest brightening. */
@@ -84,14 +86,25 @@ export function waterMaterial(record: WaterUniforms, shape: WaterShape) {
   const hx = waveH(q.add(vec2(shape.eps, 0)), t)
   const hy = waveH(q.add(vec2(0, shape.eps)), t)
   const slope = waveHeight.div(shape.eps)
-  const n = normalize(vec3(hx.sub(h).mul(slope).negate(), hy.sub(h).mul(slope).negate(), 1))
+  // The mesh's local y runs along the world's -z, so the z slope enters the local normal with the opposite sign.
+  const n = normalize(vec3(hx.sub(h).mul(slope).negate(), hy.sub(h).mul(slope), 1))
   const displaced = positionLocal.add(vec3(0, 0, h.mul(waveHeight)))
 
   const worldNormal = varying(normalize(modelWorldMatrix.mul(vec4(n, 0)).xyz))
   const worldPos = varying(modelWorldMatrix.mul(vec4(displaced, 1)).xyz)
   const wave = varying(h)
 
-  const normal = normalize(worldNormal)
+  // The same fine ripple the GLSL shader adds (C1 fix 7): per pixel from the world position, fading with distance.
+  let normal = normalize(worldNormal)
+  const rippleAmount = shape.ripple ?? 0
+  if (rippleAmount > 0) {
+    const near = smoothstep(35, 260, distance(cameraPosition, worldPos)).oneMinus()
+    const q = worldPos.xz
+    const rt = time.mul(0.9)
+    const rx = sin(dot(q, vec2(2.1, 1.4)).add(rt)).add(sin(dot(q, vec2(-1.3, 2.9)).sub(rt.mul(0.7))).mul(0.6))
+    const rz = sin(dot(q, vec2(1.7, -2.2)).add(rt.mul(1.1))).add(sin(dot(q, vec2(2.6, 1.1)).add(rt.mul(0.6))).mul(0.6))
+    normal = normalize(normal.add(vec3(rx, 0, rz).mul(float(rippleAmount).mul(0.055).mul(near.mul(0.7).add(0.3))))) as Node<'vec3'>
+  }
   const viewDir = normalize(cameraPosition.sub(worldPos))
   const m = smoothstep(-1, 1, wave)
   const fresnel = pow(float(1).sub(max(dot(normal, viewDir), 0)), 3)

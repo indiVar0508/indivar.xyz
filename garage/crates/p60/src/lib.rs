@@ -35,26 +35,28 @@ fn drive() -> &'static mut Drive {
 
 /// Where each part of `drive_io` starts, and its length.
 const IO_INPUTS: usize = 0;
-const IO_CONTACTS: usize = 6;
-const IO_FORCES: usize = 26;
-const IO_STATE: usize = 38;
-const IO_LEN: usize = 51;
+const IO_CONTACTS: usize = 7;
+const IO_FORCES: usize = 27;
+const IO_STATE: usize = 39;
+const IO_LEN: usize = 65;
 
 /// The page's car (car.rs) and the array it shares with the page. Wheels go front left, front right, rear left, rear
 /// right; car.rs gives the axes and signs.
 ///
 /// | Slots | Contents |
 /// | --- | --- |
-/// | 0–5 | inputs: throttle, brake, steer (−1…1), handbrake, shift (−1, 0, 1), auto (0/1) |
-/// | 6–25 | contacts ×4: hit (0/1), compression, compression_speed, forward_speed, side_speed |
-/// | 26–37 | forces ×4: suspension, forward, side |
-/// | 38–50 | state: steer angle, rpm, load, gear (−1 R, 0 N, 1–6), wheel spin ×4 (rad/s), speed (m/s), pedal, cut (0/1), clutch (N·m), backward (0/1) |
+/// | 0–6 | inputs: throttle, brake, steer (−1…1), handbrake, shift (−1, 0, 1), auto (0/1), assists (0/1) |
+/// | 7–26 | contacts ×4: hit (0/1), compression, compression_speed, forward_speed, side_speed |
+/// | 27–38 | forces ×4: suspension, forward, side |
+/// | 39–64 | state: steer angle, rpm, load, gear (−1 R, 0 N, 1–6), wheel spin ×4 (rad/s), speed (m/s), pedal, cut (0/1), clutch (N·m), backward (0/1), slip ratio ×4, service brake torque ×4 (N·m), traction scale (0–1), stability brake torque ×4 (N·m) |
 ///
 /// The state's load is what the engine gets from the throttle and idle control (as `synth_load`). Its pedal is the
 /// accelerator as the engine takes it, before the throttle body follows it: the brake pedal while the automatic box
 /// reverses. Cut is 1 while the limiter or an upshift cuts the spark, and clutch is the torque through the clutch. The
 /// sound follows the engine from these (`synth_follow`). Backward is 1 while the automatic box is reversing, its pedals
-/// swapped (the brake drives, the accelerator brakes and, held at a standstill, turns the car round again).
+/// swapped (the brake drives, the accelerator brakes and, held at a standstill, turns the car round again). The last
+/// three groups are the assists as they acted in the step: each wheel's slip ratio, the brake torque each wheel got
+/// after ABS, the traction control's drive scale, and the stability assist's corrective torque on each wheel.
 struct Drive {
     car: Car,
     io: [f32; IO_LEN],
@@ -73,6 +75,9 @@ impl Drive {
     fn new() -> Self {
         let mut io = [0.0; IO_LEN];
         io[IO_INPUTS + 5] = 1.0;
+        // The assists are on by default, as the Settings page has them; the page writes the setting before every step.
+        // The test fixtures that measure the raw car set this to 0 explicitly.
+        io[IO_INPUTS + 6] = 1.0;
         let mut drive = Self { car: Car::new(), io };
         drive.publish();
         drive
@@ -87,6 +92,7 @@ impl Drive {
             handbrake: input(3),
             shift: input(4).round().clamp(-1.0, 1.0) as i32,
             auto: input(5) != 0.0,
+            assists: input(6) != 0.0,
         };
         self.car.prepare(finite(dt), inputs);
         self.publish();
@@ -107,10 +113,16 @@ impl Drive {
     fn publish(&mut self) {
         let car = &self.car;
         let spin = car.wheels.map(|wheel| wheel.spin);
+        let slip = car.wheels.map(|wheel| wheel.slip);
         let engine = &car.engine;
         let cut = engine.cut || engine.drive.cutting();
         let backward = car.gearbox.backward as u32 as f32;
-        let state = [car.steer, engine.rpm, engine.effective, car.gear() as f32, spin[0], spin[1], spin[2], spin[3], car.speed, engine.pedal(), cut as u32 as f32, engine.drive.clutch, backward];
+        let mut state = [0.0; IO_LEN - IO_STATE];
+        state[..13].copy_from_slice(&[car.steer, engine.rpm, engine.effective, car.gear() as f32, spin[0], spin[1], spin[2], spin[3], car.speed, engine.pedal(), cut as u32 as f32, engine.drive.clutch, backward]);
+        state[13..17].copy_from_slice(&slip);
+        state[17..21].copy_from_slice(&car.brake_torque());
+        state[21] = car.traction_scale();
+        state[22..26].copy_from_slice(&car.stability_torque());
         self.io[IO_STATE..].copy_from_slice(&state);
     }
 }
@@ -355,6 +367,9 @@ pub extern "C" fn p60_constant(id: u32) -> f32 {
         12 => drivetrain::MASS,
         13 => car::STOPPED_SPEED,
         14 => car::TURN_PEDAL,
+        15 => car::FRONT_BRAKE,
+        16 => car::REAR_BRAKE,
+        17 => car::STABILITY_BRAKE,
         _ => f32::NAN,
     }
 }

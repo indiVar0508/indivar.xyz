@@ -12,6 +12,8 @@ class AudioController {
   private radioPlaying = false;
   private engine: Promise<EngineSound> | null = null;
   private turbo = false;
+  /** The sound is wanted on: a room tone still to be built is dropped if it goes off first. */
+  private wanted = false;
   /** Told whenever the engine's status changes on the audio thread. */
   onEngineStatus: (status: EngineStatus) => void = () => undefined;
   /** Told whenever the gearbox changes gear. */
@@ -21,6 +23,7 @@ class AudioController {
   private lastShiftUp = true;
 
   async setEnabled(on: boolean): Promise<void> {
+    this.wanted = on;
     if (!on) {
       this.resetEngine();
       this.ambience?.stop();
@@ -35,11 +38,19 @@ class AudioController {
       this.master.connect(new DynamicsCompressorNode(this.ctx)).connect(this.ctx.destination);
     }
     await this.ctx.resume();
-    if (!this.ambience) {
-      this.ambience = new Ambience(this.ctx, this.master!);
-      this.ambience.start();
-    }
+    // The room tone is four seconds of noise and a filter graph, synthesized on this thread — a task of its own, so that
+    // the Drive out click that starts the engine (plan M3 L1) paints its door and its loading ticker first. The context,
+    // and its resume, stay in the click: that is the gesture the browser wants.
+    if (!this.ambience) setTimeout(() => this.startAmbience(), 0);
     if (this.track) await this.track.play().catch(() => undefined);
+    this.duck();
+  }
+
+  /** The garage's room tone, built a task after the sound is turned on (see `setEnabled`), unless it has been turned off. */
+  private startAmbience(): void {
+    if (!this.wanted || !this.ctx || !this.master || this.ambience) return;
+    this.ambience = new Ambience(this.ctx, this.master);
+    this.ambience.start();
     this.duck();
   }
 

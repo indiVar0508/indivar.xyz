@@ -19,6 +19,7 @@ export function CameraRig({ bay }: { bay: Vec3 }) {
   const camera = useThree((state) => state.camera);
   const size = useThree((state) => state.size);
   const timer = useMemo(() => ({ idle: 0 }), []);
+  const starts = useRef(0);
 
   const coveredBottom = useGarage((state) => state.coveredBottom);
   const coveredTop = useGarage((state) => state.coveredTop);
@@ -61,6 +62,7 @@ export function CameraRig({ bay }: { bay: Vec3 }) {
     rig.touches.two = CameraControlsImpl.ACTION.TOUCH_DOLLY;
     rig.touches.three = CameraControlsImpl.ACTION.NONE;
     const takeOver = () => {
+      starts.current++;
       timer.idle = -Infinity; // the visitor is driving; no drift until the next return to the showroom
     };
     rig.addEventListener('controlstart', takeOver);
@@ -69,7 +71,11 @@ export function CameraRig({ bay }: { bay: Vec3 }) {
 
   useEffect(() => {
     if (!QA) return;
-    Object.assign(window, { garageCamera: () => camera.position.toArray() });
+    Object.assign(window, {
+      garageCamera: () => camera.position.toArray(),
+      // The controls' own state (Codex 8): a drag in the drive must not start them while the garage is hidden.
+      garageCameraControls: { enabled: () => controls.current?.enabled ?? false, starts: () => starts.current },
+    });
   }, [camera]);
 
   useFrame((_, dt) => {
@@ -84,6 +90,10 @@ export function CameraRig({ bay }: { bay: Vec3 }) {
       makeDefault
       smoothTime={0.55}
       draggingSmoothTime={0.12}
+      // The garage is gone while driving: its controls take no drag, wheel or touch (the document listeners a drag in
+      // progress put there go with `enabled = false`, camera-controls' own `cancel`). A drag in the drive cannot turn a
+      // camera nobody can see (Codex 8).
+      enabled={!leaving}
     />
   );
 }

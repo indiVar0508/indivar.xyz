@@ -11,6 +11,7 @@ import { FlowField, readFlows } from './flows';
 import { Optional } from './Internals';
 import { spinStep } from './motion';
 import { ghostMaterial, type EngineRig } from './prepareEngine';
+import { useReleaseOnUnmount } from '../releaseGltf';
 
 export const TURBO_URL = `${import.meta.env.BASE_URL}models/p60b40-turbo.glb`;
 
@@ -42,6 +43,7 @@ function prepareTurbo(root: Object3D): Kit {
 /** The kit itself: on the engine, with the stock tail pipes off, spinning and glowing with boost. */
 function Kit({ rig }: { rig: EngineRig }) {
   const gltf = useLoader(GLTFLoader, TURBO_URL, (loader) => loader.setMeshoptDecoder(MeshoptDecoder));
+  useReleaseOnUnmount(gltf.scene);
   const kit = useMemo(() => prepareTurbo(gltf.scene), [gltf]);
   const xray = useGarage((state) => state.inside && isHoodOpen(state.view));
   const ghosted = useGarage((state) => isDriveView(state.view)) || xray;

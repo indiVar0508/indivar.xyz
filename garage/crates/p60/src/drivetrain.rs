@@ -86,7 +86,7 @@ pub struct Drivetrain {
     /// Reverse is in, through 1st's gears (`gear` is 1).
     pub reverse: bool,
     pub(crate) locked: bool,
-    shift: f32,
+    pub(crate) shift: f32,
     upshift: bool,
 }
 

@@ -66,6 +66,8 @@ pub struct Engine {
     pub overrun: f32,
     /// The game turbo kit is fitted. The real P60B40 is naturally aspirated.
     pub turbo: bool,
+    /// What share of the engine's drive torque reaches the wheels: the traction control cuts it (1 full, 0 cut).
+    pub drive_scale: f32,
     /// Turbo boost, 0 to 1.
     pub boost: f32,
     /// Set when the blow-off valve opens, to the boost it dumps; the synthesizer takes it and clears it.
@@ -99,6 +101,7 @@ impl Engine {
             elapsed: 0.0,
             overrun: -1.0,
             turbo: false,
+            drive_scale: 1.0,
             boost: 0.0,
             blowoff: 0.0,
             drive: Drivetrain::default(),
@@ -202,7 +205,7 @@ impl Engine {
                     self.cut = false;
                 }
                 let boosted = 1.0 + BOOST_TORQUE * self.boost;
-                let drive = if self.cut || self.drive.cutting() { 0.0 } else { TORQUE_GAIN * torque(self.rpm) * self.effective * boosted };
+                let drive = if self.cut || self.drive.cutting() { 0.0 } else { TORQUE_GAIN * torque(self.rpm) * self.effective * boosted * self.drive_scale };
                 self.rpm = self.turn(self.rpm, drive - losses(self.rpm, self.effective), true, dt, road);
                 speed = self.firing_speed();
                 self.time_overrun(dt);

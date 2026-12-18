@@ -9,11 +9,13 @@ import { BUDGETS, splitChunks, type ViteManifest } from '../build/budget.ts';
 const dist = resolve(import.meta.dirname, '../dist');
 const manifest: ViteManifest = JSON.parse(readFileSync(join(dist, '.vite/manifest.json'), 'utf8'));
 const { drive } = splitChunks(manifest);
+// The drive world's Web Workers (the traffic sim) are built beside the chunks but are not in the manifest: they load only from the drive world.
 const driveFiles = new Set(drive);
 const assets = readdirSync(join(dist, 'assets')).filter((file) => file.endsWith('.js'));
+const isWorker = (file: string) => /^traffic-worker-.*\.js$/.test(file);
 const groups = {
-  garage: assets.filter((file) => !driveFiles.has(`assets/${file}`)),
-  drive: assets.filter((file) => driveFiles.has(`assets/${file}`)),
+  garage: assets.filter((file) => !driveFiles.has(`assets/${file}`) && !isWorker(file)),
+  drive: assets.filter((file) => driveFiles.has(`assets/${file}`) || isWorker(file)),
 };
 
 let failed = false;

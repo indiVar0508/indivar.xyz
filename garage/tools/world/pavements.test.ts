@@ -29,7 +29,7 @@ function normal([a, b, c]: Triangle): [number, number, number] {
   const length = Math.hypot(...n)
   return n.map((x) => x / length) as [number, number, number]
 }
-const none = { roads: [road], buildings: [], shore: [] }
+const none = { roads: [road], buildings: [], shore: [], aside: [] }
 
 describe('pavements', () => {
   expect(area(road)).toBeGreaterThan(0)

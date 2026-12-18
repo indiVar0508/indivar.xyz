@@ -30,6 +30,13 @@ export const GRAVITY = 9.81;
  *  tyres (0.015 × each tyre's load against its wheel's spin), so none is added here. */
 export const SPRING = 60_000;
 export const DRAG = 0.48;
+/** The assists' downforce (N per (m/s)²), and the shares of it at the front and rear axles: applied as body forces at
+ *  the axles, so the springs carry the extra load and the tyres get no extra grip from it. */
+export const DOWNFORCE = 0.65;
+export const DOWNFORCE_FRONT = 0.4;
+/** How long the downforce takes to ramp fully in or out when the assists are switched (s): about a fifth of a second,
+ *  so it never changes by more than a twelfth of its value in one 1/120 s step. */
+export const DOWNFORCE_SECONDS = 0.2;
 /** Where the body's origin stands at rest: the ground under its tyres, as in the model. */
 export const REST_HEIGHT = 0;
 
@@ -68,6 +75,9 @@ export interface CarBody {
   setAngvel(velocity: Vector, wakeUp: boolean): void;
 }
 
+/** Rapier's QueryFilterFlags.EXCLUDE_DYNAMIC: a ray that passes dynamic bodies. */
+const EXCLUDE_DYNAMIC = 4;
+
 /** What the wheels need of the physics world: Rapier's ray-cast, which leaves the car's own body out. */
 export interface CarWorld {
   castRayAndGetNormal(
@@ -98,6 +108,8 @@ export type CarSim = {
   /** How far each spring is compressed with the car at rest (m). */
   sag: number[];
   wheels: WheelPose[];
+  /** How much of the assists' downforce is applied now (0 to 1), ramped as the setting moves. */
+  downforce: number;
 };
 
 /**
@@ -122,6 +134,7 @@ export function createCarSim(wasm: P60Exports, wheels: readonly Vec3[]): CarSim 
     reach,
     sag,
     wheels: wheels.map(() => ({ steer: 0, spin: 0, lift: 0 })),
+    downforce: 0,
   };
 }
 
@@ -175,7 +188,8 @@ export function stepCar(sim: CarSim, world: CarWorld, body: CarBody, dt: number)
     const forward = add(scale(ahead, c), scale(left, s));
     const side = add(scale(left, c), scale(ahead, -s));
     const origin = add(at, rotate(q, mount));
-    const hit = world.castRayAndGetNormal({ origin: vector(origin), dir: vector(down) }, sim.reach, true, undefined, undefined, undefined, body);
+    // The road is fixed: the traffic's dynamic bodies are no ground (a wheel over a taxi's roof would stand on it).
+    const hit = world.castRayAndGetNormal({ origin: vector(origin), dir: vector(down) }, sim.reach, true, EXCLUDE_DYNAMIC, undefined, undefined, body);
     const reach = hit ? hit.timeOfImpact : sim.reach;
     const point = add(origin, scale(down, reach));
     const motion = tuple(body.velocityAtPoint(vector(point)));
@@ -203,6 +217,21 @@ export function stepCar(sim: CarSim, world: CarWorld, body: CarBody, dt: number)
   });
   const speed = Math.hypot(...velocity);
   body.addForce(vector(scale(velocity, -DRAG * speed)), true);
+  // The assists' downforce at the axles: the springs take it, so it is load rather than a grip multiplier. It ramps in
+  // and out with the setting, so switching the assists can't drop 500 N on the body in one step.
+  const wantDownforce = io[DRIVE_IO.assists] ? 1 : 0;
+  sim.downforce = Math.max(0, Math.min(1, sim.downforce + Math.max(-dt / DOWNFORCE_SECONDS, Math.min(dt / DOWNFORCE_SECONDS, wantDownforce - sim.downforce))));
+  if (sim.downforce > 0) {
+    const force = DOWNFORCE * speed * speed * sim.downforce;
+    const axle = (a: number, b: number) => (sim.mounts[a]![2] + sim.mounts[b]![2]) / 2;
+    for (const [share, z] of [
+      [DOWNFORCE_FRONT, axle(0, 1)],
+      [1 - DOWNFORCE_FRONT, axle(2, 3)],
+    ] as const) {
+      const point = add(at, rotate(q, [0, 0, z]));
+      body.addForceAtPoint(vector(scale(down, share * force)), vector(point), true);
+    }
+  }
 }
 
 /**
@@ -219,7 +248,7 @@ export function fixedSteps(clock: { lag: number }, dt: number): number {
 }
 
 /** Stands the car on its wheels at (x, z), at rest height, turned `yaw` about +y (0 faces +z), standing still. */
-function place(body: CarBody, x: number, z: number, yaw: number): void {
+export function place(body: CarBody, x: number, z: number, yaw: number): void {
   body.setTranslation({ x, y: REST_HEIGHT, z }, true);
   body.setRotation({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) }, true);
   body.setLinvel({ x: 0, y: 0, z: 0 }, true);

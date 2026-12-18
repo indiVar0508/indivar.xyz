@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { initialProgress } from '../world/loadProgress';
 import { useGarage } from './store';
 import { SHOWROOM } from './view';
 
@@ -6,6 +7,13 @@ describe('useGarage', () => {
   beforeEach(() =>
     useGarage.setState({ view: SHOWROOM, quality: 'high', ready: false, soundOn: false, ownTrack: null, trackError: null, inside: false, xray: 'engine', turbo: false, mode: 'garage', radioOpen: false, driveError: null }),
   );
+
+  it('starts the drive’s bar at the reducer’s own beginning', () => {
+    // The store keeps a literal copy of it, so the garage's chunk needs no part of the reducer (world/loadProgress.ts).
+    expect(useGarage.getState().loadProgress).toEqual(initialProgress(0));
+    useGarage.getState().driveOut();
+    expect(useGarage.getState().loadProgress).toEqual(initialProgress(0));
+  });
 
   it('routes view actions through the reducer', () => {
     useGarage.getState().dispatch({ type: 'select-car', id: 'hood' });
@@ -74,13 +82,15 @@ describe('useGarage', () => {
     s.driveOut();
     const out = useGarage.getState();
     // The radio plays on while driving (R42).
-    expect(out).toMatchObject({ mode: 'drive', view: SHOWROOM, inside: false, radioOpen: true, worldProgress: 0, driveError: null });
+    expect(out).toMatchObject({ mode: 'drive', view: SHOWROOM, inside: false, radioOpen: true, driveError: null });
+    expect(out.loadProgress.fraction).toBe(0);
     expect(out.leftAt).toBeGreaterThanOrEqual(before);
     expect(out.leftAt).toBeLessThanOrEqual(performance.now());
     // Pressed again on the way out, it changes nothing.
-    s.setWorldProgress(0.4);
+    s.setLoadProgress({ ...useGarage.getState().loadProgress, fraction: 0.4 });
     s.driveOut();
-    expect(useGarage.getState()).toMatchObject({ leftAt: out.leftAt, worldProgress: 0.4 });
+    expect(useGarage.getState()).toMatchObject({ leftAt: out.leftAt });
+    expect(useGarage.getState().loadProgress.fraction).toBe(0.4);
     const back = performance.now();
     s.backToGarage();
     expect(useGarage.getState()).toMatchObject({ mode: 'garage', driveError: null });

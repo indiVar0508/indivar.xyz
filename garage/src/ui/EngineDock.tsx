@@ -5,6 +5,7 @@ import { gearLabel, kmh } from '../drive/gears';
 import { loadKinematics } from '../engine/p60';
 import { useGarage } from '../state/store';
 import { isHoodOpen, showsGearbox, type XrayView } from '../state/view';
+import { prefetchWorld } from './prefetch';
 import { Tach } from './Tach';
 
 async function startEngine(): Promise<void> {
@@ -153,13 +154,16 @@ function GearControls() {
  */
 function DriveOut({ stopped }: { stopped: boolean }) {
   const leaving = useGarage((state) => state.mode === 'drive');
-  const progress = Math.round(useGarage((state) => state.worldProgress) * 100);
+  const progress = Math.round(useGarage((state) => state.loadProgress.fraction) * 100);
   const coveredTop = useGarage((state) => state.coveredTop);
   const press = () => {
     const { driveOut, backToGarage } = useGarage.getState();
     if (leaving) return backToGarage();
-    if (stopped) void startEngine();
+    // The door starts in this task, before the engine's start: the click's own mark is in `driveOut` (store.ts), and
+    // the loading bar and the small indicator it feeds are on screen a frame later. Starting the engine stays in the
+    // click's task, where the browser wants the gesture for the sound.
     driveOut();
+    if (stopped) void startEngine();
   };
   return (
     <button
@@ -168,6 +172,9 @@ function DriveOut({ stopped }: { stopped: boolean }) {
       aria-label={leaving ? `Cancel: Mumbai ${progress}% loaded` : 'Drive out'}
       style={{ '--progress': `${progress}%`, '--covered-top': `${coveredTop}px` } as CSSProperties}
       onClick={press}
+      onPointerEnter={prefetchWorld}
+      onFocus={prefetchWorld}
+      onPointerDown={prefetchWorld}
     >
       {leaving ? <Label long={`Cancel · Mumbai ${progress}%`} short={`Cancel ${progress}%`} /> : <Label long="Drive out" short="Drive" />}
     </button>
