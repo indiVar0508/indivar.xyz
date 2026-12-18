@@ -284,9 +284,14 @@ test('the tail lamps glow red, and brighter and redder when braking at Night, wi
   await onScreen('coasting');
   const coast = await pixels(page, coastPoints!);
 
-  // The brake held while still moving (the automatic box turns the car round only at a standstill).
+  // The brake held while still moving (the automatic box turns the car round only at a standstill). The sample is read
+  // 120 ms after the brake goes on, not 320 (INT2fix rerun 4): while the car slows, the chase camera closes on it — the
+  // road 2.3 m behind the car slides down the frame at about 0.4 px/ms — so after 320 ms of braking it sat at row 842–888
+  // of 855–900 and in 2 of 5 runs went past the bottom edge, where the probe reads transparent black (redness 0). At
+  // 120 ms the brake's spill is already at full redness on the road (88–97 against coasting's 25) and the driving camera
+  // still holds it in frame (rows 770–803).
   await page.keyboard.down('s');
-  await page.waitForTimeout(320);
+  await page.waitForTimeout(120);
   const brakePoints = await points();
   expect(brakePoints).not.toBeNull();
   await onScreen('braking');

@@ -37,10 +37,10 @@ import { figureParts, FIGURE_HEIGHT, furnitureParts, STRIDE, type FigureParts } 
 export const PEOPLE_BLOCK = TILE
 /** The distance band (m) a block's figures thin out across: all of them within the near end, none past the far one. A
  *  switch at one distance used to pop whole blocks; a figure here is under ten pixels, and the haze hides the rest.
- *  INT2fix 5: the band was 110–180 m; a figure at 150 m is about nine device pixels tall and a block of them costs two
- *  instanced draws, so the far end is where the frame's budget was spent on what the eye cannot resolve. The near end is
- *  untouched: the promenade the driver sees — 30 to 100 m — draws every figure it did. */
-export const PEOPLE_FADE = [95, 150] as const
+ *  INT2fix 5 measured the narrower 95–150 m band against this one and it does not pay: the people's whole cost uncapped
+ *  is 0.5–1.4 ms of a ~12–14 ms frame, and the gate's medians for the commit with the band (f664083, 23.5 ms) against the
+ *  one without it (47c107b, 22.9 ms) differ by less than the gate's own run-to-run spread, so the band was put back. */
+export const PEOPLE_FADE = [110, 180] as const
 /** The route's inset from the promenade's own ends (m): a walker turns round before the end wall, not inside it. */
 export const ROUTE_INSET = 3
 /** The share of the crowd drawn by day: the brief has the evenings busiest, so the day is thinner. */
