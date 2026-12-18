@@ -129,6 +129,56 @@ export function buildShoreField(shore: readonly Point2[], kerb: readonly Point2[
   return { data, frame }
 }
 
+/**
+ * The field's file on the wire (`public/world/mumbai/shore.bin`, fetched with the area's version): a short header, then
+ * one byte a texel. It is baked offline (tools/bake-world.ts) because the scan above is 1 066 x 169 texels against 36
+ * segments — 1.5–2.2 s on the main thread, which the loading screen used to pay on every trip (LD1, review item 1). The
+ * frame travels with the bytes so the page never recomputes it, and the file is small enough that the header's 36 bytes
+ * cost nothing (the whole band is under 0.2 MB raw, about 150 KB gzipped).
+ */
+export const SHORE_FILE = 'shore.bin'
+const SHORE_MAGIC = 0x53484631 // 'SHF1'
+const SHORE_HEADER = 4 + 2 + 2 + 4 + 4 * 6 // magic, width, height, texel, origin (2), along (2), across (2)
+
+/** The field as the file it is served as. */
+export function encodeShoreField(field: ShoreField): Uint8Array {
+  const { data, frame } = field
+  const bytes = new Uint8Array(SHORE_HEADER + data.length)
+  const view = new DataView(bytes.buffer)
+  view.setUint32(0, SHORE_MAGIC, true)
+  view.setUint16(4, frame.width, true)
+  view.setUint16(6, frame.height, true)
+  view.setFloat32(8, frame.texel, true)
+  view.setFloat32(12, frame.origin[0], true)
+  view.setFloat32(16, frame.origin[1], true)
+  view.setFloat32(20, frame.along[0], true)
+  view.setFloat32(24, frame.along[1], true)
+  view.setFloat32(28, frame.across[0], true)
+  view.setFloat32(32, frame.across[1], true)
+  bytes.set(data, SHORE_HEADER)
+  return bytes
+}
+
+/** The field back from its file, checked: a short or foreign file is a clear error rather than a skewed map. */
+export function decodeShoreField(bytes: Uint8Array | ArrayBuffer): ShoreField {
+  const body = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+  if (body.length < SHORE_HEADER) throw new Error(`${SHORE_FILE}: ${body.length} bytes, too short for a shore field`)
+  const view = new DataView(body.buffer, body.byteOffset, body.byteLength)
+  if (view.getUint32(0, true) !== SHORE_MAGIC) throw new Error(`${SHORE_FILE}: not a shore field (bad magic)`)
+  const [width, height, texel] = [view.getUint16(4, true), view.getUint16(6, true), view.getFloat32(8, true)]
+  if (body.length !== SHORE_HEADER + width * height) throw new Error(`${SHORE_FILE}: ${width}x${height} texels, but ${body.length - SHORE_HEADER} bytes of field`)
+  const frame: ShoreFieldFrame = {
+    width,
+    height,
+    texel,
+    origin: [view.getFloat32(12, true), view.getFloat32(16, true)],
+    along: [view.getFloat32(20, true), view.getFloat32(24, true)],
+    across: [view.getFloat32(28, true), view.getFloat32(32, true)],
+  }
+  // A copy of the header's own bytes: the DataTexture takes this array, and the response buffer is not ours to keep.
+  return { data: body.slice(SHORE_HEADER, SHORE_HEADER + width * height), frame }
+}
+
 /** The field's value at a world point, bilinearly (exactly what the shader's one texture fetch gives), with its position
  *  in texels so a test can compare it with the scan the field was baked from. */
 export function sampleShoreField(field: ShoreField, x: number, z: number): { shore: number; texel: [number, number] } {

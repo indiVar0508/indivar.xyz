@@ -24,7 +24,10 @@ const arrivals = new Map<string, { map?: StageEvent; tile?: StageEvent }>();
 /** The view this trip's waterfront counts: named by the world when it mounts (`useArea`'s view event). */
 let tripView: string | null = null;
 
-/** The mark a stage event makes: `drive:physics`, `drive:area`, `drive:tile:12_-3`, `drive:compile:2`, `drive:frame`. */
+/** The mark a stage event makes: `drive:physics`, `drive:area`, `drive:tile:12_-3`, `drive:compile:start`,
+ *  `drive:link:<n>` for a program link, `drive:texture:<n>` for a texture upload, `drive:frame`. LD1fix, review B1: the
+ *  links and the uploads used to make indistinguishable `compile:<n>` marks, so a phases file could not say where the
+ *  ~5 s between the near tiles and the first frame went. They no longer share a name. */
 function markOf(event: StageEvent): string | null {
   switch (event.kind) {
     case 'view':
@@ -36,7 +39,8 @@ function markOf(event: StageEvent): string | null {
     case 'tile':
       return `tile:${event.tile}`;
     case 'compile':
-      return event.done === 0 ? 'compile:start' : `compile:${event.done}`;
+      if (event.source === 'texture') return `texture:${event.done}`;
+      return event.done === 0 ? 'compile:start' : `link:${event.done}`;
     case 'frame':
       return 'frame';
   }
@@ -74,15 +78,15 @@ export function loadEvent(event: StageEvent): void {
   tell();
 }
 
-/** One program family finished, of the work the graphics stage expects: "Graphics done of total". */
+/** One program LINKED, of the work the graphics stage expects: "Graphics done of total". It marks `drive:link:<n>`. */
 export function compileProgram(done: number, total: number): void {
-  loadEvent({ kind: 'compile', done, total });
+  loadEvent({ kind: 'compile', done, total, source: 'link' });
 }
 
-/** One texture uploaded, of the work the graphics stage expects: it moves the same graphics bar, and marks itself. */
+/** One texture UPLOADED, of the work the graphics stage expects: it moves the same graphics bar, and marks
+ *  `drive:texture:<n>` — a different thing from a link, and a different mark (LD1fix, review B1). */
 export function textureUploaded(done: number, total: number): void {
-  loadEvent({ kind: 'compile', done, total });
-  mark(`texture:${done}`);
+  loadEvent({ kind: 'compile', done, total, source: 'texture' });
 }
 
 /**

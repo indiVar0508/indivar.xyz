@@ -22,11 +22,26 @@ describe('cached', () => {
 });
 
 describe('cached, unfinished', () => {
-  it('forgets a load that hasn’t finished when a new world opens (a stalled one the last world gave up on)', async () => {
+  it('keeps a load still under way when a new world opens: a mid-prefetch open joins it instead of starting again', async () => {
+    // LD1fix, review A4: the p60's prefetch is pending when the drive opens. A retry at that moment used to discard the
+    // promise, and the world's own get started a second instantiation. It must be the same promise, one load.
     let calls = 0;
-    const file = cached(() => (++calls === 1 ? new Promise<number>(() => undefined) : Promise.resolve(calls)));
-    void file.get();
+    let release!: (value: number) => void;
+    const file = cached(() => {
+      calls++;
+      return new Promise<number>((resolve) => (release = resolve));
+    });
+    const prefetch = file.get();
+    file.retry(); // the world opens while the prefetch is still in flight
+    const opened = file.get();
+    expect(opened).toBe(prefetch);
+    release(7);
+    await expect(prefetch).resolves.toBe(7);
+    await expect(opened).resolves.toBe(7);
+    expect(calls).toBe(1);
+    // A finished load is kept across openings too: no second instantiation on the next drive.
     file.retry();
-    await expect(file.get()).resolves.toBe(2);
+    await expect(file.get()).resolves.toBe(7);
+    expect(calls).toBe(1);
   });
 });

@@ -4,6 +4,7 @@ import { buildingHeight, buildingId, buildingWalls, extrudeBuildings, FACADE, ro
 import { readOsm, type Osm, type Tags } from './osm.ts'
 import { area, contains, distanceToSegment, type Point, type Polyline } from './polygon.ts'
 import { AREA, projection } from './project.ts'
+import { TRIM_CODE } from './trim.ts'
 
 const proj = projection(AREA)
 
@@ -221,7 +222,9 @@ describe('the facade attributes', () => {
     const count = walls.positions.length / 3
     expect(walls.facade).toHaveLength(count * 3)
     expect(walls.building).toHaveLength(count)
-    return { count, facade: walls.facade!, building: walls.building! }
+    expect(walls.layout).toHaveLength(count) // one packed integer a vertex (LD1), not four numbers
+    expect(walls.trim).toHaveLength(count)
+    return { count, facade: walls.facade!, building: walls.building!, layout: walls.layout!, trim: walls.trim! }
   }
 
   it('gives every wall vertex a building id, its u and v, and the roof height', () => {
@@ -332,7 +335,8 @@ describe('rooftop water tanks', () => {
 describe('the facade attributes (FA1fix)', () => {
   const facadeOf = (walls: Mesh) => {
     const count = walls.positions.length / 3
-    expect(walls.layout).toHaveLength(count * 4)
+    // LD1: one packed integer a vertex, not four numbers.
+    expect(walls.layout).toHaveLength(count)
     expect(walls.trim).toHaveLength(count)
     return { count, layout: walls.layout!, trim: walls.trim! }
   }
@@ -364,19 +368,17 @@ describe('the facade attributes (FA1fix)', () => {
     expect(total).toBeCloseTo(1200, 4)
   })
 
-  it('gives every wall vertex a layout in [0, 1] and a zero trim code, and its building the same layout throughout', () => {
+  it('gives every wall vertex one packed layout (24 bits, exact in a float32) and a zero trim code, the same throughout', () => {
     const { osm, way } = extract()
     way(square(0, 0, 20), { building: 'yes', 'building:levels': '5' })
     const { walls } = extrudeBuildings(osm, proj, [])
     const { count, layout, trim } = facadeOf(walls)
-    for (let i = 0; i < count; i += 4) {
-      const four = [0, 1, 2, 3].map((k) => layout[i * 4 + k]!)
-      for (const value of four) {
-        expect(value).toBeGreaterThanOrEqual(0)
-        expect(value).toBeLessThanOrEqual(1)
-      }
+    for (let i = 0; i < count; i++) {
+      expect(layout[i]!).toBeGreaterThanOrEqual(0)
+      // 24 bits: bits 21–23 hold a palette index of up to 6, and every one of them is exact in the float32 the shader reads.
+      expect(layout[i]!).toBeLessThan(2 ** 24)
       // One building, one layout, on every vertex of every wall.
-      for (let k = 0; k < 4; k++) expect(Array.from(layout.slice(i * 4, i * 4 + 4))).toEqual(four)
+      expect(layout[i]).toBe(layout[0])
     }
     expect(new Set(trim)).toEqual(new Set([0]))
   })
@@ -390,9 +392,10 @@ describe('the facade attributes (FA1fix)', () => {
       // Each building's own palette and where it stands, so the row can be read in order.
       const seen = new Map<number, { palette: number; z: number; n: number }>()
       for (let v = 0; v < walls.positions.length / 3; v++) {
-        const packed = walls.layout![v * 4 + 3]!
+        // The palette is bits 21–23 of the packed layout (facade.ts).
+        const packed = walls.layout![v]!
         const id = walls.building![v]!
-        const row = seen.get(id) ?? { palette: Math.floor(packed * 8), z: 0, n: 0 }
+        const row = seen.get(id) ?? { palette: (packed >>> 21) & 7, z: 0, n: 0 }
         seen.set(id, { palette: row.palette, z: row.z + walls.positions[v * 3 + 2]!, n: row.n + 1 })
       }
       // In the sea line's own order (the bake's), which runs north here: z ascending.
@@ -441,7 +444,8 @@ describe('the sea-facing row\'s real trim', () => {
     // Every trim triangle is on the sea side of the building's own centre (10, -10): the other three walls have none.
     for (const t of trimTris) expect(t.centre[0]).toBeLessThan(10)
     // Slabs and chajjas are the light trim, rails and fins the wall's own colour.
-    expect(codes(walls)).toEqual(new Set([0.5, 1]))
+    // LD1: the light trim (slabs, chajjas) is code 128, the plain one (rails, fins) 255, one normalized byte each.
+    expect(codes(walls)).toEqual(new Set([TRIM_CODE.tint, TRIM_CODE.plain]))
   })
 
   it('winds its faces out: every slab\'s top up, its underside down, and the outermost faces at the water', () => {

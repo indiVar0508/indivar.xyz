@@ -3,12 +3,12 @@
 // car that was resting on the stand-in must still be where it was, above the water, and the tile's own collision must
 // stand where the wall is drawn: a ray at the wall's height stops at its face, and the ground ends there. Then the car
 // drives on from where it stands into the real wall and is stopped at it, not before and not through it.
-import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { LAMPS, lampAt, TILE, tileName, type Area } from '../src/world/format';
 import { decodeLand } from '../src/world/land';
 import { nearSet } from '../src/world/streaming';
+import { areaFromDisk } from './areaJson';
 
 type W = Window & {
   garageWorld: {
@@ -21,7 +21,7 @@ type W = Window & {
 };
 
 // GARAGE_AREA names another area.json (a build of an older version, whose own file has no sea face, for the red run).
-const area: Area = JSON.parse(readFileSync(process.env.GARAGE_AREA ?? resolve(import.meta.dirname, '../public/world/mumbai/area.json'), 'utf8'));
+const area: Area = areaFromDisk(process.env.GARAGE_AREA ?? resolve(import.meta.dirname, '../public/world/mumbai/area.json'));
 // The promenade's inner kerb is the sea face's line; the wall's collision face stands 8.0 m out from it (its seaward
 // face, where the land ends, is at 8.6 m), and the car's body rests about 5.75 m out with its nose against it.
 const WALL_FROM_KERB = 8.6;

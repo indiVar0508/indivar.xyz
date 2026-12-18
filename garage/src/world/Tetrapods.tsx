@@ -15,10 +15,11 @@ import { useEffect, useMemo } from 'react'
 import { BufferGeometry, Color, Float32BufferAttribute, Group, InstancedMesh, Matrix4, MeshLambertMaterial, Quaternion, SRGBColorSpace, Uint32BufferAttribute, Vector3 } from 'three'
 import { useCutoff } from './Cutoffs'
 import { awayAt, boundsAt, boundsOf, frameView, haze, type Bounds } from './haze'
-import { TETRAPOD_MID_LOD, TETRAPOD_NEAR_LOD, stoneShare, tetrapodMesh, type Tetrapod, type TetrapodLod } from './tetrapod'
+import { TETRAPOD_CELL, TETRAPOD_MID_LOD, TETRAPOD_NEAR_LOD, stoneShare, tetrapodMesh, type Tetrapod, type TetrapodLod } from './tetrapod'
 
-/** The cell a tile's stone is chunked into (m): one instanced mesh a level of detail a cell, frustum-culled by its box. */
-export const TETRAPOD_CELL = 64
+/** The cell a tile's stone is chunked into (m): one instanced mesh a level of detail a cell, frustum-culled by its box.
+ *  It is the `.tet` file's own cell too (src/world/tetrapod.ts): a unit's 16-bit x and z are within one. */
+export { TETRAPOD_CELL } from './tetrapod'
 /** The levels, near to far: one instanced mesh each per cell. */
 export const TETRAPOD_LODS: readonly TetrapodLod[] = ['near', 'mid', 'far']
 

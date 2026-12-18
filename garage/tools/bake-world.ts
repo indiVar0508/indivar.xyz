@@ -22,7 +22,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { gunzipSync } from 'node:zlib'
-import { CREDIT, encodeCollision, forward, roadInfoOf, TILE, type Area } from '../src/world/format.ts'
+import { AREA_VERSION, CREDIT, encodeCollision, forward, roadInfoOf, TILE, type Area } from '../src/world/format.ts'
 import type { WorldMesh } from '../src/world/manifest.ts'
 import { buildingWalls, extrudeBuildings, type Mesh } from './world/buildings.ts'
 import { edgeWalls, landPolygon, seaWall } from './world/coast.ts'
@@ -40,6 +40,7 @@ import { DEFAULT_START, findSpawn } from './world/spawn.ts'
 import { TETRAPOD_ARM } from '../src/world/tetrapod.ts'
 import { areaJson } from './world/areaJson.ts'
 import { measured } from './world/measure.ts'
+import { buildShoreField, encodeShoreField, SHORE_FILE, type Point2 } from '../src/world/shoreField.ts'
 import { clipByTile, clipToTiles, splitByTile, tileGlb } from './world/tiles.ts'
 import { BARRIER_THICKNESS, faces, offset, portalWalls, SEA_WALL_THICKNESS, slab, WALL_HEIGHT } from './world/walls.ts'
 
@@ -169,6 +170,10 @@ for (const [key, part] of clipByTile(face.wallCollision)) tile(key).walls.push(p
 rmSync(join(OUT, 'tiles'), { recursive: true, force: true })
 mkdirSync(join(OUT, 'tiles'), { recursive: true })
 // The tetrapods: one file a tile, the units whose centres are in it, and the count in area.json's tile entry.
+// LD1fix: every world file is written PLAIN. GitHub Pages gzips every type it serves on the wire (model/gltf-binary, JSON,
+// application/octet-stream, .col, .tet alike), so a file gzipped here would only add a page-side inflate (LD1's preview
+// host left the GLB raw, which is why the bake compressed it then). The loader still sniffs gzip's magic, so an older
+// checkout or a browser cache holding a packed file keeps working (src/world/packed.ts).
 const tetrapods = tetrapodsByTile(face.tetrapods)
 const tetrapodBytes = new Map(tetrapods.map(({ key, bytes }) => [key, bytes.byteLength]))
 const tetrapodCounts = new Map(tetrapods.map(({ key, count }) => [key, count]))
@@ -199,7 +204,7 @@ const edge = Array.from({ length: 101 }, (_, k) => k / 100).flatMap((t) => {
 })
 const lines = (line: [number, number][]) => line.map(([x, z]): [number, number] => [round(x, 1), round(z, 1)])
 const baked = {
-  version: 6 as const,
+  version: AREA_VERSION,
   tile: TILE,
   bounds: {
     minX: round(Math.min(...edge.map((p) => p[0]))),
@@ -235,14 +240,21 @@ for (const d of [-HALF_CAR, 0, HALF_CAR]) {
 areaFile.spawn = { position: [round(sx, 3), spawn.position[1], round(sz, 3)], heading: round(spawn.heading, 4) }
 const json = areaJson(areaFile)
 writeFileSync(join(OUT, 'area.json'), json)
+// The coast's distance field, baked once here instead of on the page (LD1, review item 1): the 1 066 x 169 texel scan
+// was 1.5–2.2 s of the main thread on every trip. It travels next to area.json, plain like every world file now (the host
+// gzips its type on the wire), and the page keeps its bytes across world openings. The lines are the ROUNDED ones
+// area.json carries, so the field and the area it belongs to can never disagree by a rounding step.
+const field = buildShoreField(areaFile.seaface.revetment as Point2[], areaFile.seaface.kerb as Point2[])
+const fieldBytes = encodeShoreField(field)
+writeFileSync(join(OUT, SHORE_FILE), fieldBytes)
 
 const MB = 1024 * 1024
-const total = entries.reduce((sum, t) => sum + t.bytes, 0) + Buffer.byteLength(json)
+const total = entries.reduce((sum, t) => sum + t.bytes, 0) + Buffer.byteLength(json) + fieldBytes.byteLength
 const triangles = entries.reduce((sum, t) => sum + t.triangles, 0)
 const biggest = entries.reduce((a, b) => (b.bytes > a.bytes ? b : a))
 const densest = entries.reduce((a, b) => (b.triangles > a.triangles ? b : a))
 const [lat, lon] = proj.toLatLon(sx, sz)
-console.log(`${entries.length} tiles, ${(total / MB).toFixed(2)} MB in all (area.json ${(Buffer.byteLength(json) / 1024).toFixed(0)} KB)`)
+console.log(`${entries.length} tiles, ${(total / MB).toFixed(2)} MB on disk (every file plain: the host gzips all of them; area.json ${(Buffer.byteLength(json) / 1024).toFixed(0)} KB, shore field ${field.frame.width}x${field.frame.height} ${(fieldBytes.byteLength / 1024).toFixed(0)} KB)`)
 console.log(`${triangles} triangles drawn, ${collisionTriangles} for collision`)
 console.log(`drawn by material: ${Object.entries(byMaterial).map(([name, n]) => `${name} ${n}`).join(', ')}`)
 console.log(`largest tile ${biggest.i}_${biggest.j}: ${(biggest.bytes / MB).toFixed(2)} MB; most triangles ${densest.i}_${densest.j}: ${densest.triangles}`)

@@ -125,7 +125,7 @@ export function splitByTile(mesh: Mesh): Map<string, Mesh> {
         if (tile.uvs) tile.uvs.push(mesh.uvs![i * 3], mesh.uvs![i * 3 + 1], mesh.uvs![i * 3 + 2])
         if (facade) tile.facade.push(facade[i * 3], facade[i * 3 + 1], facade[i * 3 + 2])
         if (building) tile.building.push(building[i])
-        if (layout) tile.layout.push(layout[i * 4], layout[i * 4 + 1], layout[i * 4 + 2], layout[i * 4 + 3])
+        if (layout) tile.layout.push(layout[i])
         if (trim) tile.trim.push(trim[i])
       }
       tile.indices.push(j)
@@ -154,7 +154,7 @@ export function splitByTile(mesh: Mesh): Map<string, Mesh> {
     ...(f.length ? { facade: new Float32Array(f) } : {}),
     ...(b.length ? { building: new Float32Array(b) } : {}),
     ...(l.length ? { layout: new Float32Array(l) } : {}),
-    ...(t.length ? { trim: new Float32Array(t) } : {}),
+    ...(t.length ? { trim: new Uint8Array(t) } : {}),
   })
   return new Map([...tiles].map(([key, t]) => [key, meshOf(t)]))
 }
@@ -209,7 +209,8 @@ export async function tileGlb(meshes: Partial<Record<WorldMesh, Mesh>>): Promise
     if (!mesh?.indices.length) continue
     const [r, g, b, roughness] = LOOK[name]
     const material = document.createMaterial(name).setBaseColorFactor([r, g, b, 1]).setRoughnessFactor(roughness).setMetallicFactor(0)
-    const accessor = (type: 'VEC3' | 'VEC4' | 'SCALAR', array: Float32Array | Uint16Array | Uint32Array) => document.createAccessor().setType(type).setArray(array as TypedArray).setBuffer(buffer)
+    const accessor = (type: 'VEC3' | 'VEC4' | 'SCALAR', array: Float32Array | Uint8Array | Uint16Array | Uint32Array, normalized = false) =>
+      document.createAccessor().setType(type).setArray(array as TypedArray).setBuffer(buffer).setNormalized(normalized)
     const indices = mesh.positions.length / 3 <= 0xffff ? new Uint16Array(mesh.indices) : mesh.indices
     const primitive = document
       .createPrimitive()
@@ -220,13 +221,17 @@ export async function tileGlb(meshes: Partial<Record<WorldMesh, Mesh>>): Promise
     // The surface shader's own coordinates (roadFrame.ts): an application attribute, so meshopt's texture-coordinate
     // quantisation never rounds a joint's metres away (`_ST` reads back as geometry.attributes._st).
     if (mesh.uvs) primitive.setAttribute('_ST', accessor('VEC3', mesh.uvs))
-    // The buildings' facade coordinates, ids, layout and trim codes (buildings.ts, facade.ts): the facade shader's only
-    // inputs, quantized to 16 bits like the positions, so a metre of u is under 2 cm (see meshopt's quantizeGeneric
-    // below). They stay inside [0, 1] because meshopt skips an attribute out of that range.
+    // The buildings' facade coordinates and ids (buildings.ts): the facade shader's inputs, quantized to 16 bits like the
+    // positions, so a metre of u is under 2 cm (see meshopt's quantizeGeneric below). They stay inside [0, 1] because
+    // meshopt skips an attribute out of that range.
     if (mesh.facade) primitive.setAttribute('_FACADE', accessor('VEC3', mesh.facade))
     if (mesh.building) primitive.setAttribute('_BUILDING', accessor('SCALAR', mesh.building))
-    if (mesh.layout) primitive.setAttribute('_LAYOUT', accessor('VEC4', mesh.layout))
-    if (mesh.trim) primitive.setAttribute('_TRIM', accessor('SCALAR', mesh.trim))
+    // LD1: the layout is ONE number a vertex (24 bits packed, exact in a float32) instead of four 16-bit floats, and the
+    // trim code is one byte a vertex instead of a float. The layout's values are out of [-1, 1] on purpose, so meshopt
+    // leaves the float32 alone (its quantizer skips it and says so). The trim is normalized into 0–1 because three binds
+    // an integer-typed attribute with vertexAttribIPointer, which a `float` input in the shader would reject.
+    if (mesh.layout) primitive.setAttribute('_LAYOUT', accessor('SCALAR', mesh.layout))
+    if (mesh.trim) primitive.setAttribute('_TRIM', accessor('SCALAR', mesh.trim, true))
     scene.addChild(document.createNode(name).setMesh(document.createMesh(name).addPrimitive(primitive)))
   }
   await document.transform(meshopt({ encoder: MeshoptEncoder, level: 'medium', quantizationVolume: 'scene', quantizePosition: 16, quantizeGeneric: 16 }))

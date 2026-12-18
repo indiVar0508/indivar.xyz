@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { forward, ROAD_CLASSES, type Area } from '../format';
 import { buildLanes, pointAt, type Lane, type LaneGraph } from './lanes';
 import { createTraffic, type Player, type Traffic, type Vehicle } from './sim';
+import { readPackedBuffer, readPackedJson } from '../../../tools/world/packed.ts'
 
 const RESIDENTIAL = ROAD_CLASSES.indexOf('residential');
 const CALM: Player = { x: -50, z: 80, heading: 0, speed: 0 };
@@ -508,7 +509,7 @@ describe('determinism', () => {
 });
 
 describe('the real area', () => {
-  const area: Area = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../../public/world/mumbai/area.json'), 'utf8'));
+  const area: Area = readPackedJson(resolve(import.meta.dirname, '../../../public/world/mumbai/area.json'));
   const graph = buildLanes(area.roads, area.roadInfo);
 
   it('runs 80 vehicles for 300 steps under 1.5 s without NaN', () => {

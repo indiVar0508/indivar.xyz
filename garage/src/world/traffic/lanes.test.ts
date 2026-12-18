@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { ROAD_CLASSES, roadInfoOf, type Area } from '../format';
 import { KERB_MARGIN, HALF_BUS, laneLayout } from './lanes';
 import { buildLanes, LANE_WIDTH, leftOf, pointAt, type Lane, type LaneGraph } from './lanes';
+import { readPackedBuffer, readPackedJson } from '../../../tools/world/packed.ts'
 
 const RESIDENTIAL = ROAD_CLASSES.indexOf('residential');
 
@@ -255,7 +256,7 @@ describe('the miter clamp', () => {
 });
 
 describe('the real area', () => {
-  const area: Area = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../../public/world/mumbai/area.json'), 'utf8'));
+  const area: Area = readPackedJson(resolve(import.meta.dirname, '../../../public/world/mumbai/area.json'));
   const graph = buildLanes(area.roads, area.roadInfo);
 
   it('gives every road of at least 3 m and a carriageway a car fits at least one lane, and drops the others', () => {

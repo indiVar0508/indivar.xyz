@@ -13,12 +13,13 @@ import { MeshoptDecoder } from 'meshoptimizer';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { Area } from '../../src/world/format.ts';
 import { CONCRETE_LOOK, kerbDistanceOf } from '../../src/world/surfaceMaterial.ts';
+import { readPacked, readPackedBuffer, readPackedJson } from './packed.ts'
 
 const DIR = resolve(import.meta.dirname, '../../public/world/mumbai');
 /** Every tile of the area that holds a road: s continuity is checked along every short carriageway edge in the world, not
  *  only the opening's (the worst round-1 jump was 425 m on a 5.4 m edge, in tile 4_1, a kilometre north of the spawn). */
 const TILES = (() => {
-  const area: Area = JSON.parse(readFileSync(resolve(DIR, 'area.json'), 'utf8'));
+  const area: Area = readPackedJson(resolve(DIR, 'area.json'));
   return area.tiles.map(({ i, j }) => `${i}_${j}`).sort();
 })();
 
@@ -36,7 +37,7 @@ beforeAll(async () => {
   const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.decoder': MeshoptDecoder });
   const built = await Promise.all(
     TILES.map(async (name): Promise<Built | null> => {
-      const document: Document = await io.read(resolve(DIR, 'tiles', `${name}.glb`));
+      const document: Document = await io.readBinary(new Uint8Array(readPacked(resolve(DIR, 'tiles', `${name}.glb`))));
       const mesh = document.getRoot().listMeshes().find((m) => m.getName() === 'road');
       // A tile of open sea (or of the promenade alone) has no road of its own.
       if (!mesh) return null;

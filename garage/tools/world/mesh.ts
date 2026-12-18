@@ -52,9 +52,13 @@ export function merge(meshes: Mesh[]): Mesh {
     for (const k of mesh.indices) indices[i++] = p / 3 + k
     p += mesh.positions.length
   }
-  // The buildings' own attributes ride along with their vertices (a tile merges one material's parts).
-  const attrs = (['facade', 'building', 'layout', 'trim'] as const).map((name) => (meshes.some((m) => m[name]) ? new Float32Array(meshes.reduce((n, m) => n + (m[name]?.length ?? 0), 0)) : undefined))
-  const [facade, building, layout, trim] = attrs
+  // The buildings' own attributes ride along with their vertices (a tile merges one material's parts). Each keeps its
+  // element type: the layout is a 32-bit integer, the trim a byte (LD1).
+  const size = (name: 'facade' | 'building' | 'layout' | 'trim') => meshes.reduce((n, m) => n + (m[name]?.length ?? 0), 0)
+  const facade = meshes.some((m) => m.facade) ? new Float32Array(size('facade')) : undefined
+  const building = meshes.some((m) => m.building) ? new Float32Array(size('building')) : undefined
+  const layout = meshes.some((m) => m.layout) ? new Float32Array(size('layout')) : undefined
+  const trim = meshes.some((m) => m.trim) ? new Uint8Array(size('trim')) : undefined
   let [f, b, l, t] = [0, 0, 0, 0]
   for (const mesh of meshes) {
     for (const [attribute, value] of [['facade', facade], ['building', building], ['layout', layout], ['trim', trim]] as const) {

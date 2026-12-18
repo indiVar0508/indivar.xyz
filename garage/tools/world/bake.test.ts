@@ -2,6 +2,7 @@
 // metadata for traffic, the street lamps, and where the car starts. Building the roads takes osm2streets a few
 // seconds, so the whole area is built once.
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 import { NodeIO } from '@gltf-transform/core'
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions'
@@ -22,10 +23,11 @@ import { DEFAULT_START, findSpawn, SPAWN_IN, START_AT, START_WAY, type Spawn } f
 import { poseOf, STARTS } from '../../src/world/startQa.ts'
 import { LANE_WIDTH, measuredLane } from '../../src/world/lane.ts'
 import { buildLanes } from '../../src/world/traffic/lanes.ts'
+import { readPacked, readPackedBuffer, readPackedJson } from './packed.ts'
 
 const SNAPSHOT = new URL('../../world/mumbai/osm/marine-drive-2026-11-28.osm.gz', import.meta.url)
 const OSM_LAMP = 13514277020
-const bakedArea: Area = JSON.parse(readFileSync(new URL('../../public/world/mumbai/area.json', import.meta.url), 'utf8'))
+const bakedArea: Area = readPackedJson(fileURLToPath(new URL('../../public/world/mumbai/area.json', import.meta.url)))
 
 let osm: Osm
 let proj: Projection
@@ -513,7 +515,7 @@ function barrierIndex(tris: Tri[]): (p: [number, number], within: number) => num
 }
 
 describe('the sea face, as baked', () => {
-  const file: Area = JSON.parse(readFileSync(new URL('area.json', BAKED), 'utf8'))
+  const file: Area = readPackedJson(fileURLToPath(new URL('area.json', BAKED)))
   const { kerb, wall, revetment } = file.seaface
   const stretch = kerb.slice(1).reduce((sum, b, i) => sum + Math.hypot(b[0] - kerb[i][0], b[1] - kerb[i][1]), 0)
   const sections: Section[] = []
@@ -535,11 +537,10 @@ describe('the sea face, as baked', () => {
       .filter(({ i, j }) => i * TILE <= Math.max(...xs) && (i + 1) * TILE >= Math.min(...xs) && j * TILE <= Math.max(...zs) && (j + 1) * TILE >= Math.min(...zs))
       .map(({ i, j }) => tileName(i, j))
     for (const name of names) {
-      const document = await io.readBinary(new Uint8Array(readFileSync(new URL(`tiles/${name}.glb`, BAKED))))
+      const document = await io.readBinary(new Uint8Array(readPacked(fileURLToPath(new URL(`tiles/${name}.glb`, BAKED)))))
       meshes.set(name, tileTriangles(document))
       for (const [mesh, tris] of Object.entries(meshes.get(name)!)) pool[mesh] = [...(pool[mesh] ?? []), ...tris]
-      const bytes = readFileSync(new URL(`tiles/${name}.col`, BAKED))
-      const col = decodeCollision(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, `${name}.col`)
+      const col = decodeCollision(readPackedBuffer(fileURLToPath(new URL(`tiles/${name}.col`, BAKED))), `${name}.col`)
       cols.set(name, col)
       for (let t = 0; t < col.walls.length; t += 9) {
         wallCollision.push([0, 1, 2].map((v) => [col.walls[t + v * 3], col.walls[t + v * 3 + 1], col.walls[t + v * 3 + 2]] as [number, number, number]))

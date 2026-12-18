@@ -165,16 +165,38 @@ describe('the tetrapod model', () => {
     }
   })
 
-  it('round-trips a tile’s file, and refuses one that is not its own', () => {
+  it('round-trips a tile’s file within the quantized format, and refuses one that is not its own', () => {
     const random = mulberry32(7)
-    const units: Tetrapod[] = Array.from({ length: 5 }, () => ({ x: random() * 100, y: random() * 2 - 2, z: random() * 100, qx: 0, qy: 0, qz: 0, qw: 1, scale: 1, r: 0.5, g: 0.5, b: 0.5, exposure: 0.2, proud: 0.2 }))
-    const decoded = decodeTetrapods(encodeTetrapods(units).buffer as ArrayBuffer, 'test.tet')
-    expect(decoded).toHaveLength(5)
-    decoded.forEach((unit, i) => {
-      for (const [key, value] of Object.entries(units[i]!)) expect(unit[key as keyof Tetrapod], key).toBeCloseTo(value, 4)
+    const units: Tetrapod[] = Array.from({ length: 50 }, (_, i) => {
+      const [qx, qy, qz, qw] = randomQuaternion(random)
+      // Proud values are spaced: the ordering check below is about the file, not about two floats a nanometre apart.
+      return { x: random() * 250, y: random() * 2 - 2, z: random() * 250, qx, qy, qz, qw, scale: 0.85 + random() * 0.45, r: random(), g: random(), b: random(), exposure: random() * 0.6, proud: i * 0.01 }
     })
+    const encoded = encodeTetrapods(units)
+    // 24 bytes a unit plus the header (LD1fix): a float32 file was 52 a unit.
+    expect(encoded.byteLength).toBe(42 + units.length * 26)
+    const decoded = decodeTetrapods(encoded.buffer as ArrayBuffer, 'test.tet')
+    expect(decoded).toHaveLength(units.length)
+    decoded.forEach((unit, i) => {
+      const original = units[i]!
+      // Position: uint16 within the 64 m cell, 1 mm at worst (LD1fix's bar).
+      expect(Math.hypot(unit.x - original.x, unit.y - original.y, unit.z - original.z), `unit ${i} position`).toBeLessThanOrEqual(0.001)
+      // Rotation: four snorm16 components, renormalized: 0.1° at worst.
+      const dot = Math.min(1, Math.abs(unit.qx * original.qx + unit.qy * original.qy + unit.qz * original.qz + unit.qw * original.qw))
+      expect((2 * Math.acos(dot) * 180) / Math.PI, `unit ${i} rotation`).toBeLessThanOrEqual(0.1)
+      expect(unit.scale).toBeCloseTo(original.scale, 4)
+      // The tint is an sRGB byte: half a level.
+      for (const channel of ['r', 'g', 'b'] as const) expect(Math.abs(unit[channel] - original[channel])).toBeLessThanOrEqual(0.5 / 255)
+      expect(unit.exposure).toBeCloseTo(original.exposure, 2)
+      expect(unit.proud).toBeCloseTo(original.proud, 3)
+    })
+    // The bake's proudest-first order is preserved exactly: the level of detail draws a prefix of it.
+    const order = (list: readonly Tetrapod[]): number[] => list.map((unit, i) => [unit.proud, i] as const).sort((a, b) => b[0] - a[0] || a[1] - b[1]).map(([, i]) => i)
+    expect(order(decoded)).toEqual(order(units))
     expect(() => decodeTetrapods(new ArrayBuffer(8), 'bad.tet')).toThrow(/not a tetrapod file/)
-    const short = encodeTetrapods(units).slice(0, 40)
+    // An LD1float32 file (TDP1) fails loudly: its magic is not the new one, and the bake regenerates it.
+    expect(() => decodeTetrapods(new TextEncoder().encode('TDP1').buffer as ArrayBuffer, 'old.tet')).toThrow(/not a tetrapod file/)
+    const short = encoded.slice(0, 40)
     expect(() => decodeTetrapods(short.buffer as ArrayBuffer, 'short.tet')).toThrow(/short\.tet/)
   })
 
@@ -288,6 +310,15 @@ describe('the baked placement, on a straight test stretch', () => {
       const bytes = tile.bytes
       expect(decodeTetrapods(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, `${tile.key}.tet`)).toHaveLength(tile.count)
     }
+  })
+
+  it('keeps the proudest-first order the stone is drawn in, through the quantized file', () => {
+    // LD1fix quantizes `proud` to a uint16 over the file's range. The level of detail draws a PREFIX of the proudest-first
+    // order (Tetrapods.tsx), so a tie the quantization invented between two distinct units would change which stone the
+    // near level draws. On the real placement, the order survives exactly.
+    const decoded = decodeTetrapods(encodeTetrapods(units).buffer as ArrayBuffer, 'all.tet')
+    const order = (list: readonly Tetrapod[]): number[] => list.map((unit, i) => [unit.proud, i] as const).sort((a, b) => b[0] - a[0] || a[1] - b[1]).map(([, i]) => i)
+    expect(order(decoded)).toEqual(order(units))
   })
 })
 

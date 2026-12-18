@@ -1,14 +1,16 @@
 // The coast's distance field (a SF1 fix): the foam's and the paving's distance to the coast used to be a 36-segment scan in
 // each fragment. It is baked once into one RG8 texture now, and this holds the field to that scan: within 30 m of the shore
 // the texture is never 0.5 m off the truth, and at the kerb — where the promenade's 0.3 m strip is drawn — it is sharp.
-import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { buildShoreField, decodeShore, distanceToLine, encodeShore, sampleShoreField, SHORE_FIELD_GLSL, SHORE_FIELD_MAX, shoreFieldFrame, type Point2 } from './shoreField'
+import { buildShoreField, decodeShore, decodeShoreField, distanceToLine, encodeShore, encodeShoreField, sampleShoreField, SHORE_FIELD_GLSL, SHORE_FIELD_MAX, SHORE_FILE, shoreFieldFrame, type Point2 } from './shoreField'
 import type { Area } from './format'
+import { readPackedBuffer, readPackedJson } from '../../tools/world/packed.ts'
 
 const ROOT = resolve(import.meta.dirname, '../../public/world/mumbai')
-const area: Area = JSON.parse(readFileSync(resolve(ROOT, 'area.json'), 'utf8'))
+const area: Area = readPackedJson(resolve(ROOT, 'area.json'))
+/** The field as the bake wrote it and the page fetches it (LD1: the scan below is offline, not on the main thread). */
+const served = readPackedBuffer(resolve(ROOT, SHORE_FILE))
 const shore = area.seaface.revetment as Point2[]
 const kerb = area.seaface.kerb as Point2[]
 
@@ -23,8 +25,35 @@ describe('the shore field’s channels', () => {
   })
 })
 
+describe('the field the bake writes and the page fetches', () => {
+  it('is the scan’s own field, byte for byte, with its frame along for the ride', () => {
+    const field = decodeShoreField(served)
+    const built = buildShoreField(shore, kerb)
+    expect(field.frame.width).toBe(built.frame.width)
+    expect(field.frame.height).toBe(built.frame.height)
+    expect(field.frame.texel).toBeCloseTo(built.frame.texel, 6)
+    // The frame travels as float32: a texel coordinate's worth of precision, nothing the shader can see.
+    for (let k = 0; k < 2; k++) {
+      expect(field.frame.origin[k]).toBeCloseTo(built.frame.origin[k]!, 4)
+      expect(field.frame.along[k]).toBeCloseTo(built.frame.along[k]!, 4)
+      expect(field.frame.across[k]).toBeCloseTo(built.frame.across[k]!, 4)
+    }
+    // The texels are the bake's own: the file is a transport, not a second rendering.
+    expect(field.data).toEqual(built.data)
+    // And it round-trips: what the bake encodes is what the page decodes.
+    expect(decodeShoreField(encodeShoreField(built)).data).toEqual(built.data)
+  })
+
+  it('is one file, small enough to fetch with the area', () => {
+    // The field is 180 KB raw; gzipped as served (readPackedBuffer inflates) it is a fraction, and the header is 36 bytes.
+    expect(served.byteLength).toBeLessThan(200 * 1024)
+    expect(decodeShoreField(served).frame.width).toBeGreaterThan(900)
+  })
+})
+
 describe('the baked field against the scan it replaces', () => {
-  const field = buildShoreField(shore, kerb)
+  // The served bytes, not a fresh scan: the accuracy tests hold the file to the truth, not a build to itself.
+  const field = decodeShoreField(served)
   const { frame } = field
 
   it('is one small texture over the sea face’s strip', () => {
@@ -104,7 +133,7 @@ describe('the shader’s one fetch', () => {
     const offset = /^\(uv \+ ([0-9.]+)\) \/ uFieldSize$/.exec(fetch!)?.[1]
     expect(fetch === 'uv / uFieldSize' || offset !== undefined, `an expression this test can read: ${fetch}`).toBe(true)
     const add = offset === undefined ? 0 : Number(offset)
-    const field = buildShoreField(shore, kerb)
+    const field = decodeShoreField(served)
     const { frame, data } = field
     const texel = (i: number, j: number): number => data[Math.min(frame.height - 1, Math.max(0, j)) * frame.width + Math.min(frame.width - 1, Math.max(0, i))]!
     /** texture2D with linear filtering and clamp-to-edge, at normalised (s, t). */

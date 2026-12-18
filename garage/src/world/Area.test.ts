@@ -5,9 +5,10 @@ import { resolve } from 'node:path';
 import * as RAPIER from '@dimforge/rapier3d/rapier.js';
 import { describe, expect, it } from 'vitest';
 import { decodeCollision, forward, tileName, trimesh, type Area } from './format';
+import { readPackedBuffer, readPackedJson } from '../../tools/world/packed.ts'
 
 const ROOT = resolve(import.meta.dirname, '../../public/world/mumbai');
-const area: Area = JSON.parse(readFileSync(resolve(ROOT, 'area.json'), 'utf8'));
+const area: Area = readPackedJson(resolve(ROOT, 'area.json'));
 /** The promenade's width from the seaward kerb (tools/world/seaface.ts: PROMENADE_WIDTH). The sitting wall's collision
  *  face is its inner edge, this far out from the kerb. */
 const PROMENADE_WIDTH = 8;
@@ -27,10 +28,7 @@ function distanceToLine([x, z]: [number, number], line: readonly [number, number
   }
   return best;
 }
-const collision = (i: number, j: number) => {
-  const bytes = readFileSync(resolve(ROOT, `tiles/${tileName(i, j)}.col`));
-  return decodeCollision(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-};
+const collision = (i: number, j: number) => decodeCollision(readPackedBuffer(resolve(ROOT, `tiles/${tileName(i, j)}.col`)));
 
 describe('trimesh', () => {
   it('joins flat triangle lists into one mesh, each vertex its own', () => {

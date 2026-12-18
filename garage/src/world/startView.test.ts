@@ -12,9 +12,10 @@ import { chase, createRig, SEA, seaEnvelope, seaTurn } from './chaseRig';
 import { REST_HEIGHT } from './carPhysics';
 import { CAR_REST_HEIGHT, openingTiles, startCamera, TILE_SPILL } from './startView';
 import { nearSet } from './streaming';
+import { readPackedBuffer, readPackedJson } from '../../tools/world/packed.ts'
 
 const ROOT = resolve(import.meta.dirname, '../../public/world/mumbai');
-const area: Area = JSON.parse(readFileSync(resolve(ROOT, 'area.json'), 'utf8'));
+const area: Area = readPackedJson(resolve(ROOT, 'area.json'));
 const near = nearSet(area.tiles, [area.spawn.position[0], area.spawn.position[2]], 300, TILE).map(({ i, j }) => tileName(i, j));
 const opening = (tier: 'desktop' | 'phone', aspect: number) => openingTiles(area.tiles, startCamera(area.spawn, aspect, 0.25), readyReach(tier)).map(({ i, j }) => tileName(i, j));
 

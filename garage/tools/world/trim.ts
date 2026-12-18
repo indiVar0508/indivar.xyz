@@ -11,7 +11,7 @@
 // ring, continuous round it), so a balcony sits over the bays the shader draws. Each element is skipped if one of its
 // outer corners lands in a road surface or in another building (the bake passes `blocked`).
 
-import { FACADE_PACK, FRAME, GROUND_FLOOR, STOREY, WINDOWS, encodeLayout, groupWidth, layoutIndex, type Layout } from '../../src/world/facade.ts'
+import { FACADE_PACK, FRAME, GROUND_FLOOR, STOREY, WINDOWS, groupWidth, layoutIndex, packLayout, type Layout } from '../../src/world/facade.ts'
 import type { Mesh } from './buildings.ts'
 import { contains, distanceToSegment, type Point, type Polygon, type Polyline } from './polygon.ts'
 
@@ -52,7 +52,7 @@ export const TRIM = {
 
 /** The two trim codes the shader reads: `tint` lightens the wall's colour 8% (slabs, chajjas), `plain` is the wall's own
  *  colour (rails, fins). Both skip the window grid: the geometry is the detail. */
-export const TRIM_CODE = { wall: 0, tint: 0.5, plain: 1 } as const
+export const TRIM_CODE = { wall: 0, tint: 128, plain: 255 } as const
 
 export type TrimOptions = {
   /** The car's start, in local metres: the middle of the stretch this round builds. */
@@ -78,8 +78,8 @@ interface Build {
   building: number[]
   trim: number[]
   layout: number[]
-  /** The building's layout numbers, written to all of its vertices. */
-  values: number[]
+  /** The building's packed layout integer (facade.ts's packLayout), written to all of its vertices. */
+  values: number
   id: number
   roof: number
 }
@@ -91,7 +91,7 @@ const toMesh = (b: Build): Mesh | null =>
         indices: new Uint32Array(b.indices),
         facade: new Float32Array(b.facade),
         building: new Float32Array(b.building),
-        trim: new Float32Array(b.trim),
+        trim: new Uint8Array(b.trim),
         layout: new Float32Array(b.layout),
       }
     : null
@@ -102,7 +102,7 @@ const vertex = (b: Build, [x, y, z]: Vec3, u: number, code: number): number => {
   b.facade.push(u / FACADE_PACK.u, y / FACADE_PACK.v, b.roof / FACADE_PACK.v)
   b.building.push(b.id)
   b.trim.push(code)
-  b.layout.push(...b.values)
+  b.layout.push(b.values)
   return b.positions.length / 3 - 1
 }
 
@@ -217,7 +217,7 @@ export function wallTrim(footprint: Polygon, height: number, layout: Layout, id:
     building: [],
     trim: [],
     layout: [],
-    values: encodeLayout(layout),
+    values: packLayout(layout),
     id,
     roof: height,
   }

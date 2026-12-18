@@ -7,6 +7,7 @@ import { TILE, tileName, type Area } from '../src/world/format';
 import { fogTierFor, readyReach } from '../src/world/haze';
 import { CAMERA_NEAR, openingTiles, startCamera } from '../src/world/startView';
 import { nearSet } from '../src/world/streaming';
+import { areaFromResponse } from './areaJson';
 
 type W = Window & Record<string, any>;
 
@@ -131,7 +132,7 @@ test('the drive twin leaves the garage car’s programs, textures and geometries
 
 /** The tile names the world is ready with for an aspect and the low-quality fog tier. */
 async function expectedReady(page: Page, width: number, height: number): Promise<string[]> {
-  const file: Area = await (await page.request.get('world/mumbai/area.json')).json();
+  const file: Area = await areaFromResponse(await page.request.get('world/mumbai/area.json'));
   const tier = fogTierFor('low', false);
   const near = nearSet(file.tiles, [file.spawn.position[0], file.spawn.position[2]], 300, TILE).map(({ i, j }) => tileName(i, j));
   const opening = openingTiles(file.tiles, startCamera(file.spawn, width / height, CAMERA_NEAR), readyReach(tier)).map(({ i, j }) => tileName(i, j));

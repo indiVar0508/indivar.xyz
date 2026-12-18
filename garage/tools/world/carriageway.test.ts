@@ -6,16 +6,16 @@ import { describe, expect, it } from 'vitest'
 import { decodeCollision, tileName, type Area } from '../../src/world/format.ts'
 import { buildLanes, pointAt } from '../../src/world/traffic/lanes.ts'
 import { FLAT, rasterise, surfaceOf, type Raster } from './surface.ts'
+import { readPackedBuffer, readPackedJson } from './packed.ts'
 
 const dir = resolve(import.meta.dirname, '../../public/world/mumbai')
-const area: Area = JSON.parse(readFileSync(resolve(dir, 'area.json'), 'utf8'))
+const area: Area = readPackedJson(resolve(dir, 'area.json'))
 const HALF_CAR = 0.9 // half the widest car's width (a taxi is 1.6 m wide, a bus 2.5 m; buses are checked at their own width below)
 
 describe('the lanes on the real area', () => {
   const rasters = new Map<string, Raster>()
   for (const { i, j } of area.tiles) {
-    const file = readFileSync(resolve(dir, 'tiles', `${tileName(i, j)}.col`))
-    rasters.set(tileName(i, j), rasterise(i, j, decodeCollision(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer)))
+    rasters.set(tileName(i, j), rasterise(i, j, decodeCollision(readPackedBuffer(resolve(dir, 'tiles', `${tileName(i, j)}.col`)))))
   }
   const surface = surfaceOf(rasters)
   const graph = buildLanes(area.roads, area.roadInfo)

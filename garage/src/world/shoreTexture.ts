@@ -1,9 +1,9 @@
-// The coast's field as the shaders read it: one R8 texture, built once from area.json's two lines (src/world/shoreField.ts),
-// and the uniforms that carry its frame. It is the water's (runek/Ocean.tsx, the foam and the murky water at the stone); the
-// paving's kerb strip has been dropped with it (surface.ts: round 1's dark strip was part of what made the promenade busy),
-// so there is one map and one fetch in the frame.
+// The coast's field as the shaders read it: one R8 texture, decoded from the bytes baked with the area (src/world/
+// shoreField.ts, tools/bake-world.ts) and the uniforms that carry its frame. It is the water's (runek/Ocean.tsx, the foam
+// and the murky water at the stone); the paving's kerb strip has been dropped with it (surface.ts: round 1's dark strip was
+// part of what made the promenade busy), so there is one map and one fetch in the frame.
 import { DataTexture, LinearFilter, RedFormat, UnsignedByteType, Vector2, Vector4, type Texture } from 'three'
-import { buildShoreField, SHORE_TEXEL, type Point2, type ShoreField } from './shoreField'
+import { buildShoreField, decodeShoreField, SHORE_TEXEL, type Point2, type ShoreField } from './shoreField'
 
 /** The uniforms every patched shader reads (see SHORE_FIELD_GLSL): one map, one frame. */
 export const shoreUniforms = {
@@ -19,16 +19,13 @@ let field: ShoreField | null = null
 /** The field this page has baked, for the tests and the QA hooks. */
 export const shoreFieldBuilt = (): ShoreField | null => field
 
-/**
- * Bakes the coast's field from the area's two lines and hands it to every shader that reads it. Called once an area arrives
- * (Area.tsx); a second area replaces the map in place.
- */
-export function setShoreField(shore: readonly Point2[], kerb: readonly Point2[]): ShoreField | null {
-  if (shore.length < 2) {
+/** Hands every shader that reads the coast a field already decoded or built (shoreLoad.ts's one field). Called once an
+ *  area arrives (Area.tsx); a second area replaces the map in place. */
+export function applyShoreField(built: ShoreField | null): ShoreField | null {
+  if (!built) {
     shoreUniforms.uFieldReady.value = 0
     return null
   }
-  const built = buildShoreField(shore, kerb)
   field = built
   const { frame } = built
   const texture = new DataTexture(built.data, frame.width, frame.height, RedFormat, UnsignedByteType)
@@ -48,9 +45,32 @@ export function setShoreField(shore: readonly Point2[], kerb: readonly Point2[])
 }
 
 /**
+ * Hand a field built here from the area's lines (tests, and an area with no bytes): `baked` is decoded when it is usable,
+ * else the 1.5–2.2 s scan. The page's own path is `applyShoreField` with shoreLoad.ts's one field.
+ */
+export function setShoreField(shore: readonly Point2[], kerb: readonly Point2[], baked?: ArrayBuffer | Uint8Array | null): ShoreField | null {
+  if (shore.length < 2) {
+    shoreUniforms.uFieldReady.value = 0
+    return null
+  }
+  let built: ShoreField
+  if (baked) {
+    try {
+      built = decodeShoreField(baked instanceof ArrayBuffer ? baked : (baked.buffer.slice(baked.byteOffset, baked.byteOffset + baked.byteLength) as ArrayBuffer))
+    } catch (error) {
+      console.warn(`The coast's baked field did not decode, building it instead:`, error)
+      built = buildShoreField(shore, kerb)
+    }
+  } else {
+    built = buildShoreField(shore, kerb)
+  }
+  return applyShoreField(built)
+}
+
+/**
  * Frees the field's map when the world closes (Area.tsx): three hangs a 'dispose' listener on a texture it uploads, so a map
- * that outlives its world keeps that world's renderer, and its WebGL context, alive (leak.spec). The next area bakes its
- * own; until then the shaders read no field.
+ * that outlives its world keeps that world's renderer, and its WebGL context, alive (leak.spec). The next area applies its
+ * own field (the data is kept by shoreLoad.ts); until then the shaders read no field.
  */
 export function releaseShoreField(): void {
   shoreUniforms.uFieldMap.value?.dispose()

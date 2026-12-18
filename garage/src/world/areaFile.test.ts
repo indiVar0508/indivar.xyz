@@ -7,12 +7,13 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { decodeLand, landEdges, landRuns, landShare } from './land';
 import { lampAt, LAMPS, MEDIAN, MEDIAN_KINDS, medianAt, ROAD_CLASSES, roadInfoOf, ROAD_INFO, TANKS, tankAt, tileName, type Area } from './format';
+import { readPackedBuffer, readPackedJson } from '../../tools/world/packed.ts'
 
-const area: Area = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../public/world/mumbai/area.json'), 'utf8'));
+const area: Area = readPackedJson(resolve(import.meta.dirname, '../../public/world/mumbai/area.json'));
 
 describe('the baked area file', () => {
   it('is version 6, with road info parallel to the roads', () => {
-    expect(area.version).toBe(6);
+    expect(area.version).toBe(7);
     expect(area.tile).toBe(256);
     expect(area.roads.length).toBeGreaterThan(0);
     expect(area.roadInfo).toHaveLength(area.roads.length * ROAD_INFO);

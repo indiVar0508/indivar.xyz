@@ -86,12 +86,12 @@ describe('road info and lamps', () => {
 
 describe('the area file’s version', () => {
   it('is asked for by version, so a browser’s cached older file is never paired with this code', () => {
-    expect(AREA_VERSION).toBe(6);
+    expect(AREA_VERSION).toBe(7);
   });
 
   it('is checked: another version is an error that says what to do', () => {
-    expect(() => checkAreaVersion({ version: 6 })).not.toThrow();
-    expect(() => checkAreaVersion({ version: 5 })).toThrow(/area\.json.*version 5.*6/);
+    expect(() => checkAreaVersion({ version: 7 })).not.toThrow();
+    expect(() => checkAreaVersion({ version: 5 })).toThrow(/area\.json.*version 5.*7/);
     expect(() => checkAreaVersion({})).toThrow(/area\.json/);
   });
 });

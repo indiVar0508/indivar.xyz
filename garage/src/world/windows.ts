@@ -55,18 +55,22 @@ const HASH = /* glsl */ `
   }
 `;
 
+// The layout and trim codes are constant across a building's triangle, so they are `flat`: interpolation would let
+// perspective rounding disturb the low bits before the fragment's mod/floor decoding (LD1fix, review A3). Written as
+// `flat out`/`flat in` rather than `flat varying`: three compiles world shaders as GLSL3 (WebGL2), and the literal
+// qualifier is what the compiled source must carry.
 const VERTEX_DECL = /* glsl */ `
   attribute vec3 _facade;
   attribute float _building;
-  attribute vec4 _layout;
+  attribute float _layout;
   attribute float _trim;
   varying vec3 vWinPos;
   varying vec3 vWinNrm;
   varying vec3 vFacade;
-  varying vec4 vLayout;
-  varying vec3 vTint;
-  varying float vBuild;
-  varying float vTrim;
+  flat out float vLayout;
+  out vec3 vTint;
+  out float vBuild;
+  flat out float vTrim;
   ${PALETTE}
 `;
 
@@ -78,9 +82,9 @@ const VERTEX_BODY = /* glsl */ `
   vBuild = _building;
   vTrim = _trim;
   // The building's colour, once per vertex instead of once per fragment: its palette colour (the row's order, baked)
-  // and ±4 % of its own brightness.
-  float packed = _layout.w * 8.0;
-  vTint = PALETTE[int(clamp(floor(packed), 0.0, 6.0))] * (0.96 + 0.08 * fract(_building * 7.7));
+  // and ±4 % of its own brightness. LD1: the palette is bits 21–23 of the one layout integer.
+  float palette = mod(floor(_layout / 2097152.0), 8.0);
+  vTint = PALETTE[int(clamp(palette, 0.0, 6.0))] * (0.96 + 0.08 * fract(_building * 7.7));
 `;
 
 const FRAGMENT_DECL = /* glsl */ `
@@ -90,10 +94,10 @@ const FRAGMENT_DECL = /* glsl */ `
   varying vec3 vWinPos;
   varying vec3 vWinNrm;
   varying vec3 vFacade;
-  varying vec4 vLayout;
-  varying vec3 vTint;
-  varying float vBuild;
-  varying float vTrim;
+  flat in float vLayout;
+  in vec3 vTint;
+  in float vBuild;
+  flat in float vTrim;
   ${PALETTE}
   ${CONSTANTS}
   ${HASH}
@@ -105,8 +109,9 @@ const FRAGMENT_BODY = /* glsl */ `
     vec3 wn = normalize(vWinNrm);
     vec3 tint = vTint;
     if (vTrim > 0.25) {
-      // The real trim (tools/world/trim.ts): slabs and chajjas read 8 % lighter than their wall, rails and fins take the
-      // wall's own colour. No window grid: the geometry is the detail.
+      // The real trim (tools/world/trim.ts): slabs and chajjas (code 128) read 8 % lighter than their wall, rails and fins
+      // (code 255) take the wall's own colour. No window grid: the geometry is the detail. LD1: the code is one
+      // normalized byte a vertex, so the shader reads it in 0–1 as it always has.
       diffuseColor.rgb = tint * (vTrim < 0.75 ? 1.08 : 1.0);
     } else {
       // Vertical faces only: the walls, never a roof or a sliver of one.
@@ -116,10 +121,13 @@ const FRAGMENT_BODY = /* glsl */ `
         float u = vFacade.x * ${f(FACADE_PACK.u, 1)};   // metres along the wall (buildings.ts)
         float v = vFacade.y * ${f(FACADE_PACK.v, 1)};   // metres above the ground
         float roof = vFacade.z * ${f(FACADE_PACK.v, 1)}; // the building's roof height
-        float pitch = ${f(BAY_PITCH.min, 1)} + ${f(BAY_PITCH.range, 1)} * vLayout.x;
-        float bays = 2.0 + 2.0 * vLayout.y;              // 2, 3 or 4 bays to a flat's group
-        float style = fract(vLayout.w * 8.0);
-        vec3 shape = WINDOW[int(clamp(floor(style * ${f(LAYOUTS, 1)}), 0.0, ${f(LAYOUTS - 1, 1)}))];
+        // LD1: the one packed layout integer (facade.ts's packLayout, decoded here in the same arithmetic):
+        // bits 0–13 pitch, 14–15 bays, 16–18 the layout index, 20 the painted fin, 21–23 the palette.
+        float pitch = ${f(BAY_PITCH.min, 1)} + ${f(BAY_PITCH.range, 1)} * (mod(vLayout, 16384.0) / 16383.0);
+        float bays = 2.0 + mod(floor(vLayout / 16384.0), 4.0);              // 2, 3 or 4 bays to a flat's group
+        float style = mod(floor(vLayout / 65536.0), 8.0);                   // the layout index, 0 to 5
+        float fin = mod(floor(vLayout / 1048576.0), 2.0);                   // the painted stairwell fin
+        vec3 shape = WINDOW[int(clamp(style, 0.0, ${f(LAYOUTS - 1, 1)}))];
         float halfPane = shape.x;
         float sill = shape.y;
         float head = shape.z;
@@ -227,7 +235,7 @@ const FRAGMENT_BODY = /* glsl */ `
         // the buildings that do not have the real one (the sea-facing row has it in geometry).
         wallColor = mix(wallColor, wallColor * 1.12 + 0.006, parapet);
         wallColor = mix(wallColor, wallColor * 0.78, smoothstep(roof - 0.22, roof - 0.12, v) * (1.0 - smoothstep(roof - 0.06, roof, v)));
-        if (style > 0.55) {
+        if (fin > 0.5) {
           float fromFin = abs(fract(u / (pitch * 3.0) + 0.5) - 0.5) * pitch * 3.0;
           wallColor = mix(wallColor, wallColor * 1.10 + 0.006, (1.0 - smoothstep(0.14, 0.34, fromFin)) * open * fadeFine);
           wallColor *= 1.0 - 0.14 * smoothstep(0.34, 0.46, fromFin) * (1.0 - smoothstep(0.46, 0.70, fromFin)) * open * fadeFine;
