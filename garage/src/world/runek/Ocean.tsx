@@ -7,6 +7,7 @@ import { FOG_DEPTH_GLSL } from './fogDepth'
 import { FOAM_CLASS_MODE, FOAM_GLSL } from './foam'
 import { SWELL_AMPLITUDE, SWELL_GLSL } from './swell'
 import { warpedPlane } from './nearMesh'
+import { seaClock } from './seaClock'
 import { SHORE_FIELD_GLSL } from '../shoreField'
 import { shoreUniforms } from '../shoreTexture'
 
@@ -450,6 +451,9 @@ export function Ocean({
     // `?qa&classes&clock` keeps it running, so the white water's own coverage can be counted as the crests come and go
     // (SF2fix: the only way to measure the foam's bursts over ten seconds, since the frozen clock is one instant).
     if (uniforms.uClassMode.value < 0.5 || liveClock) uniforms.uTime.value += delta
+    // What the boats ride (seaClock.ts): the very time and height scale the shaders above are running on.
+    seaClock.time = uniforms.uTime.value * waveSpeed
+    seaClock.height = waveHeight * unit
     const now = latest.current
     uniforms.uColorDeep.value.set(now.deep)
     uniforms.uColorShallow.value.set(now.shallow)

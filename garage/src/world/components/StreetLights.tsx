@@ -119,7 +119,7 @@ export const GLOW = { coreGain: 1.6, corePower: 3, haloGain: 0.04, haloPower: 2,
 export const glowProfile = (r: number): number =>
   Math.pow(GLOW.coreGain * Math.pow(Math.max(1 - r, 0), GLOW.corePower) + GLOW.haloGain * Math.pow(Math.max(1 - r, 0), GLOW.haloPower), GLOW.gamma);
 
-const makeGlowMaterial = () => new ShaderMaterial({
+export const makeGlowMaterial = () => new ShaderMaterial({
   uniforms: { uLamps: lampLevel, uLampNight: night, uColor: { value: LAMP_TINT }, uPixel: { value: 0.002 } },
   vertexShader: /* glsl */ `
     attribute vec3 aHead;
