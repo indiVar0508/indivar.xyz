@@ -50,12 +50,7 @@ async function run(page: Page, seconds: number, inputs: { throttle: number; brak
   return seen;
 }
 
-// FIXME(S1): under Playwright the page goes unresponsive a few hundred milliseconds after a scripted handbrake pull at
-// 60 km/h (the same script run by hand, outside Playwright, drives it to a stop with no trouble), so this test hangs at
-// its first sample. The behaviour it would pin is measured by SDD/scripts/handling-probe.mjs on both builds, and bounded
-// by the unit tests: carPhysics.test's "takes a 60 km/h wall hit without flipping or launching" and handling.test's
-// handbrake tests. Un-skip once the freeze is understood.
-test.fixme('a handbrake pull turns the car and lets go of it, and a wall hit at 60 km/h neither flips nor launches', async ({ page }) => {
+test('a handbrake pull turns the car and lets go of it, and a wall hit at 60 km/h neither flips nor launches', async ({ page }) => {
   const errors = await open(page);
 
   // Build up to 60 km/h straight, then pull the lever with a little steer for a second and let go.
@@ -64,11 +59,13 @@ test.fixme('a handbrake pull turns the car and lets go of it, and a wall hit at 
   await page.evaluate(() => (window as unknown as Qa).garageWorld.driveTest({ throttle: 0.25, brake: 0, steer: 0.25, handbrake: 0 }));
   await page.waitForTimeout(300);
   const start = (await qa(page, (w) => w.carState()))!;
-  const during = await run(page, 1_000, { throttle: 0, brake: 0, steer: 0.25, handbrake: 1 });
+  const during = await run(page, 1, { throttle: 0, brake: 0, steer: 0.25, handbrake: 1 });
   const turning = Math.max(...during.map((s) => Math.abs(s.angular[1])));
-  const after = await run(page, 2_000, { throttle: 0, brake: 0, steer: 0.25, handbrake: 0 });
+  const after = await run(page, 2, { throttle: 0, brake: 0, steer: 0.25, handbrake: 0 });
   const release = (await qa(page, (w) => w.carState()))!;
-  const turned = Math.abs(attitude(release).heading - attitude(start).heading);
+  // Wrapped to (−π, π]: two headings either side of ±π differ by a little, not by nearly a full turn.
+  const swing = attitude(release).heading - attitude(start).heading;
+  const turned = Math.abs(Math.atan2(Math.sin(swing), Math.cos(swing)));
   // It turns, but it is a handbrake turn and not a spin: some yaw, a slide that is still a slide.
   expect(turning).toBeGreaterThan(0.4);
   expect(turned).toBeLessThan(Math.PI);
@@ -89,7 +86,7 @@ test.fixme('a handbrake pull turns the car and lets go of it, and a wall hit at 
     world.placeCar(state.at[0] - fz * 40, state.at[2] + fx * 40, Math.atan2(fx, fz) + Math.PI / 2);
   });
   await page.evaluate(() => (window as unknown as Qa).garageWorld.driveTest({ throttle: 1, brake: 0, steer: 0, handbrake: 0 }));
-  const hit = await run(page, 6_000, { throttle: 1, brake: 0, steer: 0, handbrake: 0 });
+  const hit = await run(page, 6, { throttle: 1, brake: 0, steer: 0, handbrake: 0 });
   const worst = hit.map(attitude);
   const fastest = Math.max(...hit.map(speed));
   const lost = hit.findIndex((s, i) => i > 0 && speed(hit[i - 1]!) - speed(s) > 5);
