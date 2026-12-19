@@ -137,8 +137,9 @@ describe('the kaali-peeli', () => {
   it('is black below the waist and yellow above, with a yellow roof and a roof sign', () => {
     const taxi = buildGeometry('taxi');
     const points = vertices(taxi);
-    // The flanks between the arches: body, bumpers, door seams and tyres are all dark there.
-    const low = points.filter((p) => Math.abs(p.x) > 0.5 && p.y > 0.45 && p.y < 0.85 && Math.abs(p.z) < 1.6);
+    // The flanks between the arches: body, bumpers and door seams are all dark there. (The wheels are not part of the flank:
+    // their rims are bright metal now, so the two arches' span is left out.)
+    const low = points.filter((p) => Math.abs(p.x) > 0.5 && p.y > 0.45 && p.y < 0.85 && Math.abs(p.z) < 1.6 && Math.abs(p.z - 1.02) > 0.42 && Math.abs(p.z + 1.08) > 0.42);
     expect(low.length).toBeGreaterThan(100);
     expect(low.filter((p) => isBlack(p.rgb)).length).toBe(low.length);
     // The roof, the pillars and the belt line are yellow.
@@ -178,8 +179,9 @@ describe('the BEST buses', () => {
     const glass = points.filter((p) => p.rgb[2] > p.rgb[0] + 5 && p.rgb[0] < 100);
     expect(glass.length).toBeGreaterThan(30);
     for (const p of glass) expect(p.rgb[0] + p.rgb[1] + p.rgb[2]).toBeLessThan(260);
-    // The windscreen is a dark band at the front, over the window heights.
-    const front = glass.filter((p) => p.z > boxOf(buildGeometry(name)).maxZ - 0.2);
+    // The windscreen is a dark band at the front, over the window heights (the box measured once, not once a vertex).
+    const box = boxOf(buildGeometry(name));
+    const front = glass.filter((p) => p.z > box.maxZ - 0.2);
     expect(front.length).toBeGreaterThan(0);
   });
 
