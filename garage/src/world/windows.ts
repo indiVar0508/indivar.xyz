@@ -15,6 +15,7 @@
 import type { Material, MeshStandardMaterial } from 'three';
 import { BAY_PITCH, FACADE_PACK, GROUND_FLOOR, LAYOUTS, PIER, STOREY, WINDOWS } from './facade';
 import { LIT_SHARE, night } from './night';
+import { RELIEF_GLSL, reliefApply } from './runek/street/relief';
 
 /** The windows' share that is lit (0 to 1) and its brightness, written by the world when the preset changes (`uLitShare`,
  *  `uWinGlow`): the shader's per-window hash is compared to the share, so a change of preset relights the city without a
@@ -101,10 +102,14 @@ const FRAGMENT_DECL = /* glsl */ `
   ${PALETTE}
   ${CONSTANTS}
   ${HASH}
+  ${RELIEF_GLSL}
 `;
 
 const FRAGMENT_BODY = /* glsl */ `
   #include <emissivemap_fragment>
+  // The facade's relief height in metres (the windows' reveals, the slab bands, the sills, the plaster's grain): the normal
+  // is tilted by its screen derivatives at the end, taken outside every branch. Three's own normal setup ran before this.
+  float facadeH = 0.0;
   {
     vec3 wn = normalize(vWinNrm);
     vec3 tint = vTint;
@@ -170,11 +175,23 @@ const FRAGMENT_BODY = /* glsl */ `
         // grime in the bottom metre; and value noise on two scales so no wall is a flat fill. The cells are hashed from
         // their integer coordinates, and each fades with the facade's own derivatives (1a, 1c).
         float below = sill - h;
-        float streak = step(0.55, cellHash(vec2(floor(u * 1.6), id * 91.0))) * smoothstep(0.05, 0.28, below) * (1.0 - smoothstep(0.85, 1.6, below));
-        wallColor *= 1.0 - 0.26 * streak * (1.0 - ground) * fadeMid;
+        // The monsoon's dirt runs off the sill in the window's own width, in vertical fibres, tapering as it goes down.
+        float fibre = 0.7 + 0.3 * sin(u * 11.0 + 3.0 * sin(u * 3.3 + id));
+        float sillWidth = 1.0 - smoothstep(halfPane * 0.6, halfPane * 1.1, abs(wu));
+        float streak = step(0.55, cellHash(vec2(floor(u * 1.6), id * 91.0))) * smoothstep(0.05, 0.28, below) * (1.0 - smoothstep(0.85, 1.6, below)) * mix(1.0, sillWidth * fibre, inBay);
+        wallColor *= 1.0 - 0.30 * streak * (1.0 - ground) * fadeMid;
         wallColor *= 1.0 - 0.26 * (1.0 - smoothstep(0.0, 1.3, v)) * fadeCoarse;
-        wallColor *= 1.0 + (0.10 * cellHash(vec2(floor(u * 1.5), floor(v * 1.2) + id * 97.0)) - 0.05) * fadeMid;
-        wallColor *= 1.0 + (0.10 * cellHash(vec2(floor(u * 0.4), floor(v * 0.35) + id * 53.0)) - 0.05) * fadeCoarse;
+        // Tone that wanders smoothly: two sine fields keyed to the building, in place of the hashed cells (a cell is a visible
+        // square on a wall; a sine is not, and costs no hash).
+        wallColor *= 1.0 + 0.040 * sin(u * 2.9 + id * 2.9) * sin(v * 2.3 + id * 4.1) * fadeMid;
+        wallColor *= 1.0 + 0.055 * (sin(u * 0.9 + id * 3.7) * sin(v * 0.55 + id * 1.9) + 0.6 * sin(u * 0.37 - v * 0.21 + id * 5.3)) * fadeCoarse;
+        // Rain from the parapet: soft vertical stripes (a bell profile in each hashed column, not a block), longest where the
+        // cell says so, darkest at the top and gone a few metres down.
+        float rainCol = floor(u * 2.1 + id * 3.0);
+        float rainX = abs(fract(u * 2.1 + id * 3.0) - 0.5) * 2.0;
+        float rainLen = 1.5 + 4.5 * cellHash(vec2(rainCol, id + 29.0));
+        float rain = (1.0 - smoothstep(0.3, 0.9, rainX)) * step(0.5, fract(rainLen * 7.1)) * (1.0 - smoothstep(0.0, rainLen, roof - v)) * smoothstep(0.0, 0.5, roof - v);
+        wallColor *= 1.0 - 0.20 * rain * fibre * open * fadeMid;
 
         // The window: a 10 cm frame a little lighter than the wall, a pale sill under it (the water runs off there), and
         // a pane whose glass is bright enough to read as glass by day and reflects the sky at a grazing angle.
@@ -199,7 +216,12 @@ const FRAGMENT_BODY = /* glsl */ `
         float clothTop = 0.4 + 0.3 * fract(bayKey * 7.13);
         float cloth = step(bayKey, 0.25) * (1.0 - smoothstep(clothTop - 0.08, clothTop, (h - sill) / max(head - sill, 0.01)));
         glass = mix(glass, vec3(0.58, 0.51, 0.41) * (1.0 - 0.45 * uNight), cloth * 0.8);
+        // The head throws a shadow into the reveal: the upper part of the pane is darker, and the sky's reflection is cut.
+        glass *= 1.0 - 0.38 * smoothstep(head - 0.30, head, h);
         wallColor = mix(wallColor, glass, win);
+        // Relief, in metres: the pane is set 9 cm back from the wall, its frame stands 1.5 cm proud, the sill 3 cm, the slab
+        // band 2 cm. All of them are antialiased by the same footprint as the colour, so the relief never shimmers either.
+        facadeH = -0.09 * win * fadeMid + 0.015 * (frame - win) * fadeFine + 0.03 * sillLine * open * inBay * fadeFine + 0.02 * band * fadeMid;
 
         // Night: the same grid, the checkpoint-1 share of windows lit, warm and varied. One hash gives the choice and its
         // brightness, so the dark half of the day pays for no second one.
@@ -241,10 +263,18 @@ const FRAGMENT_BODY = /* glsl */ `
           wallColor *= 1.0 - 0.14 * smoothstep(0.34, 0.46, fromFin) * (1.0 - smoothstep(0.46, 0.70, fromFin)) * open * fadeFine;
         }
 
+        // Plaster: a grain a couple of centimetres across, within a few metres of the wall, one hash a 2 cm cell.
+        float plaster = 1.0 - smoothstep(0.012, 0.03, px);
+        if (plaster > 0.0) {
+          float grainCell = cellHash(floor(vec2(u, v) * 48.0) + id);
+          wallColor *= 1.0 + 0.10 * (grainCell - 0.5) * plaster;
+          facadeH += 0.0022 * (grainCell - 0.5) * plaster * wall;
+        }
         diffuseColor.rgb = wallColor;
       }
     }
   }
+  normal = reliefNormal(-vViewPosition, normal, vec2(dFdx(facadeH), dFdy(facadeH)), faceDirection);
 `;
 
 /** Patches the building material to draw its facades, once: its program is cached under its own key. */
