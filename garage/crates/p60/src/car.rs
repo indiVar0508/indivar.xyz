@@ -73,6 +73,10 @@ const HANDBRAKE_SLIP: f32 = -0.18;
 /// rather than a fixed torque that locks the wheel and takes the slide away from the driver.
 const HANDBRAKE_BAND: f32 = 0.25;
 const HANDBRAKE: f32 = 1_800.0;
+/// The torque the lever's slip hold is solved against (N·m). The brake above is a brake; this is the hold's authority to
+/// keep the wheel at `HANDBRAKE_SLIP` against what the tyre and the engine's drag put back into it each step — at 1 800
+/// the hold only just beat them at 75 km/h and the outer rear sat at −0.5 of slip instead of −0.18.
+const HANDBRAKE_HOLD: f32 = 6_000.0;
 /// The lever itself ramps in over `HANDBRAKE_SECONDS`, because a key is a switch and a hand is not.
 const HANDBRAKE_SECONDS: f32 = 0.2;
 
@@ -105,7 +109,7 @@ const TRACTION_RAMP: f32 = 10.0;
 pub const STABILITY_BRAKE: f32 = 1_200.0;
 const OVERSTEER_MARGIN: f32 = 0.03;
 const OVERSTEER_BAND: f32 = 0.15;
-const STABILITY_SECONDS: f32 = 0.2;
+const STABILITY_SECONDS: f32 = 0.1;
 /// The automatic box holds its gear while the steering asks more than this share of the lock.
 const CORNER_STEER: f32 = 0.3;
 
@@ -124,6 +128,17 @@ const STEER_SECONDS: f32 = 0.1;
 /// run at in a corner, near the peak of their curve, and the lock never goes past the mechanical `LOCK`.
 const ASSIST_AIM: f32 = 2.646;
 const ASSIST_SLIP: f32 = 0.014;
+/// S1c: how much of the cornering aim the assists leave the driver while the handbrake lever is on. The aim above is the
+/// lock a cornering car needs to hold about a g, and at 75 km/h it is 4.2°: a pull with that much lock turned the car 16°
+/// in a second, where a handbrake turn should turn it 30–40°. Twice the aim rotates it 25–30° and keeps the sideslip at
+/// 9°, short of the raw car's lock (13.8° here, which slid it 24° sideways). A lever is the driver asking for a slide, so
+/// the assist backs off; it does not go away (the 0.25 steer the brief uses stays a quarter of a turn).
+const HANDBRAKE_LOCK: f32 = 2.0;
+/// S1c: the slip angle past which the front tyres are sliding rather than gripping. When the driver is steering the way
+/// that straightens that slide, the assists give back the raw car's speed-scheduled lock: half of the assisted aim at
+/// 75 km/h is 2°, which cannot move a front tyre that is already 15° into its curve, so the countersteer had no authority
+/// at all. It applies to nothing else — a corner's wheel is turned into the corner, not against the tyres.
+const STRAIGHTEN: f32 = 1.0;
 
 /// Sub-steps last at most this long (s); a step longer than `MAX_STEP` is cut short.
 const SUBSTEP: f32 = 0.001;
@@ -216,7 +231,7 @@ pub fn slips(forward: f32, side: f32, tread: f32) -> (f32, f32) {
 /// clipped flat at μ × load, so a locked rear wheel (slip ≈ −1, ten times the peak) kept exactly the grip of a rolling
 /// one and only the geometry of the slide decided what happened — a cliff. A tyre that loses a little grip past the peak
 /// slides progressively, and a handbrake can be steered with.
-const FALL_OFF: f32 = 0.83;
+const FALL_OFF: f32 = 0.93;
 const FALL_OFF_SPAN: f32 = 2.0;
 
 /// The share of μ × load a tyre holds at `s` times the peak slip: `s` itself up to the peak, then eased down to
@@ -436,13 +451,17 @@ pub struct Car {
     pub wheels: [Wheel; 4],
     /// The front wheels' steering angle (rad), positive toward the chassis' +x.
     pub steer: f32,
+    /// The front tyres' mean slip angle (rad) in the last sub-step: how far the car is sliding under them.
+    slide: f32,
     /// The automatic box is choosing the gears.
     pub auto: bool,
     pub gearbox: AutoBox,
     /// The car's speed over the ground at the rear wheels (m/s, forward positive), as of the last step.
     pub speed: f32,
     brake: f32,
+    /// The lever as the driver holds it (0 to 1) and as it is ramped in (see `HANDBRAKE_SECONDS`).
     handbrake: f32,
+    lever_input: f32,
     lever: i32,
     /// The assists are on, and how much they are blended in (0 with them off, 1 with them on; it ramps either way).
     assists: bool,
@@ -477,11 +496,13 @@ impl Car {
             engine,
             wheels: [Wheel::default(); 4],
             steer: 0.0,
+            slide: 0.0,
             auto: true,
             gearbox: AutoBox::default(),
             speed: 0.0,
             brake: 0.0,
             handbrake: 0.0,
+            lever_input: 0.0,
             lever: 0,
             assists: true,
             blend: 0.0,
@@ -535,7 +556,19 @@ impl Car {
     pub fn prepare(&mut self, dt: f32, inputs: Inputs) {
         let dt = dt.clamp(0.0, MAX_STEP);
         self.assists = inputs.assists;
-        let aim = steering_lock(self.speed, inputs.assists) * inputs.steer.clamp(-1.0, 1.0);
+        let mut lock = steering_lock(self.speed, inputs.assists);
+        // The assists give the lock back to a driver who is straightening a slide (see `STRAIGHTEN`), never to one
+        // winding it on further into the corner. And a handbrake pull is the driver asking for the slide, so the lever
+        // gets the mechanical lock rather than the cornering aim: at 75 km/h the aim is 4°, which turns the car 16° in
+        // a second where a handbrake turn should turn it 30-40°.
+        if inputs.assists {
+            if inputs.handbrake > PEDAL {
+                lock = (lock * HANDBRAKE_LOCK).min(LOCK);
+            } else if self.slide.abs() > STRAIGHTEN * PEAK_SLIP_ANGLE && inputs.steer * self.slide > 0.0 {
+                lock = steering_lock(self.speed, false);
+            }
+        }
+        let aim = lock * inputs.steer.clamp(-1.0, 1.0);
         if inputs.assists {
             self.steer = aim;
         } else {
@@ -565,6 +598,7 @@ impl Car {
         self.brake = stop;
         // The lever ramps both ways over HANDBRAKE_SECONDS: full torque in one step was what snapped the rear out.
         let wanted = inputs.handbrake.clamp(0.0, 1.0);
+        self.lever_input = wanted;
         let most = dt / HANDBRAKE_SECONDS;
         self.handbrake += (wanted - self.handbrake).clamp(-most, most);
     }
@@ -603,6 +637,7 @@ impl Car {
             stiffness[i] = spin_stiffness(r, a, load, contact.forward_speed);
             wheel.slip = if load > 0.0 { r } else { 0.0 };
         }
+        self.slide = 0.5 * (angle[FL] + angle[FR]);
         self.assist(h, contacts, loads, &angle, &tyres);
         // The torque the brakes and rolling resistance put against each wheel's spin (N·m). The service brake is the
         // raw pedal blended with ABS's own torque; the handbrake is separate, so ABS never touches it, and the
@@ -640,10 +675,14 @@ impl Car {
                 // is how fast the lever alone can lift a wheel it has pulled past the target, so the bound follows from
                 // the lever's torque instead of standing on its own, and the tyre's stiffness — what the lever has to
                 // fight, not inertia it has to move — no longer makes the lever a suggestion at speed.
-                let most = HANDBRAKE / REAR_INERTIA * self.handbrake * h;
+                let most = HANDBRAKE_HOLD / REAR_INERTIA * self.handbrake * h;
                 let wheel = &mut self.wheels[i];
                 wheel.spin += (target - wheel.spin).clamp(-most, most);
             }
+            // The lever brakes the axle, and the axle is what the drivetrain turns and the engine drags: leaving
+            // `drive.wheel` where the engine left it let engine braking undo the hold every sub-step, which is how the
+            // rear sat at −0.5 of slip while the lever was asking for −0.18.
+            self.engine.drive.wheel = 0.5 * (self.wheels[RL].spin + self.wheels[RR].spin);
         }
         tyres
     }
@@ -698,7 +737,7 @@ impl Car {
         let rear = 0.5 * (angle[RL] + angle[RR]);
         let oversteer = self.assists
             && self.stability_assist
-            && self.handbrake < PEDAL
+            && self.lever_input < PEDAL
             && contacts[RL].hit
             && contacts[RR].hit
             && rear.abs() > PEAK_SLIP_ANGLE

@@ -54,6 +54,19 @@ export const CARTWHEEL = { rate: 2.0, gain: 2_500, most: 12_000 } as const;
 export const IMPACT = { lost: 3.0, seconds: 0.6, rate: 1.6, gain: 20_000, most: 30_000 } as const;
 /** Each body's last step and the hit it is still recovering from (a body outlives a page, and a test makes many). */
 const impacts = new WeakMap<object, { speed: number; until: number }>();
+/**
+ * S1c: the bound on a slide the handbrake started. Once the lever is let go, the car's own rear tyres were not enough to
+ * stop the yaw a handbrake pull had built: at 75 km/h the pull left it rotating at 78 °/s and sliding at 15°, and the
+ * tyres' restoring moment (about 6 kN·m, at the limit of the rear's grip) took half a second to overcome the front's, so
+ * the car went 90° round on its own before the driver could catch it. So the assists, once the lever is off and the car is
+ * sliding, damp the yaw about `rate` rad/s (5 °/s) with a moment that grows with the excess — ramped in, bounded, never
+ * applied while the lever is held (the pull itself must turn the car) and never to a car that is not sliding (a normal
+ * corner's sideslip is 6° at most; `beta` is 7°). This is the same kind of bound as CARTWHEEL and IMPACT: nothing is
+ * zeroed and the body is never moved.
+ */
+export const SLIDE = { rate: 0.08, gain: 34_000, most: 18_000, seconds: 0.12, beta: 0.12, speed: 4 } as const;
+/** Each body's slide-damping moment now, which eases toward the one it wants (see `SLIDE`). */
+const slides = new WeakMap<object, { applied: number }>();
 
 /** Where the body's origin stands at rest: the ground under its tyres, as in the model. */
 export const REST_HEIGHT = 0;
@@ -123,6 +136,9 @@ export type CarSim = {
   inertia: Vec3;
   /** Each wheel's mount in the body's frame: where its ray starts, straight above its contact. */
   mounts: Vec3[];
+  /** How far the rear axle sits behind the centre of mass (m, along the car's own z): Rapier's linvel is the centre of
+   *  mass's velocity, and the slide bound reads the rear axle's sideslip from it. */
+  rearAxle: number;
   /** How far each wheel's ray reaches (m): the suspension's rest length and the tyre's radius. */
   reach: number;
   /** How far each spring is compressed with the car at rest (m). */
@@ -151,6 +167,7 @@ export function createCarSim(wasm: P60Exports, wheels: readonly Vec3[]): CarSim 
     mass,
     inertia: [(mass * (h * h + l * l)) / 12, (mass * (w * w + l * l)) / 12, (mass * (w * w + h * h)) / 12],
     mounts: wheels.map(([x, , z], i) => [x, reach - sag[i]!, z]),
+    rearAxle: CHASSIS.centre[2] + CHASSIS.centreOfMass[2] - rear,
     reach,
     sag,
     wheels: wheels.map(() => ({ steer: 0, spin: 0, lift: 0 })),
@@ -267,6 +284,21 @@ export function stepCar(sim: CarSim, world: CarWorld, body: CarBody, dt: number)
     const excess = Math.abs(rate) - IMPACT.rate;
     if (excess > 0) body.addTorque(vector(scale(up, -Math.sign(rate) * Math.min(excess * IMPACT.gain, IMPACT.most))), true);
   }
+  // The bound on a slide's yaw (SLIDE): a moment against the yaw rate once the lever is off, eased in and out.
+  const slide = slides.get(body) ?? { applied: 0 };
+  const yaw = dot(spin, up);
+  // Sliding is read at the REAR AXLE, not the body's centre: in a tight, grippy turn the centre's sideslip is the turn's
+  // own geometry (10°+ at full lock and walking pace) while the rear axle barely slips, and a bound that read the centre
+  // damped U-turns to half their yaw rate. In a slide the rear axle is what swings out. Its velocity is the body's plus
+  // the yaw's sweep of the axle's offset behind the origin (sim.rearAxle, m along the car's own z).
+  const rearSweep = yaw * sim.rearAxle;
+  const beta = Math.atan2(dot(left, velocity) - rearSweep, dot(ahead, velocity));
+  const sliding = io[DRIVE_IO.assists]! > 0 && io[DRIVE_IO.handbrake]! < 0.05 && speed > SLIDE.speed && Math.abs(beta) > SLIDE.beta;
+  const want = sliding && Math.abs(yaw) > SLIDE.rate ? Math.min(SLIDE.most, (Math.abs(yaw) - SLIDE.rate) * SLIDE.gain) : 0;
+  const most = (SLIDE.most * dt) / SLIDE.seconds;
+  slide.applied += Math.max(-most, Math.min(most, want - slide.applied));
+  slides.set(body, slide);
+  if (slide.applied > 0) body.addTorque(vector(scale(up, -Math.sign(yaw) * slide.applied)), true);
   // The assists' downforce at the axles: the springs take it, so it is load rather than a grip multiplier. It ramps in
   // and out with the setting, so switching the assists can't drop 500 N on the body in one step.
   const wantDownforce = io[DRIVE_IO.assists] ? 1 : 0;

@@ -50,64 +50,77 @@ async function run(page: Page, seconds: number, inputs: { throttle: number; brak
   return seen;
 }
 
-/** The driver after the release: countersteers against the heading's error from the road it set off along (the probe's
- *  catch, SDD/scripts/handling-probe.mjs), half a turn at most, no pedals, sampling every 50 ms. A car whose wheel is
- *  held keeps turning at v/R, so a test that wants the yaw gone must straighten, as a driver does. */
-async function catchSlide(page: Page, road: State, seconds: number): Promise<State[]> {
-  const yaw = attitude(road).heading;
-  const seen: State[] = [];
-  const end = Date.now() + seconds * 1000;
-  while (Date.now() < end) {
-    const state = await page.evaluate(() => (window as unknown as Qa).garageWorld.carState());
-    let steer = 0;
-    if (state) {
-      seen.push(state);
-      const off = attitude(state).heading - yaw;
-      steer = Math.max(-0.5, Math.min(0.5, -2.2 * Math.atan2(Math.sin(off), Math.cos(off))));
-    }
-    await page.evaluate((i) => (window as unknown as Qa).garageWorld.driveTest(i), { throttle: 0, brake: 0, steer, handbrake: 0 });
-    await page.waitForTimeout(50);
-  }
-  return seen;
-}
-
 test('a handbrake pull turns the car and lets go of it, and a wall hit at 60 km/h neither flips nor launches', async ({ page }) => {
   const errors = await open(page);
 
   // Build up to 60 km/h straight, then pull the lever with a little steer for a second, let go and catch it. The steer is
   // to the RIGHT (negative): from the start lane the open carriageway is on that side, and steering left (positive) puts
   // the car over the promenade kerb into a bollard inside a second (S1b's survey: kerb 4.6 m left, 7 m of road right).
-  await page.evaluate(() => (window as unknown as Qa).garageWorld.driveTest({ throttle: 1, brake: 0, steer: 0, handbrake: 0 }));
-  await expect.poll(async () => (await qa(page, (w) => w.carDrive()?.kmh ?? 0)), { timeout: 30_000 }).toBeGreaterThan(55);
-  const start = (await qa(page, (w) => w.carState()))!;
-  const during = await run(page, 1, { throttle: 0, brake: 0, steer: -0.25, handbrake: 1 });
-  const turning = Math.max(...during.map((s) => Math.abs(s.angular[1])));
-  const after = await catchSlide(page, start, 2);
-  const release = (await qa(page, (w) => w.carState()))!;
-  // Wrapped to (−π, π]: two headings either side of ±π differ by a little, not by nearly a full turn.
-  const swing = attitude(release).heading - attitude(start).heading;
-  const turned = Math.abs(Math.atan2(Math.sin(swing), Math.cos(swing)));
-  // It turns, but it is a handbrake turn and not a spin: some yaw, a slide that is still a slide.
-  expect(turning).toBeGreaterThan(0.4);
-  expect(turned).toBeLessThan(Math.PI);
-  // And it lets go cleanly: two seconds of catching after the release, the yaw has died away and it is still rolling.
-  const last = Math.abs(after.at(-1)!.angular[1]);
-  expect(last).toBeLessThan(0.2);
-  expect(speed(after.at(-1)!)).toBeGreaterThan(3);
-  void release;
-
-  // Then a wall: at 60 km/h, into the sea wall, and nothing may go over or into the air.
-  await page.evaluate(() => {
+  //
+  // The pull and the catch are driven in the page, on its own frames (S1c). A `page.evaluate` round trip costs a few
+  // hundred milliseconds on a loaded machine, so a driver sampled from outside waits 0.6 s before countersteering — not
+  // the manoeuvre this test is about, and long enough to turn any car right round. The law is the probe's (see
+  // `catchSlide`): countersteer against the heading's error from the road, half a turn at most, and sample every frame.
+  const pull = await page.evaluate(async (pullSeconds) => {
     const world = (window as unknown as Qa).garageWorld;
-    const state = world.carState()!;
+    const heading = (s: State) => {
+      const [x, y, z, w] = s.turn;
+      return Math.atan2(2 * (x * z + w * y), 1 - 2 * (x * x + y * y));
+    };
+    const speed = (s: State) => Math.hypot(s.velocity[0], s.velocity[2]);
+    const wait = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
+    world.driveTest({ throttle: 1, brake: 0, steer: 0, handbrake: 0 });
+    for (let i = 0; i < 4000 && (world.carDrive()?.kmh ?? 0) <= 55; i++) await wait();
+    const start = world.carState()!;
+    world.driveTest({ throttle: 0, brake: 0, steer: -0.25, handbrake: 1 });
+    const turning = { yaw: 0 };
+    const until = performance.now() + pullSeconds * 1000;
+    while (performance.now() < until) {
+      const state = world.carState();
+      if (state) turning.yaw = Math.max(turning.yaw, Math.abs(state.angular[1]));
+      await wait();
+    }
+    const release = world.carState()!;
+    world.driveTest({ throttle: 0, brake: 0, steer: 0, handbrake: 0 });
+    const caught: { yaw: number; speed: number }[] = [];
+    const end = performance.now() + 2500;
+    while (performance.now() < end) {
+      const state = world.carState()!;
+      const off = heading(state) - heading(start);
+      const steer = Math.max(-0.5, Math.min(0.5, -2.2 * Math.atan2(Math.sin(off), Math.cos(off))));
+      world.driveTest({ throttle: 0, brake: 0, steer, handbrake: 0 });
+      caught.push({ yaw: state.angular[1], speed: speed(state) });
+      await wait();
+    }
+    const swing = heading(release) - heading(start);
+    return {
+      turning: turning.yaw,
+      turned: Math.abs(Math.atan2(Math.sin(swing), Math.cos(swing))),
+      last: caught.at(-1)!,
+      start,
+    };
+  }, 1);
+  // It turns, but it is a handbrake turn and not a spin: a real yaw, and less than half a turn round by the release.
+  expect(pull.turning).toBeGreaterThan(0.4);
+  expect(pull.turned).toBeLessThan(Math.PI);
+  // And it lets go cleanly: two and a half seconds of catching after the release, the yaw has died away and it is still
+  // rolling.
+  expect(Math.abs(pull.last.yaw)).toBeLessThan(0.2);
+  expect(pull.last.speed).toBeGreaterThan(3);
+
+  // Then a wall: at about 60 km/h, into the sea wall (the sea is on the car's left), and nothing may go over or into the
+  // air. The run-up is along the road, so the car arrives with the speed the manoeuvre means rather than turning across a
+  // 12 m strip from a standstill.
+  await page.evaluate((state) => {
+    const world = (window as unknown as Qa).garageWorld;
     const [x, y, z, w] = state.turn;
     const fx = 2 * (x * z + w * y);
     const fz = 1 - 2 * (x * x + y * y);
-    // Across the road, toward the sea (the sea is on the car's left), from 40 m back for a run-up.
-    world.placeCar(state.at[0] - fz * 40, state.at[2] + fx * 40, Math.atan2(fx, fz) + Math.PI / 2);
-  });
-  await page.evaluate(() => (window as unknown as Qa).garageWorld.driveTest({ throttle: 1, brake: 0, steer: 0, handbrake: 0 }));
-  const hit = await run(page, 6, { throttle: 1, brake: 0, steer: 0, handbrake: 0 });
+    // From the pose the handbrake run started in, 20 m back along the road, facing along it.
+    world.placeCar(state.at[0] - fx * 20, state.at[2] - fz * 20, Math.atan2(fx, fz));
+  }, pull.start);
+  const runUp = await run(page, 3, { throttle: 1, brake: 0, steer: 0, handbrake: 0 });
+  const hit = runUp.concat(await run(page, 3, { throttle: 1, brake: 0, steer: 1, handbrake: 0 }));
   const worst = hit.map(attitude);
   const fastest = Math.max(...hit.map(speed));
   const lost = hit.findIndex((s, i) => i > 0 && speed(hit[i - 1]!) - speed(s) > 5);
