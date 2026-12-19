@@ -24,6 +24,20 @@ export const MODEL_SIZE: Record<ModelName, Size> = {
   suv: { length: 4.75, width: 1.92, height: 1.72 },
 };
 
+/**
+ * Each model's exhaust mouth in the model's own frame (S6): x left, y up, z forward, the model's origin on the road.
+ * The smoke is puffed from here when the vehicle pulls away. They are where the bodywork's tailpipe sits — low and to
+ * one side of the rear bumper — not on the centre line, so a bus's puff leaves from under its skirt as a bus's does.
+ */
+export const EXHAUST_MOUNT: Record<ModelName, { x: number; y: number; z: number }> = {
+  taxi: { x: 0.52, y: 0.3, z: -1.78 },
+  bus: { x: 1.0, y: 0.36, z: -5.94 },
+  decker: { x: 1.0, y: 0.36, z: -4.98 },
+  hatchback: { x: 0.46, y: 0.26, z: -1.94 },
+  sedan: { x: 0.52, y: 0.28, z: -2.18 },
+  suv: { x: 0.56, y: 0.3, z: -2.3 },
+};
+
 /** The kinds (the sim's own) and the models each is drawn with. */
 export const MODEL_OF_KIND: Record<VehicleKind, readonly ModelName[]> = {
   taxi: ['taxi'],

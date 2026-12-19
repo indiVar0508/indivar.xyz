@@ -325,6 +325,13 @@ const FRAGMENT = /* glsl */ `
   }
 `
 
+/**
+ * The ocean's elapsed time (s): the clock the swell, the foam's bursts and (S6) the sea spray are all worked out on. It
+ * is the water shader's own `t` (`uTime` × `uWaveSpeed`), published read-only so a TS effect can be in the same instant
+ * as the pixel the shader draws. It stops with the composition pass's frozen clock, exactly as the uniform does.
+ */
+export const seaClock = { seconds: 0 };
+
 /** Whether the composition pass keeps the water's clock running (`?qa&classes&clock`): the foam's bursts measured over
  *  time, at the cost of the frozen instant the class pass otherwise counts. */
 const liveClock = typeof location !== 'undefined' && new URLSearchParams(location.search).has('clock')
@@ -444,12 +451,19 @@ export function Ocean({
   const latest = useRef(live)
   latest.current = live
 
+  // A new ocean starts its clock at zero, as its uniforms do: the spray must not inherit the last world's swell.
+  useEffect(() => {
+    seaClock.seconds = 0;
+  }, []);
+
   useFrame((state, delta) => {
     // The composition pass draws the sea in its class mode, where the class is a class wherever the swell is: the clock
     // stops there, so the foam the pass counts is the same foam on every frame and the two counts are comparable runs.
     // `?qa&classes&clock` keeps it running, so the white water's own coverage can be counted as the crests come and go
     // (SF2fix: the only way to measure the foam's bursts over ten seconds, since the frozen clock is one instant).
     if (uniforms.uClassMode.value < 0.5 || liveClock) uniforms.uTime.value += delta
+    // The one clock (S6): the shader's own `t`, after this frame's advance, for effects that must break with the foam.
+    seaClock.seconds = uniforms.uTime.value * uniforms.uWaveSpeed.value
     const now = latest.current
     uniforms.uColorDeep.value.set(now.deep)
     uniforms.uColorShallow.value.set(now.shallow)

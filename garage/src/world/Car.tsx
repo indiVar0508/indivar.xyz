@@ -74,7 +74,7 @@ function FixedStep({ clock }: { clock: StepClock }) {
  * shadow, and `reset`, which puts it back on its wheels on the area's nearest road (the R key), at rest, its page engine
  * started afresh.
  */
-export type CarHandle = { body: RapierRigidBody; sim: CarSim; object: Object3D; bounds: Box3; shadow: InstancedMesh; reset(area: Area): void };
+export type CarHandle = { body: RapierRigidBody; sim: CarSim; object: Object3D; bounds: Box3; shadow: InstancedMesh; reset(area: Area): void; /** How many times the body has been put back on its wheels (spawn or R): an effect must clear itself when this changes. */ resets: number };
 
 type WheelNode = { spin: Object3D; steer: Object3D | null; rest: number };
 
@@ -348,6 +348,8 @@ export function Car({ wasm, spawn, inputs, ref, children, dark }: { wasm: P60Exp
   });
   const body = useRef<RapierRigidBody>(null);
   const view = useRef<Group>(null);
+  // Counts the restarts (spawn and R), so the effects can drop their particles when the car is put somewhere else.
+  const resets = useRef(0);
   const pose = useMemo<Poses>(() => ({ from: new Vector3(), fromTurn: new Quaternion(), to: new Vector3(), toTurn: new Quaternion() }), []);
   // The car's contact shadow: one instance, written from the pose the car is drawn at (see `writeShadowPose`).
   const shadow = useMemo(() => contactShadowMesh(1), []);
@@ -370,6 +372,7 @@ export function Car({ wasm, spawn, inputs, ref, children, dark }: { wasm: P60Exp
     restartEngine(sim);
     put(car);
     hold(pose, car);
+    resets.current++;
   };
 
   useEffect(() => {
@@ -433,6 +436,9 @@ export function Car({ wasm, spawn, inputs, ref, children, dark }: { wasm: P60Exp
       bounds: rig.bounds,
       shadow,
       reset: (area) => restart((car) => resetCar(car, area)),
+      get resets() {
+        return resets.current;
+      },
     }),
     [sim, rig, shadow],
   );
