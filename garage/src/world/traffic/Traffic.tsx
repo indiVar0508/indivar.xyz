@@ -1,12 +1,13 @@
 // Mumbai's traffic in the drive world (M2 T2): the worker's vehicles drawn as one InstancedMesh a model (and one for the
 // headlights, one for the tail lights), and a kinematic Rapier body each, from a pool, that the car can bump.
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import { useAfterPhysicsStep, useBeforePhysicsStep, useRapier, type RapierRigidBody } from '@react-three/rapier';
 import { useEffect, useMemo, useRef, type RefObject } from 'react';
-import { DynamicDrawUsage, InstancedBufferAttribute, InstancedMesh, MeshBasicMaterial, MeshLambertMaterial, PlaneGeometry, type BufferGeometry } from 'three';
+import { DynamicDrawUsage, Frustum, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshBasicMaterial, MeshLambertMaterial, PlaneGeometry, Sphere, Vector3, type BufferGeometry } from 'three';
 import { QA } from '../../qa';
 import { useArea } from '../Area';
-import { patchInstancedLambert } from '../instancedLambert';
+import { bodyBasis, createMotion, stepMotion, bobOf, wheelBasis, writeBasis, writeQuad, yawBasis, apply, type Mat3, type Motion } from './motion';
+import { patchTrafficBody, setTrafficSky } from './trafficMaterial';
 import type { CarHandle } from '../Car';
 import { STEP } from '../carPhysics';
 import { TRAFFIC_GROUPS } from '../groups';
@@ -15,18 +16,19 @@ import { askAdoption, adoptionIdle, resetAdoption, type Adoption } from './adopt
 import { createTrafficClient, workerStats, type WorkerLike } from './client';
 import { trafficGate } from './gate';
 import { colliderPlacement, fitCollider, LIFT } from './collider';
-import { buildFarGeometry, buildGeometry, FAR_ENTER, GLOW, isFar, LIGHTS, lookOf, MASS, MODEL_OF_KIND, MODEL_SIZE, MODELS, type BusGlow, type ModelName } from './models';
+import { buildFarGeometry, FAR_ENTER, GLOW, isFar, LIGHTS, lookOf, MASS, MODEL_OF_KIND, MODEL_SIZE, MODEL_NAMES as NAMES, partsOf, wheelMounts, type BusGlow, type ModelName } from './models';
 import { createPool } from './pool';
 import { packRoads } from './roads';
 import { servoStep } from './servo';
 import { F, HEADER, KINDS, STRIDE } from './snapshot';
 import type { Player, VehicleKind } from './sim';
+import { poleSun } from '../components/poleShadow';
 import { contactShadowMesh, releaseShadowMesh, trackShadow } from '../components/ContactShadows';
 import { EXCLUDE_DYNAMIC, writeShadowPose } from '../components/contactShadow';
 
 /** Vehicles the meshes have room for: above the largest target (80). */
 const CAPACITY = 96;
-const MODEL_NAMES = Object.keys(MODELS) as ModelName[];
+const MODEL_NAMES = [...NAMES] as ModelName[];
 /** One seed for every visit (QA may pick another with `?trafficSeed=`, to find a bus for a screenshot). */
 const SEED = (QA && Number(new URLSearchParams(location.search).get('trafficSeed'))) || 20261214;
 /** Vehicles within this many metres of the car are dynamic bodies (until 10 m farther), so it can shove them; the rest have none awake. */
@@ -61,6 +63,10 @@ export interface GarageTrafficQa {
   ahead: (range?: number) => number;
   /** Distance (m) from the car to each vehicle drawn. */
   distances: () => number[];
+  /** What the last drawn frame culled and drew: frustum culls, near bodies, wheel instances. */
+  drawn: () => { culled: number; near: number; wheels: number };
+  /** A vehicle's motion history (S3): wheel spin (rad), filtered acceleration (m/s²), roll and pitch (rad), or null. */
+  motion: (id: number) => { spin: number; accel: number; roll: number; pitch: number; yawRate: number; distance: number } | null;
   /** Distance (m) from the car to the nearest vehicle, and its pose, or null. */
   nearest: (kind?: string, pick?: number) => {
     distance: number;
@@ -69,6 +75,8 @@ export interface GarageTrafficQa {
     yaw: number;
     kind: string;
     id: number;
+    /** The model it is drawn with ('decker' and 'bus' are both 'bus' kind). */
+    model: ModelName;
   } | null;
   /**
    * Puts the car `gap` m (10) behind the `pick`th nearest vehicle (0: the nearest, -1: the slowest of the six nearest, 1000 + n: the one with id n; of `kind`, if given), facing it, at `speed` m/s (30): a bump
@@ -146,6 +154,26 @@ const spent = { frame: 0, step: 0, draw: 0 };
 /** Per-model instance counts, reused every frame (an object literal a frame was a garbage-collector visit a frame). */
 const usedNear: Record<ModelName, number> = { taxi: 0, bus: 0, decker: 0, hatchback: 0, sedan: 0, suv: 0 };
 const countsFar: Record<ModelName, number> = { taxi: 0, bus: 0, decker: 0, hatchback: 0, sedan: 0, suv: 0 };
+const countsWheel: Record<ModelName, number> = { taxi: 0, bus: 0, decker: 0, hatchback: 0, sedan: 0, suv: 0 };
+/** What the last drawn frame left out and drew: the frustum's culls, the near bodies, and the wheels on them (QA reads it). */
+const drawn = { culled: 0, near: 0, wheels: 0 };
+/** The frame's frustum test, reused every frame (no per-frame matrices). */
+const view = { frustum: new Frustum(), projections: new Matrix4(), sphere: new Sphere() };
+const sun = new Vector3();
+/**
+ * Each vehicle's motion history (wheel spin, filtered acceleration, roll and pitch), by vehicle id. It is reset when a
+ * vehicle's id takes a new body (a pool slot handed out, an adoption, a body put back on its pose): a history that
+ * belonged to another vehicle's journey would spin the wheels and lean the body of a vehicle that has not moved.
+ */
+const motion = new Map<number, Motion>();
+function motionOf(id: number, yaw: number, speed: number): Motion {
+  let m = motion.get(id);
+  if (!m) {
+    m = createMotion(yaw, speed);
+    motion.set(id, m);
+  }
+  return m;
+}
 /**
  * The ground rays the last drawn frame cast, and the vehicles that had a placed body in it (C1 fix 8): a vehicle without
  * a body is drawn at y = 0 on the ground, so it needs no ray, and the one `rapier.Ray` is reused for every cast.
@@ -174,46 +202,48 @@ function write(m: Float32Array, i: number, x: number, y: number, z: number, c: n
 }
 
 /**
- * A bus's glowing parts as quads in the glow mesh, after the lamps: each window band's strips down the sides (warm at
- * night, dark by day) and an amber destination board front and rear. (x, z) is the bus's centre, (c, s) its turn as
- * `write` takes it. Local axes in the world: left (c, 0, -s), up, forward (s, 0, c). Every matrix is written straight
- * into the buffer: this runs for every bus every frame, so it allocates nothing. Returns the next free index.
+ * A bus's glowing parts as quads in the glow mesh, after the lamps: the interior light in each window bay down both sides
+ * (warm at night, dark by day) and an amber destination board front and rear. S3: the light is drawn a bay at a time, in
+ * the bay's own opening, so the mullions and the frames between them stay dark and the interior reads as a row of windows
+ * rather than one lit band. The quads ride the sprung body: their axes and their centre go through the body's own basis.
+ * Returns the next free index.
  */
-function busGlow(m: Float32Array, colours: Float32Array, i: number, x: number, z: number, c: number, s: number, dark: number, glow: BusGlow): number {
+function busGlow(m: Float32Array, colours: Float32Array, i: number, x: number, y: number, z: number, basis: Mat3, dark: number, glow: BusGlow): number {
+  const [lx, ly, lz] = [basis[0]!, basis[1]!, basis[2]!];
+  const [ux, uy, uz] = [basis[3]!, basis[4]!, basis[5]!];
+  const [fx, fy, fz] = [basis[6]!, basis[7]!, basis[8]!];
   const lit = [0.02 + 0.8 * dark, 0.03 + 0.6 * dark, 0.04 + 0.32 * dark];
   const amber = [0.35 + 0.65 * dark, (0.35 + 0.65 * dark) * 0.52, 0.03];
-  const quad = (px: number, py: number, pz: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number, nx: number, ny: number, nz: number): void => {
-    const o = i * 16;
-    m[o] = ax; m[o + 1] = ay; m[o + 2] = az; m[o + 3] = 0;
-    m[o + 4] = bx; m[o + 5] = by; m[o + 6] = bz; m[o + 7] = 0;
-    m[o + 8] = nx; m[o + 9] = ny; m[o + 10] = nz; m[o + 11] = 0;
-    m[o + 12] = px; m[o + 13] = py; m[o + 14] = pz; m[o + 15] = 1;
-    colours[i * 3] = lit[0]!;
-    colours[i * 3 + 1] = lit[1]!;
-    colours[i * 3 + 2] = lit[2]!;
+  const quad = (local: [number, number, number], ax: [number, number, number], ay: [number, number, number], colour: number[]): void => {
+    const at = apply(basis, local);
+    writeQuad(m, i, [x + at[0], y + at[1], z + at[2]], ax, ay, [fx, fy, fz]);
+    colours[i * 3] = colour[0]!;
+    colours[i * 3 + 1] = colour[1]!;
+    colours[i * 3 + 2] = colour[2]!;
     i++;
   };
-  for (const w of glow.windows) {
-    const length = w.z1 - w.z0;
-    const height = w.y1 - w.y0;
-    const mid = (w.z0 + w.z1) / 2;
-    const y = (w.y0 + w.y1) / 2;
-    // The left side (x > 0) faces left (normal = left) and its width runs backward; the right side mirrors both.
-    const side = w.x > 0 ? 1 : -1;
-    quad(x + c * w.x + s * mid, y, z - s * w.x + c * mid, -s * length * side, 0, -c * length * side, 0, height, 0, c * side, 0, -s * side);
+  // A bay a quad, in the rows the design glazed: the light sits just outside the pane's face, so each bay is lit to its
+  // own frame and the body-coloured mullions between bays stay in shadow.
+  if (glow.rows) {
+    for (const row of glow.rows) {
+      const side = Math.sign(row.x);
+      for (const [za, zb] of row.bays) {
+        const [z0, z1] = [Math.min(za, zb) + 0.04, Math.max(za, zb) - 0.04];
+        const length = z1 - z0;
+        const height = row.y1 - row.y0 - 0.05;
+        const mid = (z0 + z1) / 2;
+        const midY = (row.y0 + row.y1) / 2;
+        const xOut = Math.abs(row.x) * side;
+        quad([xOut, midY, mid], [-lx * length * side, -ly * length * side, -lz * length * side], [ux * height, uy * height, uz * height], lit);
+      }
+    }
   }
   const { board } = glow;
   // The destination board's face, front and rear, a little outboard of the body.
   const [bw, bh] = [board.w, board.h];
-  quad(x + s * board.z, board.y, z + c * board.z, c * bw, 0, -s * bw, 0, bh, 0, s, 0, c);
-  quad(x - s * board.z, board.y, z - c * board.z, -c * bw, 0, s * bw, 0, bh, 0, -s, 0, -c);
-  colours[i * 3] = amber[0]!;
-  colours[i * 3 + 1] = amber[1]!;
-  colours[i * 3 + 2] = amber[2]!;
-  colours[(i + 1) * 3] = amber[0]!;
-  colours[(i + 1) * 3 + 1] = amber[1]!;
-  colours[(i + 1) * 3 + 2] = amber[2]!;
-  return i + 2;
+  quad([0, board.y, board.z], [lx * bw, ly * bw, lz * bw], [ux * bh, uy * bh, uz * bh], amber);
+  quad([0, board.y, -board.z], [-lx * bw, -ly * bw, -lz * bw], [ux * bh, uy * bh, uz * bh], amber);
+  return i;
 }
 
 function instanced(geometry: BufferGeometry, material: MeshBasicMaterial | MeshLambertMaterial, capacity = CAPACITY * 2): InstancedMesh {
@@ -237,20 +267,48 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
     // The instance's paint is applied only where a vertex is paintable: glass, plates, lamps and bumpers are baked, so a
     // red car does not come with red glass. The patch is the world's one instanced-Lambert program (instancedLambert.ts):
     // the stone, the tanks and the median take the same one, so this material adds no program of its own.
-    const body = patchInstancedLambert(new MeshLambertMaterial({ vertexColors: true }));
+    // One program for every traffic body (near and far): the shared paint flag, the glass's sky reflection and the
+    // paint's highlight (trafficMaterial.ts). It is its own program key, so the stone, the tanks, the median and the
+    // people keep the shared instanced-Lambert program unchanged.
+    const body = patchTrafficBody(new MeshLambertMaterial({ vertexColors: true }));
     // Pulled toward the eye a little, so a lit strip over the bus's glass doesn't fight it.
     const glow = new MeshBasicMaterial({ fog: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
-    const models = Object.fromEntries(MODEL_NAMES.map((name) => [name, instanced(buildGeometry(name), body)])) as Record<ModelName, InstancedMesh>;
+    // Near bodies and their wheels are separate instances: the body takes the roll, the pitch and the bob, the wheels take
+    // the steering and the spin and stay on the road. A model's wheel is one geometry at its own radius and width, so an
+    // instance needs no scale.
+    const models = Object.fromEntries(
+      MODEL_NAMES.map((name) => {
+        const mesh = instanced(partsOf(name).body, body);
+        mesh.name = `traffic-${name}-near`;
+        return [name, mesh];
+      }),
+    ) as Record<ModelName, InstancedMesh>;
+    const wheels = Object.fromEntries(
+      MODEL_NAMES.map((name) => {
+        const mesh = instanced(partsOf(name).wheel, body, CAPACITY * 6);
+        mesh.name = `traffic-${name}-wheel`;
+        return [name, mesh];
+      }),
+    ) as Record<ModelName, InstancedMesh>;
     // Past FAR_LOD m a vehicle is drawn with its far model: the same silhouette, a fifth of the triangles, the same material.
-    const far = Object.fromEntries(MODEL_NAMES.map((name) => [name, instanced(buildFarGeometry(name), body)])) as Record<ModelName, InstancedMesh>;
+    const far = Object.fromEntries(
+      MODEL_NAMES.map((name) => {
+        const mesh = instanced(buildFarGeometry(name), body);
+        mesh.name = `traffic-${name}-far`;
+        return [name, mesh];
+      }),
+    ) as Record<ModelName, InstancedMesh>;
     const quad = new PlaneGeometry(1, 1);
     return {
       body,
       glow,
       models,
       far,
+      wheels,
       heads: instanced(quad, glow, CAPACITY * 8),
       tails: instanced(quad, glow),
+      // The indicators: an amber face at each corner of a vehicle whose route turns, blinking (S3).
+      ind: instanced(quad, glow, CAPACITY * 4),
       // One instanced mesh's worth of contact shadows under the traffic, from the poses drawn each frame.
       shadows: contactShadowMesh(CAPACITY),
     };
@@ -258,8 +316,8 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
   useEffect(() => {
     trackShadow(parts.shadows);
     return () => {
-      for (const mesh of [...Object.values(parts.models), ...Object.values(parts.far), parts.heads, parts.tails]) mesh.dispose();
-      for (const mesh of [...Object.values(parts.models), ...Object.values(parts.far)]) mesh.geometry.dispose();
+      for (const mesh of [...Object.values(parts.models), ...Object.values(parts.wheels), ...Object.values(parts.far), parts.heads, parts.tails, parts.ind]) mesh.dispose();
+      for (const mesh of [...Object.values(parts.models), ...Object.values(parts.wheels), ...Object.values(parts.far)]) mesh.geometry.dispose();
       parts.heads.geometry.dispose();
       releaseShadowMesh(parts.shadows);
       parts.body.dispose();
@@ -267,6 +325,19 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
     };
   }, [parts]);
 
+  // Each model's wheel mounts, its wheelbase (front axle to rear) and the radius its spin divides by: the mounts the design
+  // declares are the one source of truth (geometry, instances and the tests all read them).
+  const wheelInfo = useMemo(() => {
+    const out = {} as Record<ModelName, { mounts: readonly ReturnType<typeof wheelMounts>[number][]; base: number }>;
+    for (const name of MODEL_NAMES) {
+      const mounts = wheelMounts(name);
+      const front = Math.max(...mounts.map((m) => m.z));
+      const rear = Math.min(...mounts.map((m) => m.z));
+      out[name] = { mounts, base: front - rear };
+    }
+    return out;
+  }, []);
+  const wheelR = useMemo(() => Object.fromEntries(MODEL_NAMES.map((n) => [n, wheelMounts(n)[0]!.radius])) as Record<ModelName, number>, []);
   const state = useRef({
     client: null as ReturnType<typeof createTrafficClient> | null,
     count: 0,
@@ -330,11 +401,16 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       trafficGate.release();
       state.current.client = null;
       state.current.count = 0;
-      for (const name of MODEL_NAMES) parts.models[name].count = 0;
-      for (const name of MODEL_NAMES) parts.far[name].count = 0;
+      for (const name of MODEL_NAMES) {
+        parts.models[name].count = 0;
+        parts.wheels[name].count = 0;
+        parts.far[name].count = 0;
+      }
       parts.heads.count = 0;
       parts.tails.count = 0;
+      parts.ind.count = 0;
       parts.shadows.count = 0;
+      motion.clear();
     };
   }, [enabled, parts, area, spawnPose]);
   // Off puts every body to sleep (not on the world's closing, when the physics world is already gone).
@@ -422,6 +498,8 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
         slot.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
         slot.placed = true;
         slot.adopted = false;
+        // A fresh body: the wheel spin and the lean of whatever vehicle had this slot before are not this one's.
+        motion.delete(out[at + F.id]!);
         resetAdoption(slot.adoption);
         if (QA) owner.set(slot.body.collider(0).handle, out[at + F.id]!);
       } else {
@@ -442,9 +520,14 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
           const going = Math.hypot(v.x, v.z);
           const heading = going > 2 ? Math.atan2(-v.x, -v.z) : 2 * Math.atan2(q.y, q.w) - Math.PI;
           client.adopt(out[at + F.id]!, { x: p.x, z: p.z, heading, speed: going });
+          // The sim has taken the body's pose and speed: the rendered speed jumps to the sim's, which is not a braking
+          // or an acceleration event to lean into.
+          motion.delete(out[at + F.id]!);
           if (QA) bump.adopts++;
         }
         if (off > SNAP_OFF && apartCar >= ADOPT_NEAR) {
+          // Put back on its pose: a jump of metres in one frame, not a wheel spin of metres.
+          motion.delete(out[at + F.id]!);
           slot.body.setTranslation({ x, y: 0, z }, true);
           slot.body.setLinvel({ x: -Math.sin(yaw) * speed, y: 0, z: -Math.cos(yaw) * speed }, true);
           continue;
@@ -517,15 +600,20 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
   });
 
   // Drawing: after the frame's physics, from the poses at the frame's time (a vehicle that has a body is drawn where it is, shoved or not).
-  useFrame(() => {
+  useFrame((frame, dt) => {
     const { client } = state.current;
-    if (!client || client.state === 'failed') {
+    const reset = (): void => {
       for (const name of MODEL_NAMES) parts.models[name].count = 0;
+      for (const name of MODEL_NAMES) parts.wheels[name].count = 0;
       for (const name of MODEL_NAMES) parts.far[name].count = 0;
       parts.heads.count = 0;
       parts.tails.count = 0;
+      parts.ind.count = 0;
       parts.shadows.count = 0;
       state.current.count = 0;
+    };
+    if (!client || client.state === 'failed') {
+      reset();
       // No traffic drawn, no ground rays cast: the counters are of the last drawn frame, and a trip with traffic off must
       // not go on reporting the trip before it (C1 fix 7).
       rays.cast = 0;
@@ -533,37 +621,53 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       return;
     }
     spent.draw -= performance.now();
+    // The sky the bodies reflect is the preset's own gradient, eased with `night` so a change of time of day turns the
+    // glass and the paint over with everything else (trafficMaterial.ts).
+    setTrafficSky(night.value, sun.set(poleSun.x, poleSun.y, poleSun.z));
     const { out, count } = client.blend(performance.now());
     const used = usedNear;
     const usedFar = countsFar;
+    const usedWheels = countsWheel;
     for (const name of MODEL_NAMES) {
       used[name] = 0;
       usedFar[name] = 0;
+      usedWheels[name] = 0;
     }
+    // The frame's frustum: a vehicle outside it is not drawn at all (the simulation carries on, so nothing pops into
+    // existence as the camera turns). This is what keeps 80 near cars' worth of detail off the GPU when they are behind.
+    view.projections.multiplyMatrices(frame.camera.projectionMatrix, frame.camera.matrixWorldInverse);
+    view.frustum.setFromProjectionMatrix(view.projections);
     let lights = 0;
     let glows = 0;
     let shadows = 0;
+    let blinks = 0;
+    let culled = 0;
     const dark = night.value;
     const head = 0.35 + 0.65 * dark;
     const tail = 0.3 + 0.4 * dark;
+    // The indicators blink together (a 0.4 s on, 0.32 s off cycle), which is how a road full of cabs reads.
+    const blink = performance.now() % 720 < 400;
     const [hm, tm] = [parts.heads.instanceMatrix.array as Float32Array, parts.tails.instanceMatrix.array as Float32Array];
     const [hc, tc] = [parts.heads.instanceColor!.array as Float32Array, parts.tails.instanceColor!.array as Float32Array];
+    const im = parts.ind.instanceMatrix.array as Float32Array;
     const sm = parts.shadows.instanceMatrix.array as Float32Array;
     const sc = parts.shadows.instanceColor!.array as Float32Array;
     // One ray for the whole page, reused for every placed vehicle: the ground under it (the vehicles themselves are
     // dynamic, and passed). A vehicle with no body is on the ground already, so it costs no ray at all.
     rays.cast = 0;
     rays.placed = 0;
-    for (let i = 0; i < Math.min(count, CAPACITY); i++) {
+    for (let i = 0; i < count; i++) {
       const at = HEADER + i * STRIDE;
+      const id = out[at + F.id]!;
       const kind = KINDS[out[at + F.kind]!]!;
-      const { model, rgb } = lookOf(kind, out[at + F.variant]!, out[at + F.id]!);
+      const { model, rgb } = lookOf(kind, out[at + F.variant]!, id);
       let x = out[at + F.x]!;
       let z = out[at + F.z]!;
-      let c = -Math.cos(out[at + F.yaw]!);
-      let s = -Math.sin(out[at + F.yaw]!);
+      let yaw = out[at + F.yaw]!;
+      let c = -Math.cos(yaw);
+      let s = -Math.sin(yaw);
       let up = 0;
-      const slot = pools[kind].get(out[at + F.id]!);
+      const slot = pools[kind].get(id);
       const placed = slot?.placed === true;
       if (slot?.placed) {
         const p = slot.body.translation();
@@ -580,9 +684,39 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       const away = Math.hypot(x - player.x, z - player.z);
       if (slot) slot.far = isFar(slot.far, away);
       const far = slot ? slot.far : away > FAR_ENTER;
+      // Off screen (behind the camera, past the edge, or beyond the far plane): no instance slot, no wheel, no lamp, no
+      // shadow. Its body, if it has one, is still stepped and still collides.
+      const size = MODEL_SIZE[model];
+      view.sphere.center.set(x, size.height / 2 + up, z);
+      view.sphere.radius = 0.5 * Math.hypot(size.length, size.height) + 0.3;
+      if (!view.frustum.intersectsSphere(view.sphere)) {
+        culled++;
+        continue;
+      }
+      let basis: Mat3 = yawBasis(c, s);
+      let bob = 0;
+      if (!far) {
+        const motion = motionOf(id, yaw, out[at + F.speed]!);
+        stepMotion(motion, out[at + F.speed]!, yaw, dt, wheelR[model]);
+        basis = bodyBasis(c, s, motion.pitch, motion.roll);
+        bob = bobOf(motion);
+        // The wheels: their mounts turned by the body's yaw only (they stay on the road while the body leans), the front
+        // axle steered from the turn rate, every wheel spun by the distance it has covered.
+        const info = wheelInfo[model];
+        const steer = Math.max(-0.5, Math.min(0.5, (motion.yawRate * info.base) / Math.max(2, Math.abs(out[at + F.speed]!))));
+        const wheelMesh = parts.wheels[model];
+        const wm = wheelMesh.instanceMatrix.array as Float32Array;
+        for (const mount of info.mounts) {
+          const wb = wheelBasis(c, s, mount.steer ? steer : 0, motion.spin);
+          const local = apply(yawBasis(c, s), [mount.x, mount.y, mount.z]);
+          writeBasis(wm, usedWheels[model], [x + local[0], up + mount.y, z + local[2]], wb);
+          (wheelMesh.instanceColor!.array as Float32Array).set(rgb, usedWheels[model] * 3);
+          usedWheels[model]++;
+        }
+      }
       const mesh = far ? parts.far[model] : parts.models[model];
       const n = far ? usedFar[model]++ : used[model]++;
-      write(mesh.instanceMatrix.array as Float32Array, n, x, 0, z, c, s);
+      writeBasis(mesh.instanceMatrix.array as Float32Array, n, [x, bob, z], basis);
       // Its contact shadow, from this same pose (a bumped body's included), on the ground under it; one instance always.
       // Only a vehicle with a body can be off the ground: the rest are drawn at y = 0, on it.
       let ground: GroundHit | null = null;
@@ -611,27 +745,55 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       sc[shadows * 3] = alpha;
       shadows++;
       (mesh.instanceColor!.array as Float32Array).set(rgb, n * 3);
-      const { head: h, tail: t, size } = LIGHTS[model];
+      // The lamps and the bus's window glow ride the sprung body: their local offsets go through the body's own basis, so
+      // a body that rolls in a turn takes its headlamps and its brake lamps with it (and so it does after a collision).
+      const { head: h, tail: t, size: lamp } = LIGHTS[model];
       const braking = out[at + F.braking] === 1;
       // Lamps grow with distance, so a far car is a dot of light rather than nothing.
       const k = 1 + Math.min(away, 300) / 60;
+      const [lx, ly, lz] = [basis[0]!, basis[1]!, basis[2]!];
+      const [ux, uy, uz] = [basis[3]!, basis[4]!, basis[5]!];
+      const [fx, fy, fz] = [basis[6]!, basis[7]!, basis[8]!];
+      const origin = [x, bob, z];
       for (const side of SIDES) {
-        write(hm, glows, x + c * h[0] * side + s * h[2], h[1], z - s * h[0] * side + c * h[2], c, s, size[0] * k, size[1] * k, 1);
+        const hp = apply(basis, [h[0] * side, h[1], h[2]]);
+        writeQuad(hm, glows, [origin[0]! + hp[0], origin[1]! + hp[1], origin[2]! + hp[2]], [lx * lamp[0] * k, ly * lamp[0] * k, lz * lamp[0] * k], [ux * lamp[1] * k, uy * lamp[1] * k, uz * lamp[1] * k], [fx, fy, fz]);
         hc[glows * 3] = head;
         hc[glows * 3 + 1] = head * 0.94;
         hc[glows * 3 + 2] = head * 0.78;
         glows++;
-        write(tm, lights, x + c * t[0] * side + s * t[2], t[1], z - s * t[0] * side + c * t[2], -c, -s, size[0] * k, size[1] * k, 1);
+        const tp = apply(basis, [t[0] * side, t[1], t[2]]);
+        writeQuad(tm, lights, [origin[0]! + tp[0], origin[1]! + tp[1], origin[2]! + tp[2]], [-lx * lamp[0] * k, -ly * lamp[0] * k, -lz * lamp[0] * k], [ux * lamp[1] * k, uy * lamp[1] * k, uz * lamp[1] * k], [-fx, -fy, -fz]);
         tc[lights * 3] = braking ? 1 : tail;
         tc[lights * 3 + 1] = braking ? 0.07 : 0;
         tc[lights * 3 + 2] = braking ? 0.05 : 0;
         lights++;
+        // The indicator on that side, if the route turns that way: at the tail's corner, and at the nose's, blinking.
+        const indicator = out[at + F.indicator]!;
+        const wanted = (side > 0 ? 1 : 2) === indicator;
+        if (wanted && blink) {
+          for (const [face, mount] of [
+            ['tail', t],
+            ['head', h],
+          ] as const) {
+            const ip = apply(basis, [mount[0] * side * 1.06, mount[1] + 0.03, mount[2] + (face === 'tail' ? -0.012 : 0.012)]);
+            writeQuad(im, blinks, [origin[0]! + ip[0], origin[1]! + ip[1], origin[2]! + ip[2]], [lx * 0.16, ly * 0.16, lz * 0.16], [ux * 0.12, uy * 0.12, uz * 0.12], [fx, fy, fz]);
+            im[blinks * 16 + 8] = fx * (face === 'tail' ? -1 : 1);
+            im[blinks * 16 + 9] = fy * (face === 'tail' ? -1 : 1);
+            im[blinks * 16 + 10] = fz * (face === 'tail' ? -1 : 1);
+            blinks++;
+          }
+        }
       }
       const glow = GLOW[model];
-      if (glow) glows = busGlow(hm, hc, glows, x, z, c, s, dark, glow);
+      if (glow) glows = busGlow(hm, hc, glows, x, bob, z, basis, dark, glow);
     }
     for (const name of MODEL_NAMES) {
-      for (const [set, counts] of [[parts.models, used], [parts.far, usedFar]] as const) {
+      for (const [set, counts] of [
+        [parts.models, used],
+        [parts.far, usedFar],
+        [parts.wheels, usedWheels],
+      ] as const) {
         const mesh = set[name];
         mesh.count = counts[name];
         mesh.instanceMatrix.needsUpdate = true;
@@ -640,13 +802,17 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
     }
     parts.heads.count = glows;
     parts.tails.count = lights;
+    parts.ind.count = blinks;
     parts.shadows.count = shadows;
     parts.shadows.instanceMatrix.needsUpdate = true;
     parts.shadows.instanceColor!.needsUpdate = true;
-    for (const mesh of [parts.heads, parts.tails]) {
+    for (const mesh of [parts.heads, parts.tails, parts.ind]) {
       mesh.instanceMatrix.needsUpdate = true;
       mesh.instanceColor!.needsUpdate = true;
     }
+    drawn.culled = culled;
+    drawn.near = MODEL_NAMES.reduce((sum, name) => sum + used[name], 0);
+    drawn.wheels = MODEL_NAMES.reduce((sum, name) => sum + usedWheels[name], 0);
     state.current.count = Math.min(count, CAPACITY);
     spent.draw += performance.now();
   }, -1);
@@ -671,6 +837,7 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
           yaw: out[o + F.yaw]!,
           kind: KINDS[out[o + F.kind]!]!,
           id: out[o + F.id]!,
+          model: lookOf(KINDS[out[o + F.kind]!]!, out[o + F.variant]!, out[o + F.id]!).model,
           speed: out[o + F.speed]!,
         });
       }
@@ -771,6 +938,11 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       },
       shoves: () => [...shove.by].map(([id, v]) => [id, ...v.map((n) => Math.round(n * 10) / 10)]),
       rays: () => ({ ...rays }),
+      drawn: () => ({ ...drawn }),
+      motion: (id) => {
+        const m = motion.get(id);
+        return m ? { spin: m.spin, accel: m.accel, roll: m.roll, pitch: m.pitch, yawRate: m.yawRate, distance: m.distance } : null;
+      },
       /** Whether the traffic gate's cap, not its first snapshot, was what let the world open. */
       timedOut: () => trafficGate.timedOut(),
       bodies: () => ({
@@ -792,10 +964,14 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
         <primitive key={name} object={parts.models[name]} />
       ))}
       {MODEL_NAMES.map((name) => (
+        <primitive key={`wheel-${name}`} object={parts.wheels[name]} />
+      ))}
+      {MODEL_NAMES.map((name) => (
         <primitive key={`far-${name}`} object={parts.far[name]} />
       ))}
       <primitive object={parts.heads} />
       <primitive object={parts.tails} />
+      <primitive object={parts.ind} />
       <primitive object={parts.shadows} />
     </>
   );

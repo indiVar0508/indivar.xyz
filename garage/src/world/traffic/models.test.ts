@@ -178,8 +178,9 @@ describe('the BEST buses', () => {
     const glass = points.filter((p) => p.rgb[2] > p.rgb[0] + 5 && p.rgb[0] < 100);
     expect(glass.length).toBeGreaterThan(30);
     for (const p of glass) expect(p.rgb[0] + p.rgb[1] + p.rgb[2]).toBeLessThan(260);
-    // The windscreen is a dark band at the front, over the window heights.
-    const front = glass.filter((p) => p.z > boxOf(buildGeometry(name)).maxZ - 0.2);
+    // The windscreen is a dark band at the front, over the window heights (the box measured once, not once a vertex).
+    const box = boxOf(buildGeometry(name));
+    const front = glass.filter((p) => p.z > box.maxZ - 0.2);
     expect(front.length).toBeGreaterThan(0);
   });
 
