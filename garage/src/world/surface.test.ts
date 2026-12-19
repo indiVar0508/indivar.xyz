@@ -50,3 +50,51 @@ describe('the sea face patch', () => {
     }
   });
 });
+
+describe('the sea face grain far from the origin', () => {
+  // Hashes in float32, step by step as the GPU runs them.
+  const f = Math.fround;
+  const fract = (x: number) => f(x - Math.floor(x));
+  // surfaceHash: fract(p × (127.1, 311.7)). On whole-number cells 127.1·x keeps only 0.1·x of fraction (10 values), and
+  // far out float32 loses even those.
+  const slabHash = (x: number, y: number) => {
+    let [px, py] = [fract(f(f(x) * f(127.1))), fract(f(f(y) * f(311.7)))];
+    const d = f(f(px * f(px + f(34.23))) + f(py * f(py + f(34.23))));
+    [px, py] = [f(px + d), f(py + d)];
+    return fract(f(px * py));
+  };
+  // surfaceCellHash: small multipliers (the street's stHash form), so a cell's number keeps its fraction kilometres out.
+  const cellHash = (x: number, y: number) => {
+    let [qx, qy, qz] = [fract(f(f(x) * f(0.1031))), fract(f(f(y) * f(0.103))), fract(f(f(x) * f(0.0973)))];
+    const d = f(f(f(qx * f(qy + f(33.33))) + f(qy * f(qz + f(33.33)))) + f(qz * f(qx + f(33.33))));
+    [qx, qy, qz] = [f(qx + d), f(qy + d), f(qz + d)];
+    return fract(f(f(qx + qy) * qz));
+  };
+  const cells = (z: number): [number, number][] => {
+    const out: [number, number][] = [];
+    for (let a = 0; a < 40; a++) for (let b = 0; b < 40; b++) out.push([Math.floor(120 * 22) + a, Math.floor(z * 22) + b]);
+    return out;
+  };
+  const distinct = (hash: (x: number, y: number) => number, list: [number, number][]) => new Set(list.map(([x, y]) => hash(x, y))).size;
+
+  it('hashes the grain lattice with a hash that keeps its spread kilometres from the origin', () => {
+    // The paving grain runs at 22 cells a metre. At the start (z ≈ 447) and 1.5 km on, the slab hash gives the 1,600
+    // grain cells a few dozen values (blocky grain); the cell hash spreads them as evenly as a uniform, at every distance.
+    const spread = (list: [number, number][]) => {
+      const v = list.map(([x, y]) => cellHash(x, y));
+      const mean = v.reduce((a, b) => a + b, 0) / v.length;
+      return Math.sqrt(v.reduce((a, b) => a + (b - mean) ** 2, 0) / v.length);
+    };
+    for (const z of [447, 1500, 2400]) {
+      expect(distinct(slabHash, cells(z))).toBeLessThan(200);
+      // ~1,250 of 1,600 on this machine's model at every distance, and as even as a uniform's 0.289.
+      expect(distinct(cellHash, cells(z))).toBeGreaterThan(1000);
+      expect(spread(cells(z))).toBeGreaterThan(0.26);
+    }
+    // And the shader's value noise is built on the cell hash, not the slab hash.
+    const fragment = chained('paving').code.fragmentShader;
+    const noise = fragment.slice(fragment.indexOf('float surfaceNoise('), fragment.indexOf('float surfaceNoise(') + 400);
+    expect(noise).toContain('surfaceCellHash(i)');
+    expect(noise).not.toContain('surfaceHash(');
+  });
+});

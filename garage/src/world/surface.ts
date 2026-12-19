@@ -38,12 +38,22 @@ const GLSL = /* glsl */ `
     return fract(p.x * p.y);
   }
 
+  // The value noise's own hash, for its whole-number cells: small multipliers (the street's stHash form), so a cell's
+  // number keeps its fraction. surfaceHash's 127.1 and 311.7 leave a whole number only 0.1·x and 0.7·y of fraction (ten
+  // values each), and at the drive's 22 cells a metre float32 loses even those within a few hundred metres: the grain went
+  // blocky at the start and flat further on. surfaceHash stays for the slabs' and panels' own looks.
+  float surfaceCellHash(vec2 p) {
+    vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+  }
+
   // Value noise on that hash: smooth, four hashes. The grain, the patches and the streaks all take it.
   float surfaceNoise(vec2 p) {
     vec2 i = floor(p);
     vec2 f = fract(p);
     vec2 u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(surfaceHash(i), surfaceHash(i + vec2(1.0, 0.0)), u.x), mix(surfaceHash(i + vec2(0.0, 1.0)), surfaceHash(i + vec2(1.0, 1.0)), u.x), u.y);
+    return mix(mix(surfaceCellHash(i), surfaceCellHash(i + vec2(1.0, 0.0)), u.x), mix(surfaceCellHash(i + vec2(0.0, 1.0)), surfaceCellHash(i + vec2(1.0, 1.0)), u.x), u.y);
   }
 
   // The paving: 1.0 x 0.6 m slabs, 12–16 mm joints 12–16% darker, a per-slab tint, and the kerb strip along the road
