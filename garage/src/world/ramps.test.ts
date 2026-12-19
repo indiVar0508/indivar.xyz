@@ -1,6 +1,6 @@
 // The keyboard's ramps on their own: no React, no physics, one fixed step at a time.
 import { describe, expect, it } from 'vitest';
-import { createRamps, BRAKE, STEER_IN, STEER_OUT, THROTTLE } from './ramps';
+import { createRamps, BRAKE, HANDBRAKE, STEER_IN, STEER_OUT, THROTTLE } from './ramps';
 
 const STEP = 1 / 120;
 const still = { throttle: 0, brake: 0, steer: 0 };
@@ -62,5 +62,25 @@ describe('the keyboard ramps', () => {
     const off = run(1, { throttle: 1, brake: 0, steer: 1 }, createRamps(), false);
     expect(off.throttle).toBe(1);
     expect(run(STEP, still, off).steer).toBeCloseTo(1 - STEP / STEER_OUT, 3);
+  });
+
+  it('winds the handbrake on and off over a fifth of a second, not in one step', () => {
+    const ramps = createRamps();
+    // One step at a switch: the lever has barely moved, so the rears are not snapped out from under the car.
+    ramps.step(1 / 120, { throttle: 0, brake: 0, steer: 0, handbrake: 1 });
+    expect(ramps.handbrake).toBeGreaterThan(0);
+    expect(ramps.handbrake).toBeLessThan(0.1);
+    // All the way on inside HANDBRAKE seconds.
+    for (let n = 0; n < Math.ceil(HANDBRAKE * 120) + 1; n++) ramps.step(1 / 120, { throttle: 0, brake: 0, steer: 0, handbrake: 1 });
+    expect(ramps.handbrake).toBeCloseTo(1, 2);
+    // And it lets go at the same rate: still on a step after the switch, off within the same fifth of a second.
+    ramps.step(1 / 120, { throttle: 0, brake: 0, steer: 0, handbrake: 0 });
+    expect(ramps.handbrake).toBeGreaterThan(0.9);
+    for (let n = 0; n < Math.ceil(HANDBRAKE * 120) + 1; n++) ramps.step(1 / 120, { throttle: 0, brake: 0, steer: 0, handbrake: 0 });
+    expect(ramps.handbrake).toBeCloseTo(0, 2);
+    // With the assists off there is no ramp at all: the raw car takes the switch as it comes.
+    const raw = createRamps();
+    raw.step(1 / 120, { throttle: 0, brake: 0, steer: 0, handbrake: 1 }, false);
+    expect(raw.handbrake).toBe(1);
   });
 });

@@ -7,7 +7,7 @@ import { DRIVE_IO } from '../engine/p60';
 import { QA } from '../qa';
 import type { CarHandle } from './Car';
 import { beginShadowFrame, shadowStats, shadowSubmissions, type ShadowStats } from './components/ContactShadows';
-import { driveIo, place } from './carPhysics';
+import { driveIo, place, scripted } from './carPhysics';
 import { shoreUniforms } from './shoreTexture';
 
 /** Shift pulses the car has been given (QA): a pad bumper pressed behind the curtain must not be one of them. */
@@ -23,6 +23,16 @@ export interface GarageWorldQa {
   carPosition: () => [number, number, number] | null;
   /** The car's speed over the ground (km/h), gear (−1 R, 0 N, 1–6) and revs, or null before the car exists. */
   carDrive: () => { kmh: number; gear: number; rpm: number } | null;
+  /** The car's rigid body as the handling probe reads it: where and how it lies, how fast it moves and turns, and each
+   *  wheel's slip ratio (FL FR RL RR), or null before the car exists. */
+  carState: () => {
+    at: [number, number, number];
+    turn: [number, number, number, number];
+    velocity: [number, number, number];
+    angular: [number, number, number];
+    slip: number[];
+    steer: number;
+  } | null;
   /** Runek's world time (hours, 0-24), as its day and night components read it. */
   worldTime: () => number;
   /** The height of the collision ground at (x, z), found by a ray down from 5 m (the car's body ignored), or null where there is none. */
@@ -52,6 +62,8 @@ export interface GarageWorldQa {
    * one of them (C1 fix 5, round 2).
    */
   shifts: () => number;
+  /** Drives the car from a script instead of the driver (the handling probe), or gives it back to the driver with null. */
+  driveTest: (inputs: { throttle: number; brake: number; steer: number; handbrake: number } | null) => void;
   /** Stands the car at (x, z), turned `yaw` about +y (0 faces +z), at rest. */
   placeCar: (x: number, z: number, yaw: number) => void;
 }
@@ -91,6 +103,22 @@ export function useWorldQa(car: RefObject<CarHandle | null>, live = false, keys?
         if (!sim) return null;
         const io = driveIo(sim);
         return { kmh: Math.abs(io[DRIVE_IO.speed]!) * 3.6, gear: io[DRIVE_IO.gear]!, rpm: io[DRIVE_IO.rpm]! };
+      },
+      carState: () => {
+        const handle = car.current;
+        const at = handle?.body?.translation();
+        if (!handle || !at) return null;
+        const q = handle.body.rotation();
+        const v = handle.body.linvel();
+        const w = handle.body.angvel();
+        return {
+          at: [at.x, at.y, at.z],
+          turn: [q.x, q.y, q.z, q.w],
+          velocity: [v.x, v.y, v.z],
+          angular: [w.x, w.y, w.z],
+          slip: [0, 1, 2, 3].map((i) => driveIo(handle.sim)[DRIVE_IO.slip(i)]!),
+          steer: driveIo(handle.sim)[DRIVE_IO.steerAngle]!,
+        };
       },
       worldTime: () => time.current,
       groundAt: (x, z) => {
@@ -153,6 +181,9 @@ export function useWorldQa(car: RefObject<CarHandle | null>, live = false, keys?
       live: () => liveNow.current,
       keys: () => keyHandler.current?.current != null,
       shifts: () => shiftPulses.count,
+      driveTest: (inputs) => {
+        scripted.inputs = inputs;
+      },
       placeCar: (x, z, yaw) => car.current?.body && place(car.current.body, x, z, yaw),
     };
     Object.assign(window, { garageWorld: hooks });

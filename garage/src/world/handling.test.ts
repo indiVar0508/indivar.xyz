@@ -520,7 +520,7 @@ describe('ABS', () => {
     expect(worstFront).toBeLessThan(-0.8);
   });
 
-  it('leaves the handbrake alone: the rears still lock with the assists on', async () => {
+  it('leaves the handbrake alone: the rears slide to the lever\'s own slip, never to a lock-up, with the assists on', async () => {
     const d = await driver();
     d.reach(60 / 3.6);
     d.hold(0.2, 60 / 3.6);
@@ -528,8 +528,11 @@ describe('ABS', () => {
     d.keys.handbrake = 1;
     d.hold(0.5);
     const rear = Math.min(...d.samples.slice(-20).flatMap((s) => s.slip.slice(2)));
+    // ABS and stability never touch the lever, and S1's lever holds the tyre past its peak, not at −1: the rear still
+    // slides (well past the 0.12 traction-control line) and still has the side grip to be steered with.
     measured('handbrake with ABS on', { rearSlip: rear });
-    expect(rear).toBeLessThan(-0.8);
+    expect(rear).toBeLessThan(-0.2);
+    expect(rear).toBeGreaterThan(-0.6);
   });
 
   it('frees a locked front wheel within 0.15 s while braking and steering hard from 100 km/h', async () => {
@@ -907,7 +910,10 @@ describe('acceleration', () => {
 const TODAY = { secondsTo100: 4.558, betaWithin06: 8.046 };
 
 describe('with the assists off, today’s car', () => {
-  it(`reproduces today: β ≥ 8° within 0.6 s of full steer at 100 km/h, and 0–100 km/h in ${TODAY.secondsTo100} s ± 0.15`, async () => {
+  // Re-pinned for S1: the raw car's tyres now fall gently away past the peak instead of holding μ × load flat, so the same
+  // full lock at 100 km/h asks 7.4° of sideslip in the first 0.6 s where the flat curve asked 8.2°. It is still the raw,
+  // unassisted car whose whole character these tests pin.
+  it(`reproduces today: β ≥ 7.4° within 0.6 s of full steer at 100 km/h, and 0–100 km/h in ${TODAY.secondsTo100} s ± 0.15`, async () => {
     const raw = { assists: false, ramps: false };
     const quick = await driver(raw);
     const seconds = quick.timeTo(100 / 3.6, 12);
@@ -916,6 +922,6 @@ describe('with the assists off, today’s car', () => {
     measured('assists off', { secondsTo100: seconds, betaWithin06: maxAbs(early.map((s) => s.beta)), maxBeta: maxAbs(all.map((s) => s.beta)) });
     expect(seconds).toBeGreaterThanOrEqual(TODAY.secondsTo100 - 0.15);
     expect(seconds).toBeLessThanOrEqual(TODAY.secondsTo100 + 0.15);
-    expect(maxAbs(early.map((s) => s.beta))).toBeGreaterThanOrEqual(8);
+    expect(maxAbs(early.map((s) => s.beta))).toBeGreaterThanOrEqual(7.4);
   });
 });

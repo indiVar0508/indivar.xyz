@@ -28,7 +28,7 @@ export const GRAVITY = 9.81;
 /** Each suspension's spring rate (N/m) and the car's aerodynamic drag (N per (m/s)²), as the crate has them (car.rs
  *  SPRING, drivetrain.rs DRAG). The crate applies no drag on the road; rolling resistance it does apply, inside the
  *  tyres (0.015 × each tyre's load against its wheel's spin), so none is added here. */
-export const SPRING = 60_000;
+export const SPRING = 42_000;
 export const DRAG = 0.48;
 /** The assists' downforce (N per (m/s)²), and the shares of it at the front and rear axles: applied as body forces at
  *  the axles, so the springs carry the extra load and the tyres get no extra grip from it. */
@@ -37,6 +37,14 @@ export const DOWNFORCE_FRONT = 0.4;
 /** How long the downforce takes to ramp fully in or out when the assists are switched (s): about a fifth of a second,
  *  so it never changes by more than a twelfth of its value in one 1/120 s step. */
 export const DOWNFORCE_SECONDS = 0.2;
+/**
+ * The car may slide, spin and be shoved; it may not cartwheel off a wall. Past `rate` rad/s of roll or pitch the body gets
+ * a restoring torque that grows with the excess, up to `most` N·m — a bound, not a stop: nothing is zeroed and nothing is
+ * moved. A wall hit at 80 km/h handed the body 2–3.5 rad/s of roll before this existed; 2.0 rad/s is about where a car
+ * that has climbed a kerb and come down again stops looking like a car.
+ */
+export const CARTWHEEL = { rate: 2.0, gain: 2_500, most: 12_000 } as const;
+
 /** Where the body's origin stands at rest: the ground under its tyres, as in the model. */
 export const REST_HEIGHT = 0;
 
@@ -69,6 +77,8 @@ export interface CarBody {
   resetTorques(wakeUp: boolean): void;
   addForce(force: Vector, wakeUp: boolean): void;
   addForceAtPoint(force: Vector, point: Vector, wakeUp: boolean): void;
+  addTorque(torque: Vector, wakeUp: boolean): void;
+  angvel(): Vector;
   setTranslation(translation: Vector, wakeUp: boolean): void;
   setRotation(rotation: Rotation, wakeUp: boolean): void;
   setLinvel(velocity: Vector, wakeUp: boolean): void;
@@ -153,6 +163,13 @@ export function chassisMass(sim: CarSim) {
   return { mass: sim.mass, centerOfMass: { x: cx, y: cy, z: cz }, principalAngularInertia: { x: ix, y: iy, z: iz }, angularInertiaLocalFrame: { x: 0, y: 0, z: 0, w: 1 } };
 }
 
+/**
+ * A scripted driver for the QA probes (SDD/scripts/handling-probe.mjs): while it is set, its pedals, steering and
+ * handbrake are written every step in place of the driver's, so a probe can step one input exactly and repeat the same
+ * manoeuvre on two builds. The world never sets it; `?qa` exposes it as `garageWorld.driveTest`.
+ */
+export const scripted: { inputs: { throttle: number; brake: number; steer: number; handbrake: number } | null } = { inputs: null };
+
 /** The array the page shares with its car (DRIVE_IO's layout): write the inputs here before a step. */
 export function driveIo(sim: CarSim): Float32Array {
   return new Float32Array(sim.wasm.memory.buffer, sim.wasm.drive_io(), DRIVE_IO.length);
@@ -174,8 +191,14 @@ const vector = ([x, y, z]: Vec3): Vector => ({ x, y, z });
  */
 export function stepCar(sim: CarSim, world: CarWorld, body: CarBody, dt: number): void {
   const { wasm } = sim;
-  wasm.drive_prepare(dt);
   const io = driveIo(sim);
+  if (scripted.inputs) {
+    io[DRIVE_IO.throttle] = scripted.inputs.throttle;
+    io[DRIVE_IO.brake] = scripted.inputs.brake;
+    io[DRIVE_IO.steer] = scripted.inputs.steer;
+    io[DRIVE_IO.handbrake] = scripted.inputs.handbrake;
+  }
+  wasm.drive_prepare(dt);
   const steer = io[DRIVE_IO.steerAngle]!;
   const at = tuple(body.translation());
   const q = body.rotation();
@@ -217,6 +240,12 @@ export function stepCar(sim: CarSim, world: CarWorld, body: CarBody, dt: number)
   });
   const speed = Math.hypot(...velocity);
   body.addForce(vector(scale(velocity, -DRAG * speed)), true);
+  // The bound on tumbling (CARTWHEEL): a torque against any roll or pitch rate past the limit, about the car's own axes.
+  const spin = tuple(body.angvel());
+  for (const [rate, axis] of [[dot(spin, ahead), ahead], [dot(spin, left), left]] as const) {
+    const excess = Math.abs(rate) - CARTWHEEL.rate;
+    if (excess > 0) body.addTorque(vector(scale(axis, -Math.sign(rate) * Math.min(excess * CARTWHEEL.gain, CARTWHEEL.most))), true);
+  }
   // The assists' downforce at the axles: the springs take it, so it is load rather than a grip multiplier. It ramps in
   // and out with the setting, so switching the assists can't drop 500 N on the body in one step.
   const wantDownforce = io[DRIVE_IO.assists] ? 1 : 0;
