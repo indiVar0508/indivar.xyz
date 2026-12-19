@@ -8,10 +8,11 @@
 // behind closed slats, wing mirrors, and a roof carrier on some cabs, drawn from the seed.
 import { rng, sub } from '@runek/core';
 import type { BufferGeometry } from 'three';
-import { bevelBox, box, liner, loft, merge, ribbon, slab, type Station } from './geom';
-import { seat, steeringWheel, wheel, type VehicleParts } from './parts';
+import { archStations, bevelBox, box, loft, merge, ribbon, slab, wheelWell, type Station } from './geom';
+import { lampFrame, seat, steeringWheel, wheel, type VehicleParts } from './parts';
 
-const BLACK = '#0f1013';
+// A black that is not a hole: under the night's moon a pure black loses every edge, so the lower body is a very dark blue-grey.
+const BLACK = '#181a1f';
 const YELLOW = '#e9b31a';
 const CHARCOAL = '#2b2e33';
 const SIGN = '#f4efe2';
@@ -27,6 +28,8 @@ const LEATHER = '#2a231c';
 
 /** The taxi's axles, track and tyres: the one place they are written, read by the geometry and the traffic's wheels. */
 const AXLES = { front: 1.02, rear: -1.08, track: 0.70, radius: 0.30, width: 0.18 };
+
+const ARCHES = [AXLES.front, AXLES.rear].map((z) => ({ z, cy: AXLES.radius, r: AXLES.radius + 0.06 }));
 
 export function taxi(seed = 7): VehicleParts {
   const random = rng(sub(seed, 41));
@@ -44,10 +47,10 @@ export function taxi(seed = 7): VehicleParts {
     { z: -1.80, y0: 0.36, yT: 0.60, half: 0.78, yW: 0.52, shoulder: 2 },
   ];
   const parts: BufferGeometry[] = [
-    // The body: black below the waist, its floor cut over both arches.
-    loft(lower, BLACK, 'solid'),
-    // Dark liners behind the wheels, so each arch reads as a hole with the tyre in it.
-    ...[1, -1].flatMap((side) => [liner(side * 0.66, AXLES.front, AXLES.radius, 0.30), liner(side * 0.66, AXLES.rear, AXLES.radius, 0.30)]),
+    // The body: black below the waist, its floor stepped up over both arches (a clearance of 6 cm round each tyre).
+    loft(archStations(lower, ARCHES), BLACK, 'solid'),
+    // The wheel wells: a dark pocket behind each tyre, inside the body.
+    ...[1, -1].flatMap((side) => [AXLES.front, AXLES.rear].map((z) => wheelWell(side * 0.46, side * (AXLES.track + AXLES.width / 2 - 0.01), z, AXLES.radius, AXLES.radius + 0.06, '#0b0c0e'))),
     // The yellow belt that wraps the car under the glass, and the yellow roof.
     loft(
       [
@@ -88,7 +91,8 @@ export function taxi(seed = 7): VehicleParts {
     box(1.50, 1.36, 1.44, 0.06, YELLOW, 0, -1.60),
     // The charcoal shoulder line along the waist and the crease along the lower doors: both surface-laid on the flank.
     ...[0.805, -0.805].map((x) => box(0.02, 0.90, 0.97, 2.86, CHARCOAL, x, 0.05)),
-    ...[0.802, -0.802].map((x) => box(0.014, 0.50, 0.53, 2.60, '#1b1d21', x, -0.05)),
+    // (the crease runs between the arches only: across them it would draw a rod over each tyre)
+    ...[0.802, -0.802].map((x) => box(0.014, 0.50, 0.53, 1.30, '#1b1d21', x, -0.03)),
     // Bumpers, proud of the body and chamfered at their corners, and the pale roof sign with a dark band on each face.
     bevelBox(1.62, 0.34, 0.62, 0.12, 0.09, TRIM, 0, 1.80),
     bevelBox(1.62, 0.34, 0.64, 0.12, 0.09, TRIM, 0, -1.81),
@@ -98,9 +102,9 @@ export function taxi(seed = 7): VehicleParts {
     // A grille behind closed slats (no badge), under the nose between the lamps.
     box(0.52, 0.56, 0.80, 0.03, '#15161a', 0, 1.845),
     ...[0.61, 0.67, 0.73].map((y) => box(0.48, y, y + 0.018, 0.012, '#3a3d42', 0, 1.862)),
-    // Recessed lamp units: a dark housing proud of the nose, the lens set back inside it.
+    // Recessed lamp units: a dark bezel proud of the nose, the lens set back inside it (the glow quad lands on the lens).
     ...[0.55, -0.55].flatMap((x) => [
-      bevelBox(0.34, 0.64, 0.82, 0.05, 0.04, TRIM, x, 1.845),
+      ...lampFrame(x, 0.67, 0.79, 0.28, 1.846, 1, TRIM),
       box(0.28, 0.67, 0.79, 0.02, HEAD, x, 1.836),
       box(0.07, 0.686, 0.774, 0.02, '#e8dcae', x - 0.09, 1.838),
     ]),

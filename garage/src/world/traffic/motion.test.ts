@@ -1,7 +1,7 @@
 // The traffic's motion maths (S3): a wheel's spin is distance over radius, a body leans after the brakes rather than with
 // them, the lean is capped, and a teleport (a pool slot, an adoption, the sim putting a body back) is not a braking event.
 import { describe, expect, it } from 'vitest';
-import { apply, bodyBasis, bobOf, createMotion, MAX_PITCH, MAX_ROLL, stepMotion, wheelBasis, writeBasis, writeQuad, yawBasis } from './motion';
+import { apply, bodyBasis, bobOf, createMotion, MAX_PITCH, MAX_ROLL, stepMotion, wheelBasis, writeBasis, writeQuad, writeWheel, yawBasis } from './motion';
 
 const FRAME = 1 / 60;
 
@@ -114,5 +114,29 @@ describe('the bases the drawing writes', () => {
     expect([...out.slice(28, 32)]).toEqual([1, 2, 3, 1]);
     writeQuad(out, 0, [0, 1, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]);
     expect([...out.slice(12, 16)]).toEqual([0, 1, 0, 1]);
+  });
+
+  it('writes a wheel with no allocation that agrees with the matrix form, and mirrors the far side', () => {
+    const [c, sn] = [Math.cos(0.7), Math.sin(0.7)];
+    const out = new Float32Array(32);
+    writeWheel(out, 0, 1, 2, 3, c, sn, 0.25, 1.1, false);
+    const expected = wheelBasis(c, sn, 0.25, 1.1);
+    for (let k = 0; k < 9; k++) expect(out[(k < 3 ? 0 : k < 6 ? 4 : 8) + (k % 3)]!).toBeCloseTo(expected[k]!, 5);
+    expect([...out.slice(12, 16)]).toEqual([1, 2, 3, 1]);
+    // The far side: a half turn about y on the geometry, so the face that pointed to +x points to -x, the wheel stays a
+    // proper rotation (determinant 1), and its top still moves forward when it spins the same way.
+    writeWheel(out, 1, 0, 0, 0, c, sn, 0.25, 1.1, true);
+    const m = [...out.slice(16, 32)];
+    const det = m[0]! * (m[5]! * m[10]! - m[6]! * m[9]!) - m[4]! * (m[1]! * m[10]! - m[2]! * m[9]!) + m[8]! * (m[1]! * m[6]! - m[2]! * m[5]!);
+    expect(det).toBeCloseTo(1, 5);
+    // The flipped x column is the unflipped one reversed, and the up column is the same.
+    expect(m[0]!).toBeCloseTo(-out[0]!, 5);
+    expect(m[2]!).toBeCloseTo(-out[2]!, 5);
+    expect(m[5]!).toBeCloseTo(out[5]!, 5);
+    // Facing the other way, a wheel with no steer and no spin has its x axis along -left.
+    writeWheel(out, 0, 0, 0, 0, 1, 0, 0, 0, true);
+    expect(out[0]!).toBeCloseTo(-1, 6);
+    expect(out[1]!).toBeCloseTo(0, 6);
+    expect(out[2]!).toBeCloseTo(0, 6);
   });
 });

@@ -373,13 +373,15 @@ export function latheX(profilePoints: P2[], segs: number, colour: string, role?:
   for (let i = 0; i + 1 < profilePoints.length; i++) {
     const [x0, r0] = profilePoints[i]!;
     const [x1, r1] = profilePoints[i + 1]!;
-    // The profile runs from the -x face to +x: its outward normal is the profile's own normal turned about x.
+    // The profile runs from the -x face over the top to the +x face (clockwise, with r up and x right): its outward normal
+    // is the tangent turned a quarter, (-dr, dx) in (axial, radial), then turned about x by the ring's angle. (S3 had the
+    // sign the other way, so every lathe faced inward and the wheels drew as their own back faces.)
     const [dx, dr] = [x1 - x0, r1 - r0];
     for (let k = 0; k < segs; k++) {
       const a = (k + 0.5) * step;
       const [cos, sin] = [Math.cos(a), Math.sin(a)];
       // Outward: (radial * dr, axial * dx) turned back into y/z by the ring angle.
-      const outward: V3 = [dr, -dx * cos, -dx * sin];
+      const outward: V3 = [-dr, dx * cos, dx * sin];
       const p00 = at(i, k);
       const p01 = at(i, (k + 1) % segs);
       const p11 = at(i + 1, (k + 1) % segs);
@@ -474,9 +476,73 @@ export function withArches(stations: Station[], arches: { z: number; r: number; 
   return all.sort((a, b) => b.z - a.z);
 }
 
-/** A dark arch liner behind a wheel, so the arch reads as a hole with the wheel in it: at least as wide as the tyre. */
-export function liner(x: number, z: number, radius: number, width: number): BufferGeometry {
-  const r = radius * 1.02;
-  // A six-sided cylinder's own lowest vertex is sin(270°) = -1, so the liner sits on the road too (the old `grounded`).
-  return cylinder(x, z, r, width, 6, '#0a0b0c', r);
+/**
+ * The stations of a body with a wheel arch cut into the floor for each wheel: a circle round the wheel's centre (`z`, `cy`)
+ * at `r` (the tyre's radius plus a clearance), its upper half sampled `segs` times, with the arch's two walls dropping to
+ * the sill `y0` either side. An arch is a step in the floor line, not a hole punched in a flank, so it holds for every
+ * body the loft builds (a hatchback's, a bus's, the taxi's).
+ */
+export function archStations(stations: Station[], arches: { z: number; cy: number; r: number }[], segs = 10): Station[] {
+  const sorted = [...stations].sort((a, b) => a.z - b.z);
+  const at = (z: number): Station => {
+    // The body's own section at this z, interpolated from the nearest stations either side.
+    let lo = sorted[0]!;
+    let hi = sorted[sorted.length - 1]!;
+    for (let i = 0; i + 1 < sorted.length; i++) if (sorted[i]!.z <= z && z <= sorted[i + 1]!.z) [lo, hi] = [sorted[i]!, sorted[i + 1]!];
+    const k = hi.z === lo.z ? 0 : (z - lo.z) / (hi.z - lo.z);
+    const mix = (a: number, b: number): number => a + (b - a) * k;
+    return { z, y0: lo.y0, yT: mix(lo.yT, hi.yT), half: mix(lo.half, hi.half), yW: mix(lo.yW, hi.yW), roof: lo.roof ?? hi.roof, sill: lo.sill ?? hi.sill, shoulder: lo.shoulder ?? hi.shoulder };
+  };
+  const all: Station[] = [...stations];
+  const free = (z: number): boolean => !all.some((q) => Math.abs(q.z - z) < 1e-3);
+  for (const arch of arches) {
+    // The walls: a station just outside the arch at the sill and one just inside at the arch's springing.
+    for (const side of [1, -1]) {
+      const wall = arch.z + side * arch.r;
+      const outer = wall + side * 0.004;
+      if (free(outer)) all.push(at(outer));
+      const springing = arch.z + side * (arch.r - 0.004);
+      if (free(springing)) {
+        const station = at(springing);
+        station.y0 = Math.max(station.y0, arch.cy + 0.02);
+        all.push(station);
+      }
+    }
+    for (let k = 1; k < segs; k++) {
+      const a = (Math.PI * k) / segs;
+      const z = arch.z + Math.cos(a) * (arch.r - 0.004);
+      if (!free(z)) continue;
+      const station = at(z);
+      station.y0 = Math.max(station.y0, arch.cy + Math.sin(a) * arch.r);
+      all.push(station);
+    }
+  }
+  return all.sort((a, b) => b.z - a.z);
+}
+
+/**
+ * The wheel well behind a wheel (S3b): the upper half of a tube round the axle with the inside of its wall facing the tyre,
+ * and a back wall at the body's side of it, all in a dark colour. It closes the arch, so a wheel sits in a dark pocket (the
+ * floor above it is a surface facing down, which the camera never sees from the side), and it stays inside the body: no
+ * disc proud of the flank, which is what the old six-sided liner was.
+ */
+export function wheelWell(x0: number, x1: number, z: number, cy: number, radius: number, colour: string, segs = 14): BufferGeometry {
+  const position: number[] = [];
+  const [lo, hi] = [Math.min(x0, x1), Math.max(x0, x1)];
+  const open = Math.sign(x1 - x0) || 1;
+  const pt = (x: number, a: number): V3 => [x, cy + Math.sin(a) * radius, z + Math.cos(a) * radius];
+  for (let k = 0; k < segs; k++) {
+    const [a0, a1] = [(Math.PI * k) / segs, (Math.PI * (k + 1)) / segs];
+    const mid = (a0 + a1) / 2;
+    // Facing the axle: from the wall toward the centre.
+    const inward: V3 = [0, -Math.sin(mid), -Math.cos(mid)];
+    tri(position, pt(lo, a0), pt(hi, a0), pt(hi, a1), inward);
+    tri(position, pt(lo, a0), pt(hi, a1), pt(lo, a1), inward);
+    // The back wall at x0: a fan from the axle to the arc, facing the open side.
+    tri(position, [x0, cy, z], pt(x0, a0), pt(x0, a1), [open, 0, 0]);
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new BufferAttribute(new Float32Array(position), 3));
+  g.computeVertexNormals();
+  return coloured(g, colour, 0, 1, 'solid');
 }

@@ -4,8 +4,8 @@
 // lamps and plates are baked. Our own shapes: no real make's badge, grille or body.
 import { rng, sub } from '@runek/core';
 import type { BufferGeometry } from 'three';
-import { bevelBox, box, liner, loft, merge, ribbon, slab, withArches, type Station } from './geom';
-import { seat, steeringWheel, wheel, type VehicleParts, type WheelMount } from './parts';
+import { archStations, bevelBox, box, loft, merge, ribbon, slab, wheelWell, type Station } from './geom';
+import { lampFrame, seat, steeringWheel, wheel, type VehicleParts, type WheelMount } from './parts';
 
 const GLASS = '#1d2b38';
 const GLASS_HI = '#2b3d4c';
@@ -62,9 +62,9 @@ function privateCar(s: Spec, seed: number): VehicleParts {
     { z: back + cap, y0: sill + 0.02, yT: sill + nose * 1.1, half: half - 0.05, yW: sill + nose * 0.6, shoulder: 2 },
   ];
   const parts: BufferGeometry[] = [
-    loft(withArches(shell, [{ z: frontAxle, r: s.radius, y0: sill }, { z: rearAxle, r: s.radius, y0: sill }]), '#ffffff', 'paint'),
-    // The arch liners, so the wheels sit in holes rather than in front of a slab.
-    ...[s.track, -s.track].flatMap((x) => [liner(x, frontAxle, s.radius, s.tyre), liner(x, rearAxle, s.radius, s.tyre)]),
+    loft(archStations(shell, [{ z: frontAxle, cy: s.radius, r: s.radius + 0.05 }, { z: rearAxle, cy: s.radius, r: s.radius + 0.05 }]), '#ffffff', 'paint'),
+    // The wheel wells: a dark pocket behind each tyre, inside the body, so the wheels sit in holes rather than in front of a slab.
+    ...[1, -1].flatMap((side) => [frontAxle, rearAxle].map((z) => wheelWell(side * (s.track - 0.26), side * (s.track + s.tyre / 2 - 0.01), z, s.radius, s.radius + 0.05, '#0b0c0e'))),
     // The screen, its side panes, the rear screen and the hatch/boot glass: each its own region, inset on the body.
     slab(0, [[s.screen[0], waist - 0.02], [s.screen[1], s.top - 0.06], [s.screen[1], s.top - 0.10], [s.screen[0] - 0.03, waist - 0.06]], s.glassHalf * 2, GLASS, 'glass'),
     ...[1, -1].flatMap((side) => [
@@ -93,10 +93,11 @@ function privateCar(s: Spec, seed: number): VehicleParts {
     ...[-0.3, 0.4].flatMap((z) => [half + 0.006, -(half + 0.006)].map((x) => ribbon([[x, waist - 0.42, z + 0.1], [x, waist - 0.03, z + 0.08]], 0.012, [Math.sign(x), 0, 0], '#1b1d21'))),
     ...[-0.24, 0.46].flatMap((z) => [half + 0.006, -(half + 0.006)].map((x) => box(0.03, waist - 0.16, waist - 0.12, 0.14, '#23262a', x, z))),
     ...[half + 0.005, -(half + 0.005)].flatMap((x) => [box(0.10, s.mirror[0], s.mirror[1], 0.13, TRIM, x, s.screen[0] - 0.3)]),
-    // Recessed lamps at both ends: a dark housing proud of the bumper, the lens set back inside it.
+    // Recessed lamps at both ends: a dark bezel proud of the bumper line, the lens set back inside it. The tail lamps use the
+    // same openings as the head lamps (the glow quads in models.ts are placed on these lens faces).
     ...[0.66, -0.66].flatMap((side) =>
       [1, -1].flatMap((end) => [
-        bevelBox(half * 2 * 0.34, s.headY[0] - 0.02, s.headY[1] + 0.02, 0.04, 0.03, TRIM, side * half * 0.66, end > 0 ? front - 0.03 : back + 0.03),
+        ...lampFrame(side * half * 0.66, s.headY[0], s.headY[1], half * 2 * 0.30, end > 0 ? front - 0.035 : back + 0.035, end, TRIM),
         box(half * 2 * 0.30, s.headY[0], s.headY[1], 0.02, end > 0 ? HEAD : TAIL, side * half * 0.66, end > 0 ? front - 0.045 : back + 0.045),
       ]),
     ),

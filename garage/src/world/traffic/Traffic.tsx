@@ -6,8 +6,9 @@ import { useEffect, useMemo, useRef, type RefObject } from 'react';
 import { DynamicDrawUsage, Frustum, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshBasicMaterial, MeshLambertMaterial, PlaneGeometry, Sphere, Vector3, type BufferGeometry } from 'three';
 import { QA } from '../../qa';
 import { useArea } from '../Area';
-import { bodyBasis, createMotion, stepMotion, bobOf, wheelBasis, writeBasis, writeQuad, yawBasis, apply, type Mat3, type Motion } from './motion';
+import { bodyBasis, createMotion, stepMotion, bobOf, writeWheel, writeBasis, writeQuad, yawBasis, apply, type Mat3, type Motion } from './motion';
 import { patchTrafficBody, setTrafficSky } from './trafficMaterial';
+import { busGlow } from './glow';
 import type { CarHandle } from '../Car';
 import { STEP } from '../carPhysics';
 import { TRAFFIC_GROUPS } from '../groups';
@@ -16,7 +17,7 @@ import { askAdoption, adoptionIdle, resetAdoption, type Adoption } from './adopt
 import { createTrafficClient, workerStats, type WorkerLike } from './client';
 import { trafficGate } from './gate';
 import { colliderPlacement, fitCollider, LIFT } from './collider';
-import { buildFarGeometry, FAR_ENTER, GLOW, isFar, LIGHTS, lookOf, MASS, MODEL_OF_KIND, MODEL_SIZE, MODEL_NAMES as NAMES, partsOf, wheelMounts, type BusGlow, type ModelName } from './models';
+import { buildFarGeometry, FAR_ENTER, GLOW, isFar, LIGHTS, lookOf, MASS, MODEL_OF_KIND, MODEL_SIZE, MODEL_NAMES as NAMES, partsOf, wheelMounts, type ModelName } from './models';
 import { createPool } from './pool';
 import { packRoads } from './roads';
 import { servoStep } from './servo';
@@ -201,51 +202,6 @@ function write(m: Float32Array, i: number, x: number, y: number, z: number, c: n
   m[o + 15] = 1;
 }
 
-/**
- * A bus's glowing parts as quads in the glow mesh, after the lamps: the interior light in each window bay down both sides
- * (warm at night, dark by day) and an amber destination board front and rear. S3: the light is drawn a bay at a time, in
- * the bay's own opening, so the mullions and the frames between them stay dark and the interior reads as a row of windows
- * rather than one lit band. The quads ride the sprung body: their axes and their centre go through the body's own basis.
- * Returns the next free index.
- */
-function busGlow(m: Float32Array, colours: Float32Array, i: number, x: number, y: number, z: number, basis: Mat3, dark: number, glow: BusGlow): number {
-  const [lx, ly, lz] = [basis[0]!, basis[1]!, basis[2]!];
-  const [ux, uy, uz] = [basis[3]!, basis[4]!, basis[5]!];
-  const [fx, fy, fz] = [basis[6]!, basis[7]!, basis[8]!];
-  const lit = [0.02 + 0.8 * dark, 0.03 + 0.6 * dark, 0.04 + 0.32 * dark];
-  const amber = [0.35 + 0.65 * dark, (0.35 + 0.65 * dark) * 0.52, 0.03];
-  const quad = (local: [number, number, number], ax: [number, number, number], ay: [number, number, number], colour: number[]): void => {
-    const at = apply(basis, local);
-    writeQuad(m, i, [x + at[0], y + at[1], z + at[2]], ax, ay, [fx, fy, fz]);
-    colours[i * 3] = colour[0]!;
-    colours[i * 3 + 1] = colour[1]!;
-    colours[i * 3 + 2] = colour[2]!;
-    i++;
-  };
-  // A bay a quad, in the rows the design glazed: the light sits just outside the pane's face, so each bay is lit to its
-  // own frame and the body-coloured mullions between bays stay in shadow.
-  if (glow.rows) {
-    for (const row of glow.rows) {
-      const side = Math.sign(row.x);
-      for (const [za, zb] of row.bays) {
-        const [z0, z1] = [Math.min(za, zb) + 0.04, Math.max(za, zb) - 0.04];
-        const length = z1 - z0;
-        const height = row.y1 - row.y0 - 0.05;
-        const mid = (z0 + z1) / 2;
-        const midY = (row.y0 + row.y1) / 2;
-        const xOut = Math.abs(row.x) * side;
-        quad([xOut, midY, mid], [-lx * length * side, -ly * length * side, -lz * length * side], [ux * height, uy * height, uz * height], lit);
-      }
-    }
-  }
-  const { board } = glow;
-  // The destination board's face, front and rear, a little outboard of the body.
-  const [bw, bh] = [board.w, board.h];
-  quad([0, board.y, board.z], [lx * bw, ly * bw, lz * bw], [ux * bh, uy * bh, uz * bh], amber);
-  quad([0, board.y, -board.z], [-lx * bw, -ly * bw, -lz * bw], [ux * bh, uy * bh, uz * bh], amber);
-  return i;
-}
-
 function instanced(geometry: BufferGeometry, material: MeshBasicMaterial | MeshLambertMaterial, capacity = CAPACITY * 2): InstancedMesh {
   const mesh = new InstancedMesh(geometry, material, capacity);
   mesh.instanceMatrix.setUsage(DynamicDrawUsage);
@@ -305,7 +261,7 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       models,
       far,
       wheels,
-      heads: instanced(quad, glow, CAPACITY * 8),
+      heads: instanced(quad, glow, CAPACITY * 14),
       tails: instanced(quad, glow),
       // The indicators: an amber face at each corner of a vehicle whose route turns, blinking (S3).
       ind: instanced(quad, glow, CAPACITY * 4),
@@ -706,11 +662,17 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
         const steer = Math.max(-0.5, Math.min(0.5, (motion.yawRate * info.base) / Math.max(2, Math.abs(out[at + F.speed]!))));
         const wheelMesh = parts.wheels[model];
         const wm = wheelMesh.instanceMatrix.array as Float32Array;
-        for (const mount of info.mounts) {
-          const wb = wheelBasis(c, s, mount.steer ? steer : 0, motion.spin);
-          const local = apply(yawBasis(c, s), [mount.x, mount.y, mount.z]);
-          writeBasis(wm, usedWheels[model], [x + local[0], up + mount.y, z + local[2]], wb);
-          (wheelMesh.instanceColor!.array as Float32Array).set(rgb, usedWheels[model] * 3);
+        const wheelColours = wheelMesh.instanceColor!.array as Float32Array;
+        for (let w = 0; w < info.mounts.length; w++) {
+          const mount = info.mounts[w]!;
+          // The mount's offset turned by the body's yaw only (the wheels stay on the road while the body leans).
+          const lx = c * mount.x + s * mount.z;
+          const lz = -s * mount.x + c * mount.z;
+          writeWheel(wm, usedWheels[model], x + lx, up + mount.y, z + lz, c, s, mount.steer ? steer : 0, motion.spin, mount.x < 0);
+          const k3 = usedWheels[model] * 3;
+          wheelColours[k3] = rgb[0];
+          wheelColours[k3 + 1] = rgb[1];
+          wheelColours[k3 + 2] = rgb[2];
           usedWheels[model]++;
         }
       }
@@ -747,7 +709,7 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       (mesh.instanceColor!.array as Float32Array).set(rgb, n * 3);
       // The lamps and the bus's window glow ride the sprung body: their local offsets go through the body's own basis, so
       // a body that rolls in a turn takes its headlamps and its brake lamps with it (and so it does after a collision).
-      const { head: h, tail: t, size: lamp } = LIGHTS[model];
+      const { head: h, tail: t, size: lamp, tailSize: tailLamp } = LIGHTS[model];
       const braking = out[at + F.braking] === 1;
       // Lamps grow with distance, so a far car is a dot of light rather than nothing.
       const k = 1 + Math.min(away, 300) / 60;
@@ -763,7 +725,7 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
         hc[glows * 3 + 2] = head * 0.78;
         glows++;
         const tp = apply(basis, [t[0] * side, t[1], t[2]]);
-        writeQuad(tm, lights, [origin[0]! + tp[0], origin[1]! + tp[1], origin[2]! + tp[2]], [-lx * lamp[0] * k, -ly * lamp[0] * k, -lz * lamp[0] * k], [ux * lamp[1] * k, uy * lamp[1] * k, uz * lamp[1] * k], [-fx, -fy, -fz]);
+        writeQuad(tm, lights, [origin[0]! + tp[0], origin[1]! + tp[1], origin[2]! + tp[2]], [-lx * tailLamp[0] * k, -ly * tailLamp[0] * k, -lz * tailLamp[0] * k], [ux * tailLamp[1] * k, uy * tailLamp[1] * k, uz * tailLamp[1] * k], [-fx, -fy, -fz]);
         tc[lights * 3] = braking ? 1 : tail;
         tc[lights * 3 + 1] = braking ? 0.07 : 0;
         tc[lights * 3 + 2] = braking ? 0.05 : 0;
@@ -786,7 +748,7 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
         }
       }
       const glow = GLOW[model];
-      if (glow) glows = busGlow(hm, hc, glows, x, bob, z, basis, dark, glow);
+      if (glow) glows = busGlow(hm, hc, glows, x, bob, z, basis, dark, glow, !far);
     }
     for (const name of MODEL_NAMES) {
       for (const [set, counts] of [

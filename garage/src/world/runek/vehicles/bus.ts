@@ -8,14 +8,14 @@
 // destination box with abstract glyphs, and recessed lamp units.
 import { rng, sub } from '@runek/core';
 import type { BufferGeometry } from 'three';
-import { bevelBox, box, liner, loft, merge, slab, type Station } from './geom';
+import { archStations, bevelBox, box, loft, merge, slab, wheelWell, type Station } from './geom';
 import { seat, steeringWheel, wheel, type VehicleParts, type WheelMount } from './parts';
 
 const RED = '#b3121c';
 const CREAM = '#eee4c0';
 const BLACK = '#15171a';
 const GLASS = '#1d2b38';
-const GLASS_HI = '#26384a';
+const GLASS_HI = '#6a869a';
 const BOARD = '#f2c018';
 const TRIM = '#23262a';
 const RUBBER = '#0b0c0d';
@@ -23,6 +23,9 @@ const HEAD = '#f6f1d9';
 const TAIL = '#ab1018';
 const AMBER = '#e08a10';
 const FLOOR = '#2a2622';
+
+/** A bus's tyre: 1 m across, which is what a city bus runs on. The arches are cut a hand's breadth (7 cm) over it. */
+const WHEEL = { radius: 0.50, single: 0.28, double: 0.26 };
 
 /** Where a bus's bays are (z from the front): a mullion sits in each gap. */
 const BAYS = [
@@ -48,19 +51,27 @@ function shell(length: number, height: number, half: number, axles: number[], yT
     { z: -length + 0.02, y0: 0.28, yT: yTop, half, yW: 1.6, roof: 0.93, shoulder: 3 },
     { z: -length + 0.10, y0: 0.28, yT: yTop - 0.12, half: half - 0.03, yW: 1.6, roof: 0.93, shoulder: 3 },
   ];
-  const stations = base.map((s) => ({ ...s }));
-  for (const z of axles)
-    for (let s = 0; s <= 6; s++) {
-      const a = (Math.PI * s) / 6;
-      const az = z + Math.cos(a) * 0.62;
-      stations.push({ z: az, y0: 0.28 + Math.sin(a) * 0.62, yT: yTop, half, yW: 1.6, roof: 0.93, shoulder: 3 });
-    }
-  stations.sort((a, b) => b.z - a.z);
+  // The arches: a circle round each wheel's centre, a hand's breadth bigger than the tyre, stepped into the floor line.
+  const stations = archStations(base, axles.map((z) => ({ z, cy: WHEEL.radius, r: WHEEL.radius + 0.07 })), 12);
   return loft(
     stations.filter((s, i) => i === 0 || Math.abs(s.z - stations[i - 1]!.z) > 1e-3),
     RED,
     'solid',
   );
+}
+
+/** The dark skirt along the foot of the body, in lengths between the arches (a box straight across them would bury the tyres). */
+function skirt(half: number, y0: number, y1: number, end: number, axles: number[], colour: string): BufferGeometry[] {
+  const gap = WHEEL.radius + 0.075;
+  const cuts = [...axles].sort((a, b) => b - a).map((z) => [z + gap, z - gap] as const);
+  const out: BufferGeometry[] = [];
+  let from = end;
+  for (const [hi, lo] of cuts) {
+    if (from - hi > 0.05) out.push(box(half * 2 - 0.02, y0, y1, from - hi, colour, 0, (from + hi) / 2));
+    from = lo;
+  }
+  if (from + end > 0.05) out.push(box(half * 2 - 0.02, y0, y1, from + end, colour, 0, (from - end) / 2));
+  return out;
 }
 
 /** A band the whole way round the body at a height, whose end caps are the front and rear faces (a stripe that wraps). */
@@ -79,7 +90,7 @@ function bayRow(x: number, y0: number, y1: number, bays: readonly (readonly [num
   const out: BufferGeometry[] = [];
   for (const [za, zb] of bays) {
     const [z0, z1] = [za, zb];
-    out.push(slab(x, [[z1, y0], [z1, y1], [z0, y1], [z0, y0]], 0.02, GLASS, 'glass'));
+    out.push(slab(x, [[z1, y0], [z1, y1], [z0, y1], [z0, y0]], 0.02, { low: GLASS, high: GLASS_HI, from: y0, to: y1 }, 'glass'));
     // The frame: a dark surround just outside the pane, so the bay reads as an opening rather than a painted patch.
     out.push(box(0.016, y0 - 0.035, y0, z1 - z0 + 0.06, frame, x + Math.sign(x) * 0.008, (z0 + z1) / 2));
     out.push(box(0.016, y1, y1 + 0.035, z1 - z0 + 0.06, frame, x + Math.sign(x) * 0.008, (z0 + z1) / 2));
@@ -111,8 +122,8 @@ export function bus(seed = 11): VehicleParts {
   const length = 5.98;
   const height = 3.14;
   const axles = [4.3, -3.6, -4.86];
-  const mounts: WheelMount[] = [half - 0.14, -(half - 0.14)].flatMap((x) =>
-    axles.map((z) => ({ x, y: 0.52, z, radius: 0.52, width: 0.28, steer: z > 0 })),
+  const mounts: WheelMount[] = [half - 0.16, -(half - 0.16)].flatMap((x) =>
+    axles.map((z) => ({ x, y: WHEEL.radius, z, radius: WHEEL.radius, width: WHEEL.single, steer: z > 0 })),
   );
   const parts: BufferGeometry[] = [
     shell(length, height, half, axles),
@@ -128,8 +139,8 @@ export function bus(seed = 11): VehicleParts {
       return out;
     }),
     // The driver's screen and the rear window, glazed, with their own frames.
-    slab(0, [[length - 0.02, 1.60], [length - 0.06, 2.48], [length - 0.10, 2.48], [length - 0.08, 1.62]], 2.42, GLASS, 'glass'),
-    slab(0, [[-length + 0.02, 1.58], [-length + 0.06, 2.46], [-length + 0.10, 2.46], [-length + 0.08, 1.60]], 2.38, GLASS, 'glass'),
+    slab(0, [[length + 0.014, 1.60], [length + 0.010, 2.48], [length - 0.10, 2.48], [length - 0.08, 1.62]], 2.42, { low: GLASS, high: GLASS_HI, from: 1.6, to: 2.48 }, 'glass'),
+    slab(0, [[-length - 0.014, 1.58], [-length - 0.010, 2.46], [-length + 0.10, 2.46], [-length + 0.08, 1.60]], 2.38, { low: GLASS, high: GLASS_HI, from: 1.58, to: 2.46 }, 'glass'),
     box(2.44, 1.56, 1.60, 0.10, '#8d1420', 0, length - 0.05),
     box(2.40, 1.56, 1.60, 0.10, '#8d1420', 0, -length + 0.05),
     // The destination panels at both ends, with abstract glyphs (no operator's mark and no words).
@@ -137,11 +148,11 @@ export function bus(seed = 11): VehicleParts {
     ...board(-length - 0.04, 2.80, 0.26, 1.7, 3),
     // A dark skirt over the arches, the lower service panel at the tail, and the kerb-side doors (an open front door with
     // its rubber edge, and the centre exit).
-    box(half * 2 - 0.02, 0.28, 0.56, 11.7, BLACK, 0, 0.0),
+    ...skirt(half, 0.28, 0.56, 5.85, axles, BLACK),
     bevelBox(1.9, 0.34, 0.92, 0.06, 0.05, TRIM, 0, -length + 0.02),
-    box(0.03, 0.58, 2.46, 1.05, TRIM, -(half + 0.012), 4.35),
-    box(0.02, 0.60, 2.44, 0.10, RUBBER, -(half + 0.026), 3.85),
-    box(0.02, 0.60, 2.44, 0.10, RUBBER, -(half + 0.026), 4.86),
+    box(0.03, 0.58, 2.46, 0.92, TRIM, -(half + 0.012), 5.28),
+    box(0.02, 0.60, 2.44, 0.10, RUBBER, -(half + 0.026), 4.82),
+    box(0.02, 0.60, 2.44, 0.10, RUBBER, -(half + 0.026), 5.74),
     box(0.03, 0.58, 2.46, 1.30, TRIM, -(half + 0.012), -1.2),
     box(0.02, 0.60, 2.44, 0.10, RUBBER, -(half + 0.026), -0.6),
     box(0.02, 0.60, 2.44, 0.10, RUBBER, -(half + 0.026), -1.8),
@@ -161,9 +172,9 @@ export function bus(seed = 11): VehicleParts {
     // A little seeded variation in the interior's seats (a different cover on one row), so no two buses are identical.
     seat(0.58, -3.9, 0.64, 0.52, random() < 0.5 ? '#4a3a2a' : '#3a3228'),
     // The arch liners, so each wheel sits in a hole.
-    ...[half - 0.10, -(half - 0.10)].flatMap((x) => axles.map((z) => liner(x, z, 0.62, 0.30))),
+    ...[1, -1].flatMap((side) => axles.map((z) => wheelWell(side * (half - 0.50), side * (half - 0.17), z, WHEEL.radius, WHEEL.radius + 0.07, '#0b0c0e'))),
   ];
-  return { body: merge(parts), wheel: wheel(0.52, 0.28), wheels: mounts, size: { length: 12.05, width: 2.62, height: 3.14 } };
+  return { body: merge(parts), wheel: wheel(WHEEL.radius, WHEEL.single), wheels: mounts, size: { length: 12.05, width: 2.62, height: 3.14 } };
 }
 
 /** A red-and-black electric double-decker (10 m, 4.8 m tall): two glazed decks in their own bays under a black upper
@@ -173,8 +184,8 @@ export function decker(seed = 13): VehicleParts {
   const half = 1.28;
   const length = 4.99;
   const axles = [3.55, -3.2];
-  const mounts: WheelMount[] = [half - 0.14, -(half - 0.14)].flatMap((x) =>
-    axles.map((z) => ({ x, y: 0.52, z, radius: 0.52, width: 0.26, steer: z > 0 })),
+  const mounts: WheelMount[] = [half - 0.15, -(half - 0.15)].flatMap((x) =>
+    axles.map((z) => ({ x, y: WHEEL.radius, z, radius: WHEEL.radius, width: WHEEL.double, steer: z > 0 })),
   );
   const lower = BAYS.slice(0, 7);
   const upper = BAYS.map(([a, b]) => [a - 0.05, b + 0.05] as const);
@@ -202,24 +213,24 @@ export function decker(seed = 13): VehicleParts {
       return out;
     }),
     // The stair window: a narrow bay at the rear of the kerb side, from the lower deck to the upper, with the stair behind it.
-    slab(-(half + 0.004), [[-3.52, 1.30], [-3.52, 4.10], [-3.20, 4.10], [-3.20, 1.30]], 0.02, GLASS, 'glass'),
+    slab(-(half + 0.004), [[-3.52, 1.30], [-3.52, 4.10], [-3.20, 4.10], [-3.20, 1.30]], 0.02, { low: GLASS, high: GLASS_HI, from: 1.3, to: 4.1 }, 'glass'),
     box(0.03, 1.26, 4.14, 0.40, TRIM, -(half + 0.016), -3.36),
     ...[-3.46, -3.30, -3.14].flatMap((z, i) => box(0.72, 1.10 + i * 0.22, 1.34 + i * 0.22, 0.16, '#3a3d42', -0.86, z)),
     // Screens front and rear on both decks.
-    slab(0, [[length - 0.02, 1.46], [length - 0.05, 2.32], [length - 0.09, 2.32], [length - 0.08, 1.48]], 2.38, GLASS, 'glass'),
-    slab(0, [[length - 0.02, 2.88], [length - 0.05, 4.12], [length - 0.10, 4.12], [length - 0.08, 2.90]], 2.38, GLASS, 'glass'),
-    slab(0, [[-length + 0.02, 1.46], [-length + 0.05, 2.32], [-length + 0.09, 2.32], [-length + 0.08, 1.48]], 2.34, GLASS, 'glass'),
-    slab(0, [[-length + 0.02, 2.88], [-length + 0.05, 4.12], [-length + 0.10, 4.12], [-length + 0.08, 2.90]], 2.34, GLASS, 'glass'),
+    slab(0, [[length + 0.014, 1.46], [length + 0.010, 2.32], [length - 0.09, 2.32], [length - 0.08, 1.48]], 2.38, { low: GLASS, high: GLASS_HI, from: 1.46, to: 2.32 }, 'glass'),
+    slab(0, [[length + 0.014, 2.88], [length + 0.010, 4.12], [length - 0.10, 4.12], [length - 0.08, 2.90]], 2.38, { low: GLASS, high: GLASS_HI, from: 2.88, to: 4.12 }, 'glass'),
+    slab(0, [[-length - 0.014, 1.46], [-length - 0.010, 2.32], [-length + 0.09, 2.32], [-length + 0.08, 1.48]], 2.34, { low: GLASS, high: GLASS_HI, from: 1.46, to: 2.32 }, 'glass'),
+    slab(0, [[-length - 0.014, 2.88], [-length - 0.010, 4.12], [-length + 0.10, 4.12], [-length + 0.08, 2.90]], 2.34, { low: GLASS, high: GLASS_HI, from: 2.88, to: 4.12 }, 'glass'),
     box(2.42, 1.42, 1.48, 0.10, '#8d1420', 0, length - 0.05),
     box(2.38, 1.42, 1.48, 0.10, '#8d1420', 0, -length + 0.05),
     // The destination panels at the top of each end.
     ...board(length + 0.04, 4.45, 0.26, 1.8, 4),
     ...board(-length - 0.04, 4.45, 0.26, 1.8, 3),
-    box(half * 2 - 0.02, 0.28, 0.95, 9.7, BLACK, 0, 0),
+    ...skirt(half, 0.28, 0.95, 4.85, axles, BLACK),
     bevelBox(1.9, 0.34, 0.92, 0.06, 0.05, TRIM, 0, -length + 0.02),
-    box(0.03, 0.58, 2.42, 1.05, TRIM, -(half + 0.012), 3.55),
-    box(0.02, 0.60, 2.40, 0.10, RUBBER, -(half + 0.026), 3.10),
-    box(0.02, 0.60, 2.40, 0.10, RUBBER, -(half + 0.026), 4.00),
+    box(0.03, 0.58, 2.42, 0.86, TRIM, -(half + 0.012), 4.52),
+    box(0.02, 0.60, 2.40, 0.10, RUBBER, -(half + 0.026), 4.10),
+    box(0.02, 0.60, 2.40, 0.10, RUBBER, -(half + 0.026), 4.94),
     box(0.03, 0.58, 2.42, 1.30, TRIM, -(half + 0.012), -1.2),
     ...lampPair(0.84, 0.94, 1.30, 0.30, -length - 0.02, TAIL),
     ...lampPair(0.84, 1.17, 1.27, 0.24, -length - 0.02, AMBER),
@@ -232,7 +243,7 @@ export function decker(seed = 13): VehicleParts {
     box(1.9, 0.64, 1.20, 0.26, '#26262a', 0, 4.5),
     seat(-0.55, 4.0, 0.64, 0.5, '#2a2620'),
     steeringWheel(-0.55, 1.24, 4.24, 0.20, 0.55),
-    ...[half - 0.10, -(half - 0.10)].flatMap((x) => axles.map((z) => liner(x, z, 0.62, 0.26))),
+    ...[1, -1].flatMap((side) => axles.map((z) => wheelWell(side * (half - 0.50), side * (half - 0.17), z, WHEEL.radius, WHEEL.radius + 0.07, '#0b0c0e'))),
   ];
-  return { body: merge(parts), wheel: wheel(0.52, 0.26), wheels: mounts, size: { length: 10.07, width: 2.56, height: 4.8 } };
+  return { body: merge(parts), wheel: wheel(WHEEL.radius, WHEEL.double), wheels: mounts, size: { length: 10.07, width: 2.56, height: 4.8 } };
 }

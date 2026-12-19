@@ -28,80 +28,102 @@ export type VehicleParts = {
   size: { length: number; width: number; height: number };
 };
 
-export const RUBBER = '#0b0c0d';
-// The rim and its spokes are a dark gunmetal: the taxi's flank has to stay black between the arches, and a bright wheel
-// face crossing that band would break the black-below-the-waist read at 10 m. The hub cap is the one bright note.
-const RIM = '#3e3e42';
-const RIM_DARK = '#2c2c30';
-const DISC = '#414145';
+// Rubber is a dark grey, not black: a black tyre against a black taxi has no shape at all, and under a night sky a pure
+// black draws as a hole. The rim is bright metal (the one place the light should catch on a wheel), its well and the brake
+// disc darker, and the hub cap a pale dome.
+export const RUBBER = '#26282c';
+const SIDEWALL = '#303236';
+const RIM_LIP = '#c4c8cf';
+const RIM_WELL = '#494c53';
+const SPOKE = '#b3b7bf';
+const DISC = '#74767c';
 const CALIPER = '#8f2b24';
 
+/** The tyre's sides round the circumference: 20 reads round at 4 m, and the far LOD draws a three-sided wheel anyway. */
+const TYRE_SEGS = 20;
+
 /**
- * One wheel, centred at the origin with its axle along x, at the mount's radius and width: a lathed tyre with a sidewall
- * bulge and a rounded shoulder, a lathed rim dish, five tapered spokes, a domed hub cap, a brake disc and its caliper.
- * The tyre's lowest vertex is at y = -radius, so a mount at y = radius puts it on the road.
+ * One wheel, centred at the origin with its axle along x and its outside face toward +x, at the mount's radius and width: a
+ * lathed tyre with a sidewall bulge, a rounded shoulder, a rim with a bright lip over a dark well, five
+ * tapered spokes, a pale hub cap, and behind the spokes a brake disc and caliper. The tyre's lowest vertex is at
+ * y = -radius, so a mount at y = radius puts it on the road. The traffic mirrors it for the far side (a half turn about y),
+ * so every wheel shows its face outward.
  */
 export function wheel(radius: number, width: number): BufferGeometry {
   const [R, W] = [radius, width];
   const tyre: P2[] = [
-    [-W / 2, R * 0.56],
-    [-W / 2, R * 0.80],
-    [-W * 0.42, R * 0.95],
-    [-W * 0.28, R],
-    [W * 0.28, R],
-    [W * 0.42, R * 0.95],
-    [W / 2, R * 0.80],
-    [W / 2, R * 0.56],
+    [-W / 2, R * 0.60],
+    [-W / 2, R * 0.78],
+    [-W * 0.46, R * 0.92],
+    [-W * 0.34, R * 0.99],
+    [-W * 0.30, R],
+    [W * 0.30, R],
+    [W * 0.34, R * 0.99],
+    [W * 0.46, R * 0.92],
+    [W / 2, R * 0.78],
+    [W / 2, R * 0.60],
   ];
-  // The rim dish, outboard of the tyre's centre: the wheel's face, its well and the hub cap's dome.
-  const rim: P2[] = [
-    [W * 0.24, R * 0.62],
-    [W * 0.38, R * 0.58],
-    [W * 0.44, R * 0.34],
-    [W * 0.46, R * 0.16],
+  // The outer sidewall's face, a shade lighter, and the rim's lip and well.
+  const wall: P2[] = [
+    [W / 2 + 0.002, R * 0.78],
+    [W / 2 + 0.002, R * 0.64],
   ];
-  const cap: P2[] = [
-    [W * 0.46, R * 0.16],
-    [W * 0.52, R * 0.11],
+  const lip: P2[] = [
+    [W * 0.49, R * 0.64],
+    [W * 0.52, R * 0.60],
+    [W * 0.52, R * 0.56],
+    [W * 0.44, R * 0.52],
+  ];
+  const well: P2[] = [
+    [W * 0.44, R * 0.52],
+    [W * 0.34, R * 0.50],
+    [W * 0.34, R * 0.22],
+  ];
+  const hub: P2[] = [
+    [W * 0.34, R * 0.22],
+    [W * 0.46, R * 0.19],
+    [W * 0.52, R * 0.12],
     [W * 0.54, 0],
   ];
   const disc: P2[] = [
-    [W * 0.12, R * 0.60],
-    [W * 0.12, R * 0.12],
+    [W * 0.10, R * 0.52],
+    [W * 0.10, R * 0.20],
   ];
-  const spokes = Array.from({ length: 6 }, (_, k) => {
-    const a = (k / 6) * Math.PI * 2;
+  const spokes = Array.from({ length: 5 }, (_, k) => {
+    const a = (k / 5) * Math.PI * 2 + Math.PI / 10;
     const [c, s] = [Math.cos(a), Math.sin(a)];
-    // A spoke from the hub's rim to the wheel's rim: a thin bevel box whose length axis (z) is turned onto the radius.
-    const out = bevelBox(0.05, -R * 0.045, R * 0.045, R * 0.42, 0.01, RIM, 0, 0);
-    // rotateX(-a) takes the box's +z onto (y, z) = (sin a, cos a); the centre then sits at 0.36 R along the same ray.
-    return out
+    // A spoke from the hub to the rim's lip: a thin bevel box whose length axis (z) is turned onto the radius.
+    return bevelBox(0.045 * (W / 0.2), -R * 0.05, R * 0.05, R * 0.40, 0.008, SPOKE, 0, 0)
       .rotateX(-a)
-      .translate(W * 0.40, s * R * 0.36, c * R * 0.36);
-  });
-  // Tread blocks round the tyre and the hub's bolts: the detail that shows on a wheel turning at 20 m, not just the
-  // silhouette. Both are placed on the lathe's own radius so they sit on the tyre's surface.
-  const tread = Array.from({ length: 16 }, (_, k) => {
-    const a = (k / 16) * Math.PI * 2;
-    // Across the tyre (x), a little proud of its radius (y) and one block long round the circumference (z).
-    const block = bevelBox(W * 0.92, R * 0.955, R, R * 0.20, 0.004, '#17181a', 0, 0);
-    return block.rotateX(-a);
-  });
-  const bolts = Array.from({ length: 5 }, (_, k) => {
-    const a = (k / 5) * Math.PI * 2 + 0.3;
-    return bevelBox(R * 0.05, -R * 0.05, R * 0.05, R * 0.05, 0.01, RIM_DARK, W * 0.44, 0).translate(0, Math.sin(a) * R * 0.26, Math.cos(a) * R * 0.26);
+      .translate(W * 0.43, s * R * 0.38, c * R * 0.38);
   });
   return merge([
-    latheX(tyre, 20, RUBBER, 'solid'),
-    latheX(rim, 16, RIM, 'solid'),
-    latheX(cap, 16, '#c6cad0', 'solid'),
+    latheX(tyre, TYRE_SEGS, RUBBER, 'solid'),
+    latheX(wall, TYRE_SEGS, SIDEWALL, 'solid'),
+    latheX(lip, 16, RIM_LIP, 'solid'),
+    latheX(well, 16, RIM_WELL, 'solid'),
+    latheX(hub, 12, RIM_LIP, 'solid'),
     latheX(disc, 16, DISC, 'solid'),
     ...spokes,
-    ...tread,
-    ...bolts,
-    bevelBox(0.06, R * 0.20, R * 0.42, 0.13, 0.02, CALIPER, -W * 0.02, R * 0.24, 'solid'),
+    bevelBox(0.05, R * 0.28, R * 0.50, R * 0.30, 0.01, CALIPER, W * 0.06, -R * 0.06, 'solid'),
   ]);
 }
+
+/**
+ * A lamp's bezel: four thin boxes round an opening `w` wide from `y0` to `y1`, proud of the lens face at `zFace` by 4 cm
+ * (`dir` is +1 on a nose, -1 on a tail). The lens sits behind it, so the lamp is a recessed unit, and the traffic's glow quad
+ * lands on the lens face, inside the bezel, rather than hiding in a solid housing.
+ */
+export const lampFrame = (x: number, y0: number, y1: number, w: number, zFace: number, dir: number, colour: string): BufferGeometry[] => {
+  const [t, depth] = [0.03, 0.05];
+  const zc = zFace + dir * 0.02;
+  return [
+    box(w + 2 * t, y0 - t, y0, depth, colour, x, zc),
+    box(w + 2 * t, y1, y1 + t, depth, colour, x, zc),
+    box(t, y0, y1, depth, colour, x - w / 2 - t / 2, zc),
+    box(t, y0, y1, depth, colour, x + w / 2 + t / 2, zc),
+  ];
+};
 
 /** A pair of parts mirrored across the body: one at +x, one at -x. */
 export const both = (x: number, part: (x: number) => BufferGeometry): BufferGeometry[] => [part(x), part(-x)];

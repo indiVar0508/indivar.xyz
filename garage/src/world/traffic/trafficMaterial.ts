@@ -29,6 +29,12 @@ export const trafficUniforms = {
   uSunColor: { value: new Color('#fff3df') },
   uSunDir: { value: new Vector3(0.35, 0.5, -0.9).normalize() },
   uGlassGain: { value: 1 },
+  /** What lifts a body out of the dark at night: a flat share of its own colour (the city's glow on every surface) and a
+   *  cool rim along its edges, so a black taxi keeps its outline under a moon. */
+  uLift: { value: new Color(0, 0, 0) },
+  uRim: { value: new Color(0, 0, 0) },
+  /** The dim warm of a cabin seen through the glass at night (zero by day), shaded by the pane's own grading. */
+  uCabin: { value: new Color(0, 0, 0) },
 };
 
 /** Write the preset's gradient into the uniforms: `dark` is the world's own night factor (0 day, 0.42 golden, 1 night). */
@@ -43,6 +49,11 @@ export function setTrafficSky(dark: number, sun: Vector3): void {
   trafficUniforms.uSunDir.value.copy(sun).normalize();
   // At night the glass is mostly the city's reflection: dim the sky term so a lamp-lit body does not glow blue.
   trafficUniforms.uGlassGain.value = 1 - 0.45 * dark;
+  // Nothing at noon; a little at golden hour (the sun is low and the shadow side is as dark as it gets); most at night.
+  const dusk = Math.min(1, dark / 0.42) * 0.35 + Math.max(0, (dark - 0.42) / 0.58) * 0.65;
+  trafficUniforms.uLift.value.setRGB(0.030 * dusk, 0.034 * dusk, 0.050 * dusk).multiplyScalar(1 + 1.5 * dark);
+  trafficUniforms.uRim.value.setRGB(0.09 * dark, 0.11 * dark, 0.19 * dark);
+  trafficUniforms.uCabin.value.setRGB(0.050, 0.038, 0.024).multiplyScalar(dark * dark);
 }
 
 /** Patch a Lambert material into the traffic bodies' one: unpaint, glass, the sky reflection and the paint highlight. */
@@ -56,6 +67,9 @@ export function patchTrafficBody<T extends MeshLambertMaterial>(material: T): T 
     shader.uniforms.uSunColor = trafficUniforms.uSunColor;
     shader.uniforms.uSunDir = trafficUniforms.uSunDir;
     shader.uniforms.uGlassGain = trafficUniforms.uGlassGain;
+    shader.uniforms.uLift = trafficUniforms.uLift;
+    shader.uniforms.uRim = trafficUniforms.uRim;
+    shader.uniforms.uCabin = trafficUniforms.uCabin;
     // The vertex shader: the shared paint patch, then this program's own attributes and varyings. The world normal is
     // taken through the instance's own rotation, so a body that rolls or pitches reflects the sky at the right angle.
     shader.vertexShader = instancedVertexShader(shader.vertexShader)
@@ -70,7 +84,7 @@ export function patchTrafficBody<T extends MeshLambertMaterial>(material: T): T 
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        '#include <common>\nuniform vec3 uSkyZenith;\nuniform vec3 uSkyHorizon;\nuniform vec3 uSkyGround;\nuniform vec3 uSunColor;\nuniform vec3 uSunDir;\nuniform float uGlassGain;\nvarying float vGlass;\nvarying vec3 vWorldN;\nvarying vec3 vWorldP;',
+        '#include <common>\nuniform vec3 uSkyZenith;\nuniform vec3 uSkyHorizon;\nuniform vec3 uSkyGround;\nuniform vec3 uSunColor;\nuniform vec3 uSunDir;\nuniform float uGlassGain;\nuniform vec3 uLift;\nuniform vec3 uRim;\nuniform vec3 uCabin;\nvarying float vGlass;\nvarying vec3 vWorldN;\nvarying vec3 vWorldP;',
       )
       .replace(
         'vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;',
@@ -83,13 +97,15 @@ export function patchTrafficBody<T extends MeshLambertMaterial>(material: T): T 
         float up = clamp( R.y * 0.5 + 0.5, 0.0, 1.0 );
         vec3 sky = mix( uSkyHorizon, uSkyZenith, smoothstep( 0.42, 0.98, up ) );
         vec3 refl = mix( uSkyGround, sky, smoothstep( 0.36, 0.62, up ) ) * uGlassGain;
+        // The pane's own grading (dark at its sill, light at its head) shades the reflection, so a flat pane still has a top and a bottom.
+        float tint = clamp( 0.35 + 3.2 * dot( vColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ), 0.4, 1.3 );
         float fres = pow( 1.0 - facing, 2.2 );
-        vec3 glassOut = mix( reflectedLight.directDiffuse * 0.55 + reflectedLight.indirectDiffuse, refl, mix( 0.28, 0.95, fres ) );
+        vec3 glassOut = mix( reflectedLight.directDiffuse * 0.55 + reflectedLight.indirectDiffuse, refl * tint, mix( 0.28, 0.95, fres ) ) + uCabin * tint * ( 1.0 - fres );
         // The paint: a broad highlight from the key light, and the sky's sheen along the shoulder at a grazing angle.
         vec3 H = normalize( V + uSunDir );
         float spec = pow( max( dot( N, H ), 0.0 ), 26.0 ) * 0.30;
         float sheen = pow( 1.0 - facing, 3.0 ) * 0.20;
-        vec3 paintOut = outgoingLight + uSunColor * spec + refl * sheen;
+        vec3 paintOut = outgoingLight + diffuseColor.rgb * uLift + uSunColor * spec + refl * sheen + uRim * pow( 1.0 - facing, 2.5 );
         outgoingLight = mix( paintOut, glassOut, vGlass );`,
       );
   };

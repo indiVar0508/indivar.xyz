@@ -21,6 +21,7 @@ type V1Qa = {
   garageTraffic: {
     count(): number;
     target(): number;
+    drawn(): { culled: number; near: number; wheels: number };
     nearest(kind?: string, pick?: number): { distance: number; x: number; z: number; yaw: number; kind: string; id: number } | null;
   };
   __v1: { calls: number; triangles: number; frames: number; least: number; stale: number; invisible: number; empty: number };
@@ -40,7 +41,8 @@ const SAMPLE = () => {
     if (world && traffic) {
       const drawn = world.render();
       const shadows = world.shadows();
-      const vehicles = traffic.count();
+      // Vehicles outside the view take no instance at all (S3: culled before the batches), shadow included.
+      const vehicles = traffic.count() - traffic.drawn().culled;
       const expected = vehicles + 1;
       stats.calls = Math.max(stats.calls, drawn.calls);
       stats.triangles = Math.max(stats.triangles, drawn.triangles);
@@ -74,8 +76,39 @@ const drawn = (page: Page) =>
   page.evaluate(() => {
     const world = (window as unknown as V1Qa).garageWorld;
     const traffic = (window as unknown as V1Qa).garageTraffic;
-    return { shadows: world.shadows(), vehicles: traffic.count(), calls: world.render().calls };
+    return { shadows: world.shadows(), vehicles: traffic.count() - traffic.drawn().culled, calls: world.render().calls };
   });
+
+/**
+ * The shadows against the vehicles drawn, over `frames` frames. Vehicles outside the view take no instance (S3 culls them
+ * before the batches), so the drawn count moves with the camera and a single read cannot pair a frame's instances with what
+ * the renderer submitted for the frame before. Each frame the live instances must equal that frame's vehicles + 1; what was
+ * submitted must equal this frame's or the previous one's.
+ */
+const shadowFrames = (page: Page, frames = 40) =>
+  page.evaluate(
+    (frames) =>
+      new Promise<{ frames: number; stale: number; instances: number; vehicles: number; draws: number; calls: number }>((resolve) => {
+        const world = (window as unknown as V1Qa).garageWorld;
+        const traffic = (window as unknown as V1Qa).garageTraffic;
+        let [seen, stale, previous] = [0, 0, -1];
+        let last = { instances: 0, vehicles: 0, draws: 0, calls: 0 };
+        const tick = () => {
+          const shadows = world.shadows();
+          const vehicles = traffic.count() - traffic.drawn().culled;
+          const expected = vehicles + 1;
+          if (shadows.instances !== expected) stale++;
+          // The first frame has no frame before it to be submitted from: it is read, not judged.
+          if (previous >= 0 && shadows.drawn !== expected && shadows.drawn !== previous) stale++;
+          previous = expected;
+          last = { instances: shadows.instances, vehicles, draws: shadows.draws, calls: shadows.calls };
+          if (++seen < frames) requestAnimationFrame(tick);
+          else resolve({ frames: seen, stale, ...last });
+        };
+        requestAnimationFrame(tick);
+      }),
+    frames,
+  );
 
 const stats = (page: Page) => page.evaluate(() => ({ ...(window as unknown as V1Qa).__v1 }));
 
@@ -171,7 +204,8 @@ test('one contact shadow per vehicle drawn, two draw calls at most, and the budg
   expect(atRest.shadows.meshes).toBeLessThanOrEqual(2);
   // The car's shadow and every drawn vehicle's: one each, no more; and the renderer really submitted them.
   expect(atRest.shadows.instances).toBe(atRest.vehicles + 1);
-  expect(atRest.shadows.drawn).toBe(atRest.vehicles + 1);
+  const restFrames = await shadowFrames(page);
+  expect(restFrames.stale, 'at rest, every frame has one shadow instance per vehicle drawn, and the renderer submitted them').toBe(0);
   expect(atRest.shadows.draws).toBeGreaterThanOrEqual(1);
 
   await page.evaluate(SAMPLE);
@@ -204,8 +238,8 @@ test('one contact shadow per vehicle drawn, two draw calls at most, and the budg
   // Once the new road's traffic has settled, every drawn vehicle has exactly one submitted shadow instance.
   await expect
     .poll(async () => {
-      const final = await drawn(page);
-      return final.shadows.instances === final.vehicles + 1 && final.shadows.drawn === final.vehicles + 1 && final.shadows.draws >= 1;
+      const final = await shadowFrames(page, 20);
+      return final.stale === 0 && final.draws >= 1;
     }, { timeout: 60_000 })
     .toBe(true);
 
@@ -239,10 +273,9 @@ test('draws the contact shadows under the traffic with one call, and under the c
   await expect.poll(() => page.evaluate(() => (window as unknown as V1Qa).garageTraffic.target()), { timeout: 60_000 }).toBe(target);
   await expect.poll(() => page.evaluate(() => (window as unknown as V1Qa).garageTraffic.count()), { timeout: 120_000 }).toBe(target);
   await expect.poll(() => page.evaluate(() => (window as unknown as V1Qa).garageWorld.shadows().calls), { timeout: 60_000 }).toBe(2);
-  const both = await drawn(page);
-  expect(both.shadows.instances).toBe(both.vehicles + 1);
-  expect(both.shadows.drawn).toBe(both.vehicles + 1);
-  expect(both.shadows.draws).toBe(2);
+  const both = await shadowFrames(page);
+  expect(both.stale).toBe(0);
+  expect(both.draws).toBe(2);
   expect(errors).toEqual([]);
 });
 

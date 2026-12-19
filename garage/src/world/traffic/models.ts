@@ -163,8 +163,8 @@ export const GLOW: Partial<Record<ModelName, BusGlow>> = {
     ],
     board: { z: 6.06, y: 2.8, w: 1.7, h: 0.26 },
     rows: [
-      { x: 1.352, y0: 1.62, y1: 2.48, bays: BUS_BAYS },
-      { x: -1.352, y0: 1.62, y1: 2.48, bays: BUS_BAYS },
+      { x: 1.324, y0: 1.62, y1: 2.48, bays: BUS_BAYS },
+      { x: -1.324, y0: 1.62, y1: 2.48, bays: BUS_BAYS },
     ],
   },
   decker: {
@@ -176,20 +176,24 @@ export const GLOW: Partial<Record<ModelName, BusGlow>> = {
     ],
     board: { z: 5.06, y: 4.45, w: 1.8, h: 0.26 },
     rows: [
-      { x: 1.302, y0: 1.44, y1: 2.34, bays: BUS_BAYS.slice(0, 7) },
-      { x: -1.302, y0: 1.44, y1: 2.34, bays: BUS_BAYS.slice(0, 7) },
-      { x: 1.302, y0: 2.84, y1: 4.16, bays: BUS_BAYS },
-      { x: -1.302, y0: 2.84, y1: 4.16, bays: BUS_BAYS },
+      { x: 1.294, y0: 1.44, y1: 2.34, bays: BUS_BAYS.slice(0, 7) },
+      { x: -1.294, y0: 1.44, y1: 2.34, bays: BUS_BAYS.slice(0, 7) },
+      { x: 1.294, y0: 2.84, y1: 4.16, bays: BUS_BAYS },
+      { x: -1.294, y0: 2.84, y1: 4.16, bays: BUS_BAYS },
     ],
   },
 };
 
-/** Where a model's lights are: `head` and `tail` are the right-hand light (x > 0); the left mirrors it. `size` is a light's width and height. Each model's own heights: a private car's glow lands on its own lamps, not on the SUV's. */
-export const LIGHTS: Record<ModelName, { head: [number, number, number]; tail: [number, number, number]; size: [number, number] }> = {
-  taxi: { head: [0.55, 0.73, 1.866], tail: [0.6, 0.8, -1.864], size: [0.26, 0.14] },
-  hatchback: { head: [0.58, 0.69, 2.012], tail: [0.62, 0.78, -2.012], size: [0.33, 0.14] },
-  sedan: { head: [0.59, 0.71, 2.252], tail: [0.63, 0.81, -2.252], size: [0.34, 0.14] },
-  suv: { head: [0.63, 0.95, 2.362], tail: [0.66, 1.04, -2.362], size: [0.36, 0.18] },
-  bus: { head: [0.86, 1.04, 6.012], tail: [0.88, 1.06, -6.026], size: [0.36, 0.18] },
-  decker: { head: [0.84, 1.05, 5.012], tail: [0.86, 1.07, -5.026], size: [0.36, 0.18] },
+/**
+ * Where a model's lights are: `head` and `tail` are the right-hand lamp's lens face centre (x > 0); the left mirrors it, and
+ * `size` and `tailSize` are the lens's width and height. They are the designs' own lens openings (runek/vehicles/*.ts), so a
+ * glow quad lands on its lens, inside the bezel, and a model with a tall tail cluster glows tall.
+ */
+export const LIGHTS: Record<ModelName, { head: [number, number, number]; tail: [number, number, number]; size: [number, number]; tailSize: [number, number] }> = {
+  taxi: { head: [0.55, 0.73, 1.850], tail: [0.6, 0.75, -1.828], size: [0.28, 0.12], tailSize: [0.18, 0.30] },
+  hatchback: { head: [0.581, 0.69, 1.988], tail: [0.581, 0.69, -1.988], size: [0.528, 0.14], tailSize: [0.528, 0.14] },
+  sedan: { head: [0.594, 0.71, 2.228], tail: [0.594, 0.71, -2.238], size: [0.54, 0.14], tailSize: [0.54, 0.14] },
+  suv: { head: [0.627, 0.95, 2.338], tail: [0.627, 0.95, -2.348], size: [0.57, 0.18], tailSize: [0.57, 0.18] },
+  bus: { head: [0.9, 1.05, 6.024], tail: [0.86, 1.11, -6.024], size: [0.34, 0.18], tailSize: [0.3, 0.34] },
+  decker: { head: [0.88, 1.06, 5.024], tail: [0.84, 1.12, -5.034], size: [0.34, 0.2], tailSize: [0.3, 0.36] },
 };

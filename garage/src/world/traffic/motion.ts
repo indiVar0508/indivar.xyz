@@ -22,8 +22,8 @@ export type Motion = {
 };
 
 /** How hard a body may roll, pitch and bob: a few degrees and a centimetre, or a bus looks like a boat. */
-export const MAX_ROLL = 0.055;
-export const MAX_PITCH = 0.045;
+export const MAX_ROLL = 0.07;
+export const MAX_PITCH = 0.05;
 const BOB = 0.006;
 
 /** A fresh history for a vehicle that has just been placed: no spin, no lean. */
@@ -55,8 +55,10 @@ export function stepMotion(m: Motion, speed: number, yaw: number, dt: number, ra
   m.speed = speed;
   m.yaw = yaw;
   // Braking (a negative acceleration) dips the nose: a positive pitch is nose-down in the body's own frame.
-  const targetPitch = clamp(-m.accel * 0.010, MAX_PITCH);
-  const targetRoll = clamp(speed * m.yawRate * 0.007, MAX_ROLL);
+  const targetPitch = clamp(-m.accel * 0.014, MAX_PITCH);
+  // A real car rolls about a degree for 2 m/s² of cornering; the traffic is seen from a chase camera, so it is shown at
+  // about twice that (still capped at 4°), or no turn would ever read as one.
+  const targetRoll = clamp(speed * m.yawRate * 0.016, MAX_ROLL);
   const ease = Math.min(1, step / 0.12);
   m.pitch += (targetPitch - m.pitch) * ease;
   m.roll += (targetRoll - m.roll) * ease;
@@ -105,6 +107,38 @@ export function wheelBasis(c: number, s: number, steer: number, spin: number): M
   const steerM: Mat3 = [cs, 0, -ss, 0, 1, 0, ss, 0, cs];
   const spinM: Mat3 = [1, 0, 0, 0, cb, sb, 0, -sb, cb];
   return multiply(multiply(yawBasis(c, s), steerM), spinM);
+}
+
+/**
+ * Write a wheel's pose straight into an InstancedMesh's buffer, with no allocation (it runs for every wheel of every drawn
+ * vehicle every frame). The pose is yaw * steer * spin * flip: `flip` is the half turn about y that turns a wheel built for
+ * the left of the car (its face toward +x) to face outward on the right. The spin is about the world's own x axis (a wheel
+ * rolls forward whichever side it is on), so the flip goes on the geometry's side of it.
+ * `(c, s)` is the vehicle's yaw, `steer` and `spin` are radians.
+ */
+export function writeWheel(out: Float32Array, i: number, x: number, y: number, z: number, c: number, s: number, steer: number, spin: number, flip: boolean): void {
+  const [cs, ss, cb, sb] = [Math.cos(steer), Math.sin(steer), Math.cos(spin), Math.sin(spin)];
+  // yaw * steer is one turn about y by the two angles' sum.
+  const c2 = c * cs - s * ss;
+  const s2 = s * cs + c * ss;
+  const g = flip ? -1 : 1;
+  const o = i * 16;
+  out[o] = c2 * g;
+  out[o + 1] = 0;
+  out[o + 2] = -s2 * g;
+  out[o + 3] = 0;
+  out[o + 4] = s2 * sb;
+  out[o + 5] = cb;
+  out[o + 6] = c2 * sb;
+  out[o + 7] = 0;
+  out[o + 8] = s2 * cb * g;
+  out[o + 9] = -sb * g;
+  out[o + 10] = c2 * cb * g;
+  out[o + 11] = 0;
+  out[o + 12] = x;
+  out[o + 13] = y;
+  out[o + 14] = z;
+  out[o + 15] = 1;
 }
 
 /** Write a 3x3 basis and a translation into an InstancedMesh's column-major 4x4 buffer at instance `i`. */

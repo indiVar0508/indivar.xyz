@@ -134,3 +134,39 @@ describe('the wheel mounts are the ones the body, the collider and the sim agree
     for (const name of ['taxi', 'hatchback', 'sedan', 'suv'] as const) expect(wheelMounts(name).length).toBe(4);
   });
 });
+
+// S3b: what the wheel work depends on.
+describe('the wheels and their arches (S3b)', () => {
+  it('draws every lathe from outside: its triangles face away from the axis', async () => {
+    const { wheel } = await import('./parts');
+    const p = positions(wheel(0.3, 0.2).toNonIndexed());
+    let out = 0;
+    let inward = 0;
+    for (let t = 0; t + 8 < p.length; t += 9) {
+      const [ax, ay, az, bx, by, bz, cx, cy, cz] = [p[t]!, p[t + 1]!, p[t + 2]!, p[t + 3]!, p[t + 4]!, p[t + 5]!, p[t + 6]!, p[t + 7]!, p[t + 8]!];
+      // Face normal by the winding, against the direction from the axle (the x axis) to the triangle's centre.
+      const n = [(by - ay) * (cz - az) - (bz - az) * (cy - ay), (bz - az) * (cx - ax) - (bx - ax) * (cz - az), (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)];
+      const [ry, rz] = [(ay + by + cy) / 3, (az + bz + cz) / 3];
+      const radial = n[1]! * ry + n[2]! * rz;
+      // Only the tread and the rim's cylinders are radial; discs have no radial part and say nothing here.
+      if (Math.abs(radial) < 1e-9) continue;
+      if (radial > 0) out++;
+      else inward++;
+    }
+    expect(out).toBeGreaterThan(0);
+    // The sidewall and the rim well are dished, so a few triangles face the axle on purpose; the tread must not.
+    expect(inward).toBeLessThan(out);
+  });
+
+  it.each(names)('%s: each wheel sits inside the body width and inside the arch it was cut for', (name) => {
+    const { body } = partsOf(name);
+    body.computeBoundingBox();
+    const half = body.boundingBox!.max.x;
+    for (const m of wheelMounts(name)) {
+      // The mount is the wheel's centre; its outer face (mount plus half the width, which is at most 0.28) stays within the flank.
+      expect(Math.abs(m.x)).toBeLessThan(half + 0.02);
+      expect(m.y).toBeGreaterThan(0.25);
+      expect(m.y).toBeLessThan(0.55);
+    }
+  });
+});
