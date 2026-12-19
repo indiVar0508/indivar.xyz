@@ -176,6 +176,21 @@ function motionOf(id: number, yaw: number, speed: number): Motion {
   return m;
 }
 /**
+ * What the effects read of the traffic (M4 S6): every vehicle drawn within EXHAUST_RANGE m of the car, with the filtered
+ * acceleration the page already computes for its own lean and the model it is drawn with. The exhaust mount itself is
+ * sizes.ts's EXHAUST_MOUNT, the single source for where the tailpipe is. The records are reused each frame: the effects
+ * read them and make no allocation, and the traffic writes them while it already has the vehicle in hand.
+ */
+export type ExhaustSource = { id: number; model: ModelName; x: number; y: number; z: number; c: number; s: number; speed: number; accel: number; braking: boolean };
+export const EXHAUST_RANGE = 60;
+const EXHAUST_SOURCES = 24;
+export const exhaustRead: { count: number; frame: number; sources: ExhaustSource[] } = {
+  count: 0,
+  frame: 0,
+  sources: Array.from({ length: EXHAUST_SOURCES }, () => ({ id: -1, model: 'taxi' as ModelName, x: 0, y: 0, z: 0, c: 1, s: 0, speed: 0, accel: 0, braking: false })),
+};
+
+/**
  * The ground rays the last drawn frame cast, and the vehicles that had a placed body in it (C1 fix 8): a vehicle without
  * a body is drawn at y = 0 on the ground, so it needs no ray, and the one `rapier.Ray` is reused for every cast.
  */
@@ -574,6 +589,7 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       // not go on reporting the trip before it (C1 fix 7).
       rays.cast = 0;
       rays.placed = 0;
+      exhaustRead.count = 0;
       return;
     }
     spent.draw -= performance.now();
@@ -603,6 +619,9 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
     const tail = 0.3 + 0.4 * dark;
     // The indicators blink together (a 0.4 s on, 0.32 s off cycle), which is how a road full of cabs reads.
     const blink = performance.now() % 720 < 400;
+    // This frame's exhaust sources refill from the vehicles actually drawn near the car.
+    exhaustRead.count = 0;
+    exhaustRead.frame++;
     const [hm, tm] = [parts.heads.instanceMatrix.array as Float32Array, parts.tails.instanceMatrix.array as Float32Array];
     const [hc, tc] = [parts.heads.instanceColor!.array as Float32Array, parts.tails.instanceColor!.array as Float32Array];
     const im = parts.ind.instanceMatrix.array as Float32Array;
@@ -654,6 +673,21 @@ export function Traffic({ car, target, live }: { car: RefObject<CarHandle | null
       if (!far) {
         const motion = motionOf(id, yaw, out[at + F.speed]!);
         stepMotion(motion, out[at + F.speed]!, yaw, dt, wheelR[model]);
+        // Near enough for its puff to be seen: hand the effects this vehicle's pose and its filtered acceleration.
+        if (away < EXHAUST_RANGE && exhaustRead.count < EXHAUST_SOURCES) {
+          const source = exhaustRead.sources[exhaustRead.count++]!;
+          source.id = id;
+          source.model = model;
+          source.x = x;
+          source.y = up;
+          source.z = z;
+          // The drawn body's own basis (a shoved body has turned): the tailpipe rides it.
+          source.c = c;
+          source.s = s;
+          source.speed = out[at + F.speed]!;
+          source.accel = motion.accel;
+          source.braking = out[at + F.braking] === 1;
+        }
         basis = bodyBasis(c, s, motion.pitch, motion.roll);
         bob = bobOf(motion);
         // The wheels: their mounts turned by the body's yaw only (they stay on the road while the body leans), the front
