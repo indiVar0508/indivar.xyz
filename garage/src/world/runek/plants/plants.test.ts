@@ -96,6 +96,36 @@ describe('the planting builders', () => {
     }
   })
 
+  it('gives the palm a coconut crown: fronds arch over and hang, they do not stand up like a fern', () => {
+    for (const seed of [1, 2, 3, 7, 11]) {
+      const g = built(palmGeometry('near', seed))
+      const pos = g.getAttribute('position')
+      const flex = g.getAttribute('windFlex')
+      // The crown point: the knot lobe's centre is the highest-y vertex of the trunk; find it as the mean of vertices
+      // within 0.5 m of the trunk's top ring, which is where every frond starts.
+      let crownY = 0
+      for (let i = 0; i < pos.count; i++) if (flex.getX(i) < 0.3 && pos.getY(i) > crownY) crownY = pos.getY(i)
+      // Leaflet and frond tips (flex near 1) that are well out from the crown: most must end below the crown point.
+      let outer = 0
+      let below = 0
+      let highest = 0
+      let lowest = Infinity
+      for (let i = 0; i < pos.count; i++) {
+        if (flex.getX(i) < 0.85) continue
+        outer++
+        if (pos.getY(i) < crownY) below++
+        highest = Math.max(highest, pos.getY(i) - crownY)
+        lowest = Math.min(lowest, pos.getY(i) - crownY)
+      }
+      console.log(`palm seed ${seed}: ${below}/${outer} tips below the crown, highest ${highest.toFixed(2)} m above, lowest ${lowest.toFixed(2)} m below`)
+      expect(below / outer, `seed ${seed}`).toBeGreaterThan(0.7)
+      // The upper fronds rise briefly: under a metre and a half above the crown, never a fern's two metres.
+      expect(highest).toBeLessThan(1.5)
+      // The lowest, oldest fronds hang nearly straight down, well under the crown.
+      expect(lowest).toBeLessThan(-1.8)
+    }
+  })
+
   it('builds the trees at the height the median scales them by', () => {
     const palm = built(palmGeometry('near'))
     const ashoka = built(ashokaGeometry('near'))

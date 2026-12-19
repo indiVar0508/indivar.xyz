@@ -11,10 +11,10 @@
 // (wind.ts) is only to say how far a "1" goes today.
 import { rng } from '@runek/core'
 import { PLANT_LOOK } from './look'
-import { UP, add, cross, finish, leaf, linear, mix, norm, part, quad, scale, shade, lobe, type Part, type Vec } from './geom'
+import { add, cross, finish, leaf, linear, mix, norm, part, quad, scale, shade, lobe, type Part, type Vec } from './geom'
 
 /** How tall the geometry is built (m): the median scales an instance by the tree's height over this. */
-export const PALM_BUILT = 5.98
+export const PALM_BUILT = 5.9
 
 export type PlantLod = 'near' | 'far'
 
@@ -37,23 +37,27 @@ export function palmGeometry(lod: PlantLod = 'near', seed = 1): Part {
   // middle bulges a little the other way (a coconut palm leans out over the road).
   const leanYaw = next() * Math.PI * 2
   const lean = 0.12 + next() * 0.16
-  const crownY = 3.9 + next() * 0.12
+  const crownY = 4.75 + next() * 0.12
   const crown: Vec = [Math.cos(leanYaw) * lean * crownY, crownY, Math.sin(leanYaw) * lean * crownY]
   trunk(p, crown, bark, lod === 'near' ? 6 : 4, lod === 'near' ? 7 : 4, next)
-  const fronds = lod === 'near' ? 14 : 6
+  const fronds = lod === 'near' ? 14 : 8
   for (let i = 0; i < fronds; i++) {
     const age = fronds > 1 ? i / (fronds - 1) : 0.5
     const yaw = i * GOLDEN + (next() - 0.5) * 0.4
-    const rise = 1.02 - 1.15 * age + (next() - 0.5) * 0.22
-    const bend = 0.45 + 0.75 * age + next() * 0.18
-    const length = (2.3 + 0.7 * age) * (0.9 + next() * 0.2)
+    // A coconut crown is an umbrella: the youngest fronds climb briefly and arch over, the middle ones leave nearly level and
+    // fall away outward, the oldest hang almost straight down. So the heading a frond ends at (`tipAngle`) is below the
+    // horizontal for every frond, and the bend is whatever takes its launch angle there.
+    const rise = 0.78 - 0.9 * age + (next() - 0.5) * 0.2
+    const tipAngle = -0.5 - 0.95 * age ** 0.85 + (next() - 0.5) * 0.16
+    const bend = rise - tipAngle
+    const length = (3.0 + 0.7 * age) * (0.9 + next() * 0.2)
     const tint = 0.92 + next() * 0.16
     // Young fronds are green, old ones sun-bleach to a grey-yellow, the underside of each a shade under its upper face.
-    const green = mix(mid, old, age ** 1.4 * 0.72)
+    const green = mix(mid, old, age ** 1.4 * 0.55)
     const colour = shade(mix(young, green, clamp01(age * 2.2)), tint)
     const root = add(crown, [Math.cos(yaw) * 0.16, 0.1, Math.sin(yaw) * 0.16])
     if (lod === 'near') frond(p, root, yaw, rise, bend, length, colour, shade(colour, under), next)
-    else strip(p, root, yaw, rise, bend, length, colour, shade(colour, under))
+    else strip(p, root, yaw, rise, bend, length, shade(colour, 0.82), shade(colour, under * 0.82))
   }
   // The knot the fronds grow out of, dark under them.
   lobe(
@@ -86,6 +90,7 @@ const clamp01 = (v: number): number => Math.min(1, Math.max(0, v))
  * a shade darker than the one before it, so a driver sees the bands of a palm trunk rather than a bare tube.
  */
 function trunk(p: Part, crown: Vec, bark: Vec, sides: number, segments: number, next: () => number): void {
+  const side: Vec = norm([-crown[2], 0, crown[0]])
   const ctrl: Vec = [crown[0] * 0.18, crown[1] * 0.55, crown[2] * 0.18]
   const at = (t: number): Vec => {
     const u = 1 - t
@@ -100,7 +105,10 @@ function trunk(p: Part, crown: Vec, bark: Vec, sides: number, segments: number, 
     const tangent = norm([b[0] - a[0], b[1] - a[1], b[2] - a[2]])
     // A ring is a shade darker than the segment under it, and its radius is bumped a little: the bands of a palm's trunk.
     const radius = (0.2 - 0.1 * t) * (i % 2 === 0 ? 1.05 : 0.97) * (0.98 + next() * 0.04)
-    const right = norm(cross(tangent, Math.abs(tangent[1]) > 0.99 ? [1, 0, 0] : UP))
+    // One fixed sideways reference (perpendicular to the lean) for every ring: switching reference near the vertical
+    // base twisted the first rings a quarter turn against the rest, an hourglass in the trunk.
+    const d = side[0] * tangent[0] + side[1] * tangent[1] + side[2] * tangent[2]
+    const right = norm([side[0] - tangent[0] * d, side[1] - tangent[1] * d, side[2] - tangent[2] * d])
     const forward = norm(cross(right, tangent))
     const corners: Vec[] = []
     for (let s = 0; s < sides; s++) {
@@ -139,10 +147,12 @@ function spine(rise: number, bend: number, length: number, steps: number): { x: 
   let y = 0
   const ds = length / steps
   for (let k = 0; k <= steps; k++) {
-    const angle = rise - bend * (k / steps) ** 1.6
+    const angle = rise - bend * (k / steps) ** 1.2
     points.push({ x, y, angle })
-    x += Math.cos(angle) * ds
-    y += Math.sin(angle) * ds
+    // March along the heading at the segment's middle, so a coarse far-LOD spine still reaches the tip's droop.
+    const mid = rise - bend * ((k + 0.5) / steps) ** 1.2
+    x += Math.cos(mid) * ds
+    y += Math.sin(mid) * ds
   }
   return points
 }
@@ -182,7 +192,7 @@ function frond(p: Part, root: Vec, yaw: number, rise: number, bend: number, leng
     const point = sample(points, u)
     // Leaflets are longest at the middle of the rachis and shorten to the tip, like a feather.
     const reach = longest * Math.sin(Math.PI * (0.15 + 0.85 * u)) ** 0.6 * (0.94 + next() * 0.12)
-    const width = longest * 0.085
+    const width = longest * 0.07
     const tangent: Vec = [Math.cos(point.angle), Math.sin(point.angle), 0]
     const below: Vec = [Math.sin(point.angle), -Math.cos(point.angle), 0]
     const flexBase = 0.5 + 0.42 * u
@@ -208,19 +218,25 @@ function frond(p: Part, root: Vec, yaw: number, rise: number, bend: number, leng
   }
 }
 
-/** A far frond: runek's frond reduced to its silhouette — a tapered, drooping strip, two-sided, 12 triangles. */
+/**
+ * A far frond: its silhouette only — a tapered strip folded into a shallow V along the rachis (both wings hang below it, as
+ * the leaflets do), two-sided, 16 triangles. Without the fold a far crown reads as flat paddles.
+ */
 function strip(p: Part, root: Vec, yaw: number, rise: number, bend: number, length: number, colour: Vec, under: Vec): void {
-  const steps = 3
-  const points = spine(rise, bend * 1.05, length, steps)
+  const steps = 2
+  const points = spine(rise, bend, length, steps)
   const at = frame(root, yaw)
-  const half = [0.3, 0.26, 0.16, 0.03]
-  const flex = [0.5, 0.72, 0.9, 1]
-  for (let k = 0; k < steps; k++) {
-    const a = points[k]!
-    const b = points[k + 1]!
-    const wa = length * half[k]!
-    const wb = length * half[k + 1]!
-    leaf(p, at(a.x, a.y, -wa), at(b.x, b.y, -wb), at(b.x, b.y, wb), at(a.x, a.y, wa), colour, under, flex[k]!, flex[k + 1]!, flex[k + 1]!, flex[k]!)
+  const half = [0.36, 0.32, 0.05]
+  const flex = [0.5, 0.78, 1]
+  for (const s of [-1, 1]) {
+    for (let k = 0; k < steps; k++) {
+      const a = points[k]!
+      const b = points[k + 1]!
+      const wa = length * half[k]!
+      const wb = length * half[k + 1]!
+      // The wing's outer edge sits lower than the rachis by half its width.
+      leaf(p, at(a.x, a.y, 0), at(b.x, b.y, 0), at(b.x, b.y - wb * 0.5, s * wb), at(a.x, a.y - wa * 0.5, s * wa), colour, under, flex[k]!, flex[k + 1]!, flex[k + 1]!, flex[k]!)
+    }
   }
 }
 

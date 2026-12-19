@@ -3,7 +3,7 @@
 // JSON-serializable props with defaults, a seeded geometry built once in useMemo, and the planting wind program shared with
 // the rest of the plants.
 //
-// Its fronds and trunk are `palmGeometry` (palm.ts): 1,220 triangles near, or the 124-triangle far silhouette. There is no
+// Its fronds and trunk are `palmGeometry` (palm.ts): 1,396 triangles near, or the 180-triangle far silhouette. There is no
 // TSL twin of the wind patch yet (the drive is WebGL only, common.md).
 import { useEffect, useMemo } from 'react'
 import { MeshLambertMaterial, type BufferGeometry } from 'three'
