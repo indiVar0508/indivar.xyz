@@ -42,12 +42,12 @@ import { clearField, createField, rngFrom, softSprite, spawnParticle, stepField,
 
 /** The emitters a kind gets by default: one per wheel for smoke, one per nearby revetment sample for spray, one per
  *  nearby vehicle for exhaust. */
-export const DEFAULT_EMITTERS = { smoke: 4, spray: 18, exhaust: 8 } as const;
+export const DEFAULT_EMITTERS = { smoke: 4, spray: 8, exhaust: 8 } as const;
 /** How many particles each emitter keeps in its ring by default: enough for a burst, small enough that the whole field
  *  stays inside a few hundred instances. */
-export const DEFAULT_RINGS = { smoke: 30, spray: 8, exhaust: 6 } as const;
-/** The default total the rings add up to is 4×30 + 18×8 + 8×6 = 312, inside this capacity. */
-export const DEFAULT_CAPACITY = 512;
+export const DEFAULT_RINGS = { smoke: 64, spray: 20, exhaust: 20 } as const;
+/** The default total the rings add up to is 4×64 + 8×20 + 8×20 = 576, inside this capacity. */
+export const DEFAULT_CAPACITY = 576;
 
 export type ParticlesProps = {
   /** Where the field's origin sits: particles are spawned in world space, so this stays [0, 0, 0] in the drive. */
@@ -96,9 +96,9 @@ export const particleStats = { live: 0, spawned: 0, drawn: 0 };
 export const particlePause = { on: false };
 
 /** The linear colours the presets start from and fade to. They are multiplied by the world's light in the shader. */
-const SMOKE = { from: [0.52, 0.5, 0.47] as [number, number, number], to: [0.33, 0.32, 0.31] as [number, number, number] };
-const SPRAY = { from: [0.82, 0.86, 0.88] as [number, number, number], to: [0.58, 0.63, 0.66] as [number, number, number] };
-const EXHAUST = { from: [0.4, 0.39, 0.37] as [number, number, number], to: [0.27, 0.27, 0.27] as [number, number, number] };
+const SMOKE = { from: [0.95, 0.94, 0.92] as [number, number, number], to: [0.62, 0.62, 0.62] as [number, number, number] };
+const SPRAY = { from: [1.0, 1.0, 1.0] as [number, number, number], to: [0.8, 0.86, 0.9] as [number, number, number] };
+const EXHAUST = { from: [0.5, 0.5, 0.5] as [number, number, number], to: [0.34, 0.34, 0.34] as [number, number, number] };
 
 const VERTEX = /* glsl */ `
   attribute vec3 aCenter;
@@ -106,6 +106,7 @@ const VERTEX = /* glsl */ `
   attribute vec3 aColor;
   attribute float aAlpha;
   attribute float aSeed;
+  attribute vec2 aTurn;
   varying vec2 vUv;
   varying vec3 vColor;
   varying float vAlpha;
@@ -123,8 +124,13 @@ const VERTEX = /* glsl */ `
     float metresPerPixel = max(0.0001, -view.z) / uPixelsPerMetre;
     float pixels = size / metresPerPixel;
     if (pixels > uMaxPixels) size = uMaxPixels * metresPerPixel;
-    view.xy += position.xy * size;
-    vUv = uv;
+    // The quad turns about the particle's centre (aTurn.x) and shows one tile of the 2x2 atlas (aTurn.y).
+    float c = cos(aTurn.x);
+    float s = sin(aTurn.x);
+    vec2 corner = vec2(c * position.x - s * position.y, s * position.x + c * position.y);
+    view.xy += corner * size;
+    float tile = floor(aTurn.y + 0.5);
+    vUv = (uv + vec2(mod(tile, 2.0), floor(tile / 2.0))) * 0.5;
     vColor = aColor;
     vAlpha = aAlpha;
     vSeed = aSeed;
@@ -136,6 +142,7 @@ const VERTEX = /* glsl */ `
 const FRAGMENT = /* glsl */ `
   uniform sampler2D uSprite;
   uniform vec3 uLight;
+  uniform vec3 uLamp;
   uniform vec3 uFogColor;
   uniform float uFogNear;
   uniform float uFogFar;
@@ -147,16 +154,19 @@ const FRAGMENT = /* glsl */ `
 
   void main() {
     vec4 tex = texture2D(uSprite, vUv);
-    float alpha = tex.a * vAlpha;
+    // A puff right in front of the lens would wipe out the picture (and the car): it thins out inside a few metres.
+    float alpha = tex.a * vAlpha * smoothstep(1.2, 5.5, vDepth);
     if (alpha < 0.004) discard;
     // The self-lit share: the spray keeps a little of the sky at night (white water reads against the dark sea), while
     // smoke and exhaust are lit by the world's sun and ambient alone.
-    vec3 colour = tex.rgb * vColor * (uLight + vec3(vSeed * 0.5));
+    vec3 colour = tex.rgb * vColor * (uLight + uLamp * (1.0 - vSeed) + vec3(vSeed * 0.62));
     gl_FragColor = vec4(colour, alpha);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
     // The scene's linear fog, after the output chunks and in the renderer's output space (the ocean's own order).
-    float fogF = smoothstep(uFogNear, uFogFar, vDepth);
+    // White water carries its own brightness (vSeed), so the haze only takes part of it: a burst two hundred metres out is
+    // still a pale smudge against the sea rather than melting into it.
+    float fogF = smoothstep(uFogNear, uFogFar, vDepth) * (1.0 - 0.55 * vSeed);
     gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogColor, fogF);
     gl_FragColor.a = mix(gl_FragColor.a, 1.0, fogF);
   }
@@ -237,7 +247,8 @@ export function Particles({
     const colour = new InstancedBufferAttribute(field.drawTint, 3);
     const alpha = new InstancedBufferAttribute(field.drawAlpha, 1);
     const phase = new InstancedBufferAttribute(field.drawSeed, 1);
-    for (const attribute of [centre, size, colour, alpha, phase]) {
+    const turn = new InstancedBufferAttribute(field.drawTurn, 2);
+    for (const attribute of [centre, size, colour, alpha, phase, turn]) {
       attribute.setUsage(DynamicDrawUsage);
       // The simulation rewrites every live particle each step, so the buffer is uploaded again each frame.
       attribute.needsUpdate = true;
@@ -247,6 +258,7 @@ export function Particles({
     plane.setAttribute('aColor', colour);
     plane.setAttribute('aAlpha', alpha);
     plane.setAttribute('aSeed', phase);
+    plane.setAttribute('aTurn', turn);
     return plane;
   }, [field]);
 
@@ -257,6 +269,7 @@ export function Particles({
         uniforms: {
           uSprite: { value: sprite },
           uLight: { value: new Color(1, 1, 1) },
+          uLamp: { value: new Color(0, 0, 0) },
           uFogColor: { value: new Color('#ffffff') },
           uFogNear: { value: 1e6 },
           uFogFar: { value: 1e7 },
@@ -318,51 +331,60 @@ export function Particles({
         const r = streams[emitter];
         if (!r) return;
         const s = template;
+        // Every preset turns its puff (a random start and a slow spin) and picks one of the atlas's four shapes.
+        s.rot = r() * 6.2832;
+        s.spin = (r() - 0.5) * 1.2;
+        s.tile = Math.floor(r() * 4);
         if (preset === 'smoke') {
-          s.x += (r() - 0.5) * 0.2 * unit;
-          s.z += (r() - 0.5) * 0.2 * unit;
-          s.vx += (r() - 0.5) * 0.7;
-          s.vz += (r() - 0.5) * 0.7;
-          s.vy += 0.35 + r() * 0.9;
-          s.life = 0.85 + s.alpha * 1.7 + r() * 0.3;
-          s.size0 = 0.26 + r() * 0.14;
-          s.size1 = 1.2 + 1.7 * s.alpha + r() * 0.4;
-          s.drag = 1.25;
-          s.lift = 0.5;
+          // Tyre smoke: a thick white-grey cloud that rolls up off the patch, is slowed by the air (the car drives out of
+          // it, so it stays where it was made) and swells to a few metres before it thins away.
+          s.x += (r() - 0.5) * 0.5 * unit;
+          s.z += (r() - 0.5) * 0.5 * unit;
+          s.vx += (r() - 0.5) * 1.6;
+          s.vz += (r() - 0.5) * 1.6;
+          s.vy += 0.5 + r() * 1.3;
+          s.life = 1.7 + s.alpha * 1.2 + r() * 0.5;
+          s.size0 = 0.55 + r() * 0.35;
+          s.size1 = 2.4 + 2.0 * s.alpha + r() * 0.9;
+          s.drag = 1.1;
+          s.lift = 0.45;
           s.from = SMOKE.from;
           s.to = SMOKE.to;
         } else if (preset === 'spray') {
-          s.x += (r() - 0.5) * 0.5 * unit;
-          s.y += r() * 0.3 * unit;
-          s.z += (r() - 0.5) * 0.5 * unit;
-          // Thrown up and seaward: the horizontal push is the seaward normal plus a little alongshore scatter.
-          s.vx = s.vx * (0.7 + r() * 1.2);
-          s.vz = s.vz * (0.7 + r() * 1.2);
-          s.vy = 2.6 + r() * 2.4;
-          s.life = 0.6 + s.alpha * 1.3 + r() * 0.2;
-          s.size0 = 0.24 + r() * 0.14;
-          s.size1 = 1.0 + 0.8 * s.alpha + r() * 0.25;
-          s.drag = 0.55;
-          s.lift = -5.5;
+          // A burst over the stone: droplets thrown up and seaward at different speeds, so it opens like a fan, then
+          // gravity brings the mist back down while it thins.
+          s.x += (r() - 0.5) * 3.2 * unit;
+          s.y += r() * 0.6 * unit;
+          s.z += (r() - 0.5) * 3.2 * unit;
+          const out = 0.4 + r() * 1.3;
+          s.vx = s.vx * out + (r() - 0.5) * 1.6;
+          s.vz = s.vz * out + (r() - 0.5) * 1.6;
+          s.vy = 5.0 + r() * 7.0 + s.alpha * 2.0;
+          s.life = 1.3 + s.alpha * 0.9 + r() * 0.5;
+          s.size0 = 1.6 + r() * 1.0;
+          s.size1 = 4.0 + 2.6 * s.alpha + r() * 1.8;
+          s.drag = 0.7;
+          s.lift = -9.5;
           s.from = SPRAY.from;
           s.to = SPRAY.to;
         } else {
-          s.x += (r() - 0.5) * 0.1 * unit;
-          s.z += (r() - 0.5) * 0.1 * unit;
-          s.vx = s.vx * (0.9 + r() * 0.8) + (r() - 0.5) * 0.25;
+          // Exhaust: a small grey puff out of the tailpipe that swells and rises as it thins.
+          s.x += (r() - 0.5) * 0.15 * unit;
+          s.z += (r() - 0.5) * 0.15 * unit;
+          s.vx = s.vx * (0.9 + r() * 0.8) + (r() - 0.5) * 0.5;
           s.vz = s.vz * (0.9 + r() * 0.8);
-          s.vy = 0.25 + r() * 0.4;
-          s.life = 0.5 + s.alpha * 1.6 + r() * 0.2;
-          s.size0 = 0.12 + r() * 0.07;
-          s.size1 = 0.5 + 0.8 * s.alpha + r() * 0.15;
-          s.drag = 2.1;
-          s.lift = 0.35;
+          s.vy = 0.35 + r() * 0.5;
+          s.life = 1.0 + s.alpha * 1.6 + r() * 0.4;
+          s.size0 = 0.35 + r() * 0.2;
+          s.size1 = 1.9 + 1.8 * s.alpha + r() * 0.5;
+          s.drag = 1.8;
+          s.lift = 0.5;
           s.from = EXHAUST.from;
           s.to = EXHAUST.to;
         }
         // `self` is the share of the sky the particle carries: the spray is white water, the smoke and exhaust are
         // surfaces lit only by the world's lights (so they go dark at night and warm at golden hour).
-        spawnParticle(field, emitter, s, preset === 'spray' ? 0.85 : preset === 'smoke' ? 0.12 : 0.06);
+        spawnParticle(field, emitter, s, preset === 'spray' ? 0.8 : preset === 'smoke' ? 0.1 : 0.06);
         particleStats.spawned++;
       };
       return {
@@ -374,19 +396,19 @@ export function Particles({
           template.vx = vx;
           template.vy = vy;
           template.vz = vz;
-          template.alpha = 0.24 + 0.38 * Math.min(1, Math.max(0, strength));
+          template.alpha = 0.3 + 0.32 * Math.min(1, Math.max(0, strength));
           spawn(at, 'smoke');
         },
         spray(emitter, x, y, z, nx, nz, strength) {
           const at = layout.offsets[1]! + Math.abs(emitter | 0) % layout.counts[1]!;
-          const push = 0.6 + 1.4 * Math.min(1, Math.max(0, strength));
+          const push = 1.0 + 1.6 * Math.min(1, Math.max(0, strength));
           template.x = x;
           template.y = y;
           template.z = z;
           template.vx = nx * push;
           template.vy = 0;
           template.vz = nz * push;
-          template.alpha = 0.32 + 0.4 * Math.min(1, Math.max(0, strength));
+          template.alpha = 0.8 + 0.2 * Math.min(1, Math.max(0, strength));
           spawn(at, 'spray');
         },
         exhaust(emitter, x, y, z, bx, bz, strength, dark) {
@@ -398,7 +420,7 @@ export function Particles({
           template.vx = bx * push;
           template.vy = 0;
           template.vz = bz * push;
-          template.alpha = (0.16 + 0.3 * Math.min(1, Math.max(0, strength))) * (1 - 0.25 * Math.min(1, Math.max(0, dark)));
+          template.alpha = 0.42 + 0.3 * Math.min(1, Math.max(0, strength));
           spawn(at, 'exhaust');
         },
         clear() {
@@ -465,7 +487,7 @@ export function Particles({
       mesh.current.visible = live > 0;
       if (live > 0) {
         const attributes = geometry.attributes;
-        for (const name of ['aCenter', 'aSize', 'aColor', 'aAlpha', 'aSeed']) {
+        for (const name of ['aCenter', 'aSize', 'aColor', 'aAlpha', 'aSeed', 'aTurn']) {
           const attribute = attributes[name] as InstancedBufferAttribute | undefined;
           if (attribute) attribute.needsUpdate = true;
         }
@@ -479,17 +501,19 @@ export function Particles({
     const a = ambient ? ambient.intensity : 0.22;
     const h = hemisphere ? hemisphere.intensity : 0.3;
     const d = sun ? sun.intensity : 1.1;
-    const channel = (ambientColor: number, skyColor: number, sunColor: number): number =>
-      Math.max(
-        0.18,
-        0.04 + ambientColor * a + skyColor * h * 0.55 + sunColor * d * 0.2,
-      );
+    const raw = (ambientColor: number, skyColor: number, sunColor: number): number => 0.04 + ambientColor * a + skyColor * h * 0.55 + sunColor * d * 0.2;
+    const channel = (ambientColor: number, skyColor: number, sunColor: number): number => Math.max(0.18, raw(ambientColor, skyColor, sunColor));
     light.setRGB(
       channel(ambient ? ambient.color.r : 1, hemisphere ? hemisphere.color.r : 0.7, sun ? sun.color.r : 1),
       channel(ambient ? ambient.color.g : 1, hemisphere ? hemisphere.color.g : 0.8, sun ? sun.color.g : 0.97),
       channel(ambient ? ambient.color.b : 1, hemisphere ? hemisphere.color.b : 1, sun ? sun.color.b : 0.9),
     );
     material.uniforms.uLight!.value.copy(light);
+    // After dark the road is lit by lamps and the car's own headlights, which the sun-and-sky tint cannot see: a warm
+    // share that grows as the daylight falls, so a smoke cloud at night is lit grey and not black, and not glowing.
+    const day = Math.min(1, Math.max(0, (raw(ambient ? ambient.color.g : 1, hemisphere ? hemisphere.color.g : 0.8, sun ? sun.color.g : 0.97) - 0.2) / 0.5));
+    const dark = 1 - day;
+    material.uniforms.uLamp!.value.setRGB(0.24 * dark, 0.19 * dark, 0.12 * dark);
     const fog = state.scene.fog;
     if (fog instanceof Fog) {
       fog.color.getRGB(fogColour, state.gl.outputColorSpace);

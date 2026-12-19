@@ -32,6 +32,11 @@ export type ParticleSpawn = {
   /** Linear RGB at birth and at death: smoke cools, spray dries, exhaust fades. */
   from: [number, number, number];
   to: [number, number, number];
+  /** Starting rotation (radians) and spin (rad/s) of the billboard, and which of the atlas's tiles it draws: a puff that
+   *  turns slowly and differs from its neighbour reads as a cloud, not a stamped disc. All default to 0. */
+  rot?: number;
+  spin?: number;
+  tile?: number;
 };
 
 /** A field: simulation rings (the source of truth) plus the compacted draw arrays the InstancedMesh's attributes read.
@@ -59,6 +64,9 @@ export type ParticleField = {
   /** The particle's own share of light (0..1): white water is self-lit by the sky, smoke and exhaust are only lit by the
    *  world. It travels with the particle in the `aSeed` attribute (the shader's `vSeed`). */
   seed: Float32Array;
+  rot: Float32Array;
+  spin: Float32Array;
+  tile: Float32Array;
   /** Draw arrays, compacted from the live particles each step: the attributes the one InstancedMesh reads. */
   drawPos: Float32Array;
   drawSize: Float32Array;
@@ -66,6 +74,8 @@ export type ParticleField = {
   drawAlpha: Float32Array;
   /** The self-light share each live particle is drawn with (the shader's `aSeed`). */
   drawSeed: Float32Array;
+  /** Rotation now and sprite tile, two per particle (the shader's `aTurn`). */
+  drawTurn: Float32Array;
   /** Live particles after the last step: the InstancedMesh's count. */
   live: number;
 };
@@ -100,11 +110,15 @@ export function createField(rings: readonly number[]): ParticleField {
     tint0: new Float32Array(capacity * 3),
     tint1: new Float32Array(capacity * 3),
     seed: scalar(),
+    rot: scalar(),
+    spin: scalar(),
+    tile: scalar(),
     drawPos: new Float32Array(capacity * 3),
     drawSize: scalar(),
     drawTint: new Float32Array(capacity * 3),
     drawAlpha: scalar(),
     drawSeed: scalar(),
+    drawTurn: new Float32Array(capacity * 2),
     live: 0,
   };
 }
@@ -139,11 +153,14 @@ export function spawnParticle(field: ParticleField, emitter: number, spawn: Part
   field.tint1[i * 3 + 1] = spawn.to[1];
   field.tint1[i * 3 + 2] = spawn.to[2];
   field.seed[i] = self;
+  field.rot[i] = spawn.rot ?? 0;
+  field.spin[i] = spawn.spin ?? 0;
+  field.tile[i] = spawn.tile ?? 0;
 }
 
 /** How visible a particle is at `t` of its life: it comes in over the first eighth and fades out after that, so a puff
  *  of smoke does not appear at full size. */
-const fade = (t: number): number => Math.pow(1 - t, 1.4) * Math.min(1, t * 8);
+const fade = (t: number): number => Math.pow(1 - t, 1.25) * Math.min(1, t * 7);
 
 /**
  * One simulation step of `dt` seconds: drag, buoyancy/gravity, position, life, and then the compaction of every live
@@ -185,6 +202,8 @@ export function stepField(field: ParticleField, dt: number): number {
       field.drawTint[dest * 3 + 2] = field.tint0[i * 3 + 2] + (field.tint1[i * 3 + 2] - field.tint0[i * 3 + 2]) * t;
       field.drawAlpha[dest] = alpha;
       field.drawSeed[dest] = field.seed[i];
+      field.drawTurn[dest * 2] = field.rot[i] + field.spin[i] * age;
+      field.drawTurn[dest * 2 + 1] = field.tile[i];
       dest++;
     }
   }
@@ -200,51 +219,63 @@ export function clearField(field: ParticleField): void {
   field.live = 0;
 }
 
+/** The atlas is TILES × TILES puffs, each drawn from its own lattices, so neighbouring particles are not the same shape. */
+export const TILES = 2;
+
 /**
- * The soft sprite, drawn in code: a round falloff with a little seeded noise in its body, so a puff is not a perfect
- * disc and neighbouring puffs do not tile. `size` is capped at 256 px (runek's rule for a code-drawn texture), and the
- * same seed gives the same bytes. RGBA: white, with the shape in alpha.
+ * The soft sprite atlas, drawn in code: TILES × TILES different cloud-like puffs (a round falloff broken by three octaves
+ * of seeded value noise, so the rim is ragged and the body is lumpy, like a puff of smoke or a thrown clump of spray
+ * and not a disc). `size` is the whole atlas, capped at 256 px (runek's rule for a code-drawn texture); the same seed
+ * gives the same bytes. RGBA: white, with the shape in alpha.
  */
-export function softSprite(size: number, seed: number): { pixels: Uint8Array; size: number } {
-  const side = Math.max(16, Math.min(256, Math.round(size)));
+export function softSprite(size: number, seed: number): { pixels: Uint8Array; size: number; tiles: number } {
+  const side = Math.max(32, Math.min(256, Math.round(size / TILES) * TILES));
+  const tile = side / TILES;
   const pixels = new Uint8Array(side * side * 4);
   const random = rngFrom(seed);
-  // A few noise octaves, each a small lattice the size of the sprite; the sprite is 256 px at most, so this is cheap.
   const lattice = (cells: number): Float32Array => {
     const out = new Float32Array(cells * cells);
     for (let i = 0; i < out.length; i++) out[i] = random();
     return out;
   };
-  const fine = lattice(8);
-  const coarse = lattice(4);
+  // Periodic smooth value noise on a cells×cells lattice, u,v in 0..1.
   const sample = (grid: Float32Array, cells: number, u: number, v: number): number => {
     const x = u * cells;
     const y = v * cells;
-    const [i, j] = [Math.floor(x) % cells, Math.floor(y) % cells];
-    const [fx, fy] = [x - Math.floor(x), y - Math.floor(y)];
+    const [i, j] = [Math.floor(x), Math.floor(y)];
+    const [fx, fy] = [x - i, y - j];
     const [ux, uy] = [fx * fx * (3 - 2 * fx), fy * fy * (3 - 2 * fy)];
-    const at = (a: number, b: number) => grid[((b + cells) % cells) * cells + ((a + cells) % cells)]!;
+    const at = (a: number, b: number) => grid[(((b % cells) + cells) % cells) * cells + (((a % cells) + cells) % cells)]!;
     return (at(i, j) * (1 - ux) + at(i + 1, j) * ux) * (1 - uy) + (at(i, j + 1) * (1 - ux) + at(i + 1, j + 1) * ux) * uy;
   };
-  const half = (side - 1) / 2;
-  for (let y = 0; y < side; y++) {
-    for (let x = 0; x < side; x++) {
-      const [dx, dy] = [(x - half) / half, (y - half) / half];
-      const radius = Math.hypot(dx, dy);
-      const u = x / side;
-      const v = y / side;
-      // The body: a soft round core that reaches zero at the sprite's edge, with the noise thinning its rim.
-      const body = Math.max(0, 1 - radius);
-      const wobble = 0.74 + 0.26 * sample(fine, 8, u, v) + 0.1 * (sample(coarse, 4, u, v) - 0.5);
-      const alpha = Math.max(0, Math.min(1, Math.pow(body, 1.35) * wobble * 1.9));
-      const at = (y * side + x) * 4;
-      pixels[at] = 255;
-      pixels[at + 1] = 255;
-      pixels[at + 2] = 255;
-      pixels[at + 3] = Math.round(alpha * 255);
+  for (let ty = 0; ty < TILES; ty++) {
+    for (let tx = 0; tx < TILES; tx++) {
+      const low = lattice(3);
+      const mid = lattice(6);
+      const fine = lattice(12);
+      const half = (tile - 1) / 2;
+      for (let y = 0; y < tile; y++) {
+        for (let x = 0; x < tile; x++) {
+          const [dx, dy] = [(x - half) / half, (y - half) / half];
+          const u = x / tile;
+          const v = y / tile;
+          // Lumpy density: coarse lobes decide the silhouette, finer octaves roughen it. Shifting the radius by the noise
+          // bends the rim into billows instead of a circle.
+          const lump = 0.5 * sample(low, 3, u, v) + 0.32 * sample(mid, 6, u, v) + 0.18 * sample(fine, 12, u, v);
+          const radius = Math.hypot(dx, dy) + (lump - 0.5) * 0.55;
+          const body = Math.max(0, 1 - radius * radius);
+          const alpha = Math.max(0, Math.min(1, Math.pow(body, 0.95) * (0.62 + 0.62 * lump) * 1.35));
+          const edge = Math.hypot(dx, dy) > 0.96 ? 0 : 1; // the sprite's own border is always clear
+          const at = ((ty * tile + y) * side + tx * tile + x) * 4;
+          pixels[at] = 255;
+          pixels[at + 1] = 255;
+          pixels[at + 2] = 255;
+          pixels[at + 3] = Math.round(alpha * 255 * edge);
+        }
+      }
     }
   }
-  return { pixels, size: side };
+  return { pixels, size: side, tiles: TILES };
 }
 
 /** The stream the sprite uses: @runek/core's own `rng`, re-exported so this module (and its test) has one seeded stream

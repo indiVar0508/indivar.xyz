@@ -95,7 +95,7 @@ export function Effects({ car, particles }: { car: RefObject<CarHandle | null>; 
           continue;
         }
         const strength = Math.min(1, (Math.abs(slip) - threshold) / (wheel < 2 ? 0.3 : 0.2));
-        smokeDebt[wheel] = Math.min(3, smokeDebt[wheel]! + dt * (18 + 30 * strength));
+        smokeDebt[wheel] = Math.min(3, smokeDebt[wheel]! + dt * (12 + 20 * strength));
         // The contact patch: the mount in the body's frame, out to the wheel's reach, less what the suspension has taken up.
         const mount = turn(q, sim.mounts[wheel]!);
         const drop = Math.max(0, sim.reach - compression);
@@ -103,7 +103,7 @@ export function Effects({ car, particles }: { car: RefObject<CarHandle | null>; 
         // The smoke leaves with the wheel: most of the car's own speed, so it trails the car rather than being left behind.
         // Two puffs a frame at most, however fast the slider is: the ring bounds the rest.
         for (let n = 0; n < 2 && smokeDebt[wheel]! >= 1; n++) {
-          particlesNow.smoke(wheel, x, y, z, velocity.x * 0.55, velocity.y * 0.2, velocity.z * 0.55, strength);
+          particlesNow.smoke(wheel, x, y, z, velocity.x * 0.22, velocity.y * 0.1, velocity.z * 0.22, strength);
           smokeDebt[wheel]! -= 1;
         }
       }
@@ -136,8 +136,9 @@ export function Effects({ car, particles }: { car: RefObject<CarHandle | null>; 
         const z = sample.z + sample.nz * SPRAY_OFFSET;
         // Above the stone, not behind it: the water breaks over the outer tetrapods, which stand about half a metre over the
         // tide, so the droplets start over them and are thrown up from there.
-        particlesNow.spray(rank, x, SEA_SURFACE + 0.9, z, sample.nx, sample.nz, strength);
-        particlesNow.spray(rank + 1, x + sample.ax * 1.6, SEA_SURFACE + 0.8, z + sample.az * 1.6, sample.nx, sample.nz, strength * 0.8);
+        // A burst is a score of droplets from one emitter, each with its own throw, so it opens into a plume.
+        const droplets = 16 + Math.round(6 * strength);
+        for (let n = 0; n < droplets; n++) particlesNow.spray(rank, x, SEA_SURFACE + 0.9, z, sample.nx, sample.nz, strength);
       }
     }
 
@@ -162,7 +163,7 @@ export function Effects({ car, particles }: { car: RefObject<CarHandle | null>; 
         exhaustDebt[slot] = 0;
         continue;
       }
-      exhaustDebt[slot] = Math.min(3, exhaustDebt[slot]! + dt * ((bus ? 10 : 5) + (bus ? 16 : 9) * strength));
+      exhaustDebt[slot] = Math.min(3, exhaustDebt[slot]! + dt * ((bus ? 6 : 3) + (bus ? 10 : 5) * strength));
       const mount = EXHAUST_MOUNT[source.model];
       // The mount in the drawn body's own frame (c, s are its yaw's cosine and sine): the tailpipe rides the body.
       const x = source.x + source.c * mount.x + source.s * mount.z;

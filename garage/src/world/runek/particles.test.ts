@@ -93,6 +93,14 @@ describe('the particle field', () => {
     expect(field.drawAlpha[0]!).toBeLessThan(0.4);
   });
 
+  it('turns and carries its tile into the draw arrays', () => {
+    const field = createField([1]);
+    spawnParticle(field, 0, spawnOf({ life: 2, rot: 0.5, spin: 2, tile: 3 }), 0);
+    stepField(field, 0.5);
+    expect(field.drawTurn[0]).toBeCloseTo(0.5 + 2 * 0.5, 5);
+    expect(field.drawTurn[1]).toBe(3);
+  });
+
   it('clears every ring and its head on reset', () => {
     const field = createField([3, 3]);
     spawnParticle(field, 0, spawnOf(), 1);
@@ -117,16 +125,22 @@ describe('the soft sprite', () => {
     expect(a.size).toBe(128);
     expect(Array.from(a.pixels)).toEqual(Array.from(b.pixels));
     const alpha = (image: typeof a, x: number, y: number) => image.pixels[(y * image.size + x) * 4 + 3]!;
-    const centre = alpha(a, 64, 64);
-    expect(centre).toBeGreaterThan(180);
+    // The atlas is 2×2 puffs: the first tile's centre is bright, every tile's corner is clear.
+    const centre = alpha(a, 32, 32);
+    expect(centre).toBeGreaterThan(150);
+    expect(alpha(a, 96, 96)).toBeGreaterThan(150);
     expect(alpha(a, 0, 0)).toBe(0);
     expect(alpha(a, 127, 0)).toBe(0);
+    expect(a.tiles).toBe(2);
+    // The tiles differ from each other (different lattices), so neighbouring puffs are not the same shape.
+    const tileBytes = (image: typeof a, tx: number) => Array.from({ length: 64 }, (_, y) => image.pixels[(y * image.size + tx * 64 + 32) * 4 + 3]!);
+    expect(tileBytes(a, 0)).not.toEqual(tileBytes(a, 1));
     // A different seed is a different body: the noise is real, not a painted disc.
     expect(Array.from(softSprite(128, 8).pixels)).not.toEqual(Array.from(a.pixels));
   });
 
   it('caps the sprite at 256 px a side (runek’s code-drawn texture limit)', () => {
     expect(softSprite(1024, 3).size).toBe(256);
-    expect(softSprite(8, 3).size).toBe(16);
+    expect(softSprite(8, 3).size).toBe(32);
   });
 });
