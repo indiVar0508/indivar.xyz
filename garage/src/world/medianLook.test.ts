@@ -7,7 +7,9 @@ import { describe, expect, it } from 'vitest';
 import { BOUGAINVILLEA, FOLIAGE, KERB_PAINT, KERB_STEP, TREE, colourOf, flowerColour, hash, kerbPaint, treeColours } from './medianLook';
 
 const hex = (colour: number | Color): string => `#${(typeof colour === 'number' ? new Color(colour) : colour).getHexString()}`;
-const NAMES = ['#31532a', '#47752f', '#68933c', '#91ac48'];
+// The palette is read from the look itself (and the planting builders share it), so this test holds its properties, not
+// four literals: S4 replaced the old sunlit `#91ac48` with natural greens and must not lock them to one lime again.
+const NAMES = FOLIAGE.greens.map((green) => hex(green));
 
 /** How much a colour was scaled from `base` (its channels' median ratio), or null if its channels disagree (not `base`). */
 function scale(base: Color, colour: Color): number | null {
@@ -42,19 +44,35 @@ describe('the median’s foliage', () => {
   });
 
   // PE1fix look 1: the bed lost its hierarchy — four greens within a few percent of each other read as one flat dark green.
-  // They now run from a hedge's #31532a to a sunlit #91ac48, a vertex ramp of 0.55 to 1.45, and each planting group keeps
-  // its green for 3-6 m so the bed has rhythm.
-  it('spreads its greens from the hedge’s shade to a sunlit one, with a group’s rhythm', () => {
+  // S4's fix: the hierarchy stays (a hedge's shade to a sunlit top, a vertex ramp wider than 1.5×), but the brightest green
+  // is a leaf green, not the old `#91ac48` lime that a 1.45 crown and a warm cast turned neon under golden-hour light.
+  it('spreads its greens from the hedge’s shade to a sunlit leaf, with a group’s rhythm', () => {
     const luma = (hex: number): number => {
       const colour = new Color(hex);
       return 0.2126 * colour.r + 0.7152 * colour.g + 0.0722 * colour.b;
     };
     const values = FOLIAGE.greens.map(luma).sort((a, b) => a - b);
     console.log(`foliage luminance: ${values.map((v) => v.toFixed(3)).join(', ')} (brightest/darkest ${(values[values.length - 1]! / values[0]!).toFixed(1)}×)`);
-    expect(values[values.length - 1]! / values[0]!, 'the brightest green against the darkest').toBeGreaterThan(2.2);
-    // The vertex ramp the lobes carry: 0.55 under the leaves to 1.45 on an exposed top.
-    expect(FOLIAGE.base).toBeCloseTo(0.55, 6);
-    expect(FOLIAGE.top).toBeCloseTo(1.45, 6);
+    expect(values[values.length - 1]! / values[0]!, 'the brightest green against the darkest').toBeGreaterThan(1.9);
+    // The vertex ramp the lobes carry: under the leaves to an exposed top. Bounded on both ends, so no later "brighter
+    // crown" can bring the lime back through the multiplier.
+    expect(FOLIAGE.base).toBeGreaterThan(0.5);
+    expect(FOLIAGE.base).toBeLessThan(0.7);
+    expect(FOLIAGE.top).toBeGreaterThan(1.05);
+    expect(FOLIAGE.top).toBeLessThanOrEqual(1.25);
+    // A leaf green is green: green leads red, and the yellow-green band (hue 62-88° at this saturation) is where lime lives.
+    for (const [k, green] of FOLIAGE.greens.entries()) {
+      const colour = new Color(green);
+      expect(colour.g, `green ${k}`).toBeGreaterThan(colour.r);
+      expect(colour.g, `green ${k}`).toBeGreaterThan(colour.b * 1.15);
+      // The brightest leaf's crown, ramp and warm cast included, stays under a bleached leaf's luminance — and far under
+      // the old lime's lit crown (0.91 sRGB, a linear 0.57 with the 1.45 multiplier and the warm cast).
+      const crowned = luma(green) * FOLIAGE.top * FOLIAGE.warm[0];
+      expect(crowned, `green ${k}'s lit crown`).toBeLessThan(0.24);
+    }
+    // The warm cast is a tint now, not a yellow wash: at most 10% over the green channel and no more than 10% off blue.
+    expect(FOLIAGE.warm[0]).toBeLessThanOrEqual(1.08);
+    expect(FOLIAGE.warm[2]).toBeGreaterThanOrEqual(0.9);
     // A strip of clusters 1.2 m apart: the runs of one green along it are the planting groups, 3-6 m long.
     const names: string[] = [];
     for (let k = 0; k < 160; k++) names.push(baseOf(NAMES, colourOf({ x: 240, z: -k * 1.2, kind: 1, width: 1.6, length: 1.2 }, k))!);
