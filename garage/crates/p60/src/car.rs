@@ -669,7 +669,12 @@ impl Car {
         if self.handbrake > 0.0 {
             for i in [RL, RR] {
                 let contact = &contacts[i];
-                let tread = contact.forward_speed + HANDBRAKE_SLIP * contact.forward_speed.abs().max(BLEND_SPEED);
+                // A braking slip in the direction of travel, never past stopped: the tread is slower than the ground by
+                // the target's share, and below the blend speed that share would reverse it (−0.18 × 3 m/s is −0.54 m/s
+                // of tread on a standing car), turning the rears backwards and driving the car back. Held at rest, the
+                // lever holds the wheel still; rolling backwards, it slows the reverse instead of speeding it.
+                let ground = contact.forward_speed;
+                let tread = ground.signum() * (ground.abs() + HANDBRAKE_SLIP * ground.abs().max(BLEND_SPEED)).max(0.0);
                 let target = tread / TYRE_RADIUS;
                 // As a torque against the wheel's own inertia (as the ABS solves its brake): `HANDBRAKE / REAR_INERTIA`
                 // is how fast the lever alone can lift a wheel it has pulled past the target, so the bound follows from
@@ -1020,6 +1025,15 @@ mod tests {
         car.engine.drive.wheel = spin;
     }
 
+    /// Settled, then coasting at `speed` (m/s, negative backwards) in neutral, every wheel rolling with the ground.
+    fn coasting(speed: f32) -> (Car, Rig) {
+        let (mut car, mut rig) = settled();
+        rig.speed = speed;
+        car.speed = speed;
+        spin_all(&mut car, speed / TYRE_RADIUS);
+        (car, rig)
+    }
+
     /// Settled, then rolling at `speed` (m/s) in `gear` with the clutch shut.
     fn rolling(speed: f32, gear: usize) -> (Car, Rig) {
         let (mut car, mut rig) = settled();
@@ -1116,6 +1130,31 @@ mod tests {
         // Near the lever's own target (HANDBRAKE_SLIP, −0.18) and nowhere near a lock-up's −1: still a slide the tyre has
         // side grip for. S1's rate-limited hold let the tyre reach −0.9 in the page at 80 km/h; S1b holds it with a torque.
         assert!(worst > -0.6, "the handbrake locked the rears: slip ratio {worst}");
+    }
+
+    #[test]
+    fn the_handbrake_holds_a_standing_car_still_and_brings_a_slow_roll_to_rest() {
+        // A handbrake can only slow a wheel toward stopped: held at a standstill it holds the car, it never turns the
+        // rears backwards and pushes it (the slip target below the blend speed once aimed the tread at −0.54 m/s).
+        let (mut car, mut rig) = settled();
+        let mut fastest = 0.0f32;
+        drive(&mut car, &mut rig, Inputs { handbrake: 1.0, ..AUTO }, 3.0, |_, rig, _| fastest = fastest.max(rig.speed.abs()));
+        assert!(fastest < 0.05, "the lever moved a standing car: {fastest} m/s");
+        // Rolling forward at walking pace, the lever stops it, and it stays stopped: no creep back past zero.
+        let (mut car, mut rig) = coasting(2.0);
+        let mut backwards = 0.0f32;
+        drive(&mut car, &mut rig, Inputs { handbrake: 1.0, ..AUTO }, 4.0, |_, rig, _| backwards = backwards.min(rig.speed));
+        assert!(backwards > -0.05, "the lever drove the car backwards: {backwards} m/s");
+        assert!(rig.speed.abs() < 0.05, "the lever left it rolling at {} m/s", rig.speed);
+    }
+
+    #[test]
+    fn the_handbrake_slows_a_car_rolling_backwards_and_never_speeds_it_up() {
+        let (mut car, mut rig) = coasting(-3.0);
+        let mut fastest = 0.0f32;
+        drive(&mut car, &mut rig, Inputs { handbrake: 1.0, ..AUTO }, 2.0, |_, rig, _| fastest = fastest.max(-rig.speed));
+        assert!(fastest <= 3.0 + 0.01, "the lever sped the reverse up to {fastest} m/s");
+        assert!(rig.speed > -1.0, "the lever barely slowed the reverse: {} m/s", rig.speed);
     }
 
     #[test]
