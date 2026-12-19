@@ -137,3 +137,15 @@ it('keeps the night lit windows, takes its ground floor from the layout, and add
   expect(fragment).toContain('vTrim > 0.25');
   expect(fragment).toContain('vTrim < 0.75 ? 1.08 : 1.0');
 });
+
+it('sets the windows back and tilts the normal by the facade height, with the derivatives taken outside every branch (S5)', () => {
+  const { fragment, decl } = facadeShader;
+  expect(decl).toContain('vec3 reliefNormal(');
+  expect(fragment).toContain('facadeH = -0.09 * win * fadeMid');
+  // The tilt is the body's last statement, after the wall block's closing braces, so its derivatives are uniform.
+  const tilt = fragment.indexOf('normal = reliefNormal(-vViewPosition, normal, vec2(dFdx(facadeH), dFdy(facadeH)), faceDirection);');
+  expect(tilt).toBeGreaterThan(fragment.indexOf('diffuseColor.rgb = wallColor;'));
+  expect(fragment.slice(tilt)).not.toMatch(/\bif\b/);
+  // The weathering's hashed cells became smooth sines and soft stripes: the real hash count stayed within the bound.
+  expect([...fragment.matchAll(/cellHash\(/g)].length).toBeLessThanOrEqual(6);
+});
