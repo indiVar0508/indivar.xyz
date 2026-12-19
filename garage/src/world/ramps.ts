@@ -8,17 +8,20 @@
 // reversal passes through centre at the return rate, quicker than it went on (a countersteer has to be quick); the
 // throttle winds on over THROTTLE and the brake over BRAKE, both quicker off than on is worth having too.
 
-/** Seconds for full travel: steering wound on, steering back to centre (and through it), throttle, brake. */
+/** Seconds for full travel: steering wound on, steering back to centre (and through it), throttle, brake, handbrake. */
 export const STEER_IN = 0.15;
 export const STEER_OUT = 0.1;
 export const THROTTLE = 0.3;
 export const BRAKE = 0.12;
+/** The handbrake is a lever, not a switch: it goes on over a fifth of a second (and comes off as fast), which is what the
+ *  crate's own ramp holds it to as well — here so the keyboard's lever is felt from the first frame. */
+export const HANDBRAKE = 0.2;
 
 /** What a source asks for: the pedals 0-1 and steering -1..1 (+1 left, as the crate takes it). */
-export type Wanted = { throttle: number; brake: number; steer: number };
+export type Wanted = { throttle: number; brake: number; steer: number; handbrake?: number };
 
 /** A ramped source: the values the keyboard gives this step, and the state they move from. */
-export type Ramps = Wanted & {
+export type Ramps = Required<Wanted> & {
   /**
    * Moves toward `wanted` by one step of `dt` seconds, at the rates above, or snaps to it when `enabled` is false (the
    * assists are off). Returns itself, so the same object is the source each step.
@@ -46,16 +49,19 @@ export function createRamps(): Ramps {
     throttle: 0,
     brake: 0,
     steer: 0,
+    handbrake: 0,
     step(dt, wanted, enabled = true) {
       if (!enabled) {
         ramps.throttle = wanted.throttle;
         ramps.brake = wanted.brake;
         ramps.steer = wanted.steer;
+        ramps.handbrake = wanted.handbrake ?? 0;
         return ramps;
       }
       ramps.throttle = approach(ramps.throttle, wanted.throttle, THROTTLE, dt);
       ramps.brake = approach(ramps.brake, wanted.brake, BRAKE, dt);
       ramps.steer = steerTo(ramps.steer, wanted.steer, dt);
+      ramps.handbrake = approach(ramps.handbrake, wanted.handbrake ?? 0, HANDBRAKE, dt);
       return ramps;
     },
   };

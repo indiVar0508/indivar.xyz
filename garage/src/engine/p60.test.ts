@@ -105,8 +105,9 @@ describe('p60.wasm', () => {
     expect(io()[DRIVE_IO.load]).toBeGreaterThan(0);
     io()[DRIVE_IO.steer] = 0;
 
-    // Each wheel's contact and force slots are its own: only the wheel that touches pushes, its spring 60 kN/m × 0.05 m,
-    // and its tyre drags it up to the ground's speed while pushing back against the slide.
+    // Each wheel's contact and force slots are its own: only the wheel that touches pushes, its spring 42 kN/m × 0.05 m
+    // plus what an anti-roll bar moves onto it when its partner is at rest (6 kN/m front, 4 kN/m rear), and its tyre drags
+    // it up to the ground's speed while pushing back against the slide.
     const radius = wasm.p60_constant(P60_CONSTANT.tyreRadius);
     for (let wheel = 0; wheel < 4; wheel++) {
       wasm.drive_init();
@@ -118,7 +119,7 @@ describe('p60.wasm', () => {
       wasm.drive_step(1 / 120);
       for (let w = 0; w < 4; w++) {
         const touching = w === wheel;
-        expect(view[DRIVE_IO.suspension(w)]).toBeCloseTo(touching ? 3000 : 0, 1);
+        expect(view[DRIVE_IO.suspension(w)]).toBeCloseTo(touching ? (wheel < 2 ? 2400 : 2300) : 0, 1);
         expect(Math.sign(view[DRIVE_IO.forward(w)])).toBe(touching ? -1 : 0);
         expect(Math.sign(view[DRIVE_IO.side(w)])).toBe(touching ? -1 : 0);
       }

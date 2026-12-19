@@ -18,7 +18,7 @@
 //!   `compression_speed` how fast it shortens (m/s, positive while compressing).
 //! - Wheels go front left, front right, rear left, rear right. Spins are rad/s, positive rolling forward.
 
-use crate::drivetrain::{overall_ratio, Axle, Drivetrain, AXLE_INERTIA, EFFICIENCY, GEARS, TYRE_RADIUS};
+use crate::drivetrain::{overall_ratio, Axle, Drivetrain, AXLE_INERTIA, EFFICIENCY, GEARS, MASS, TYRE_RADIUS};
 use crate::engine::{Engine, Status, IDLE_RPM, LIMIT_RPM};
 use core::f32::consts::PI;
 
@@ -27,11 +27,26 @@ pub const FR: usize = 1;
 pub const RL: usize = 2;
 pub const RR: usize = 3;
 
-/// Each wheel's suspension: rest length (m), spring rate (N/m), and damping in bump and rebound (N·s/m).
+/// Each wheel's suspension: rest length (m), spring rate (N/m), and damping in bump and rebound (N·s/m). S1 softened the
+/// springs from 60 kN/m and the damping from 4/6 kN·s/m: at 60 kN/m a wheel sank 46 mm under the car's own weight and the
+/// body barely moved, which is what read as "rigid". 42 kN/m leaves 65 mm of sag (a fifth of the rest length) and, with the
+/// damping at a ratio of 0.44/0.57 (from 0.49/0.73), lets the body roll and pitch while still settling in one swing. Each
+/// wheel's force is bounded to `MAX_LOAD` so a wall hit can never make the damper throw the car.
 pub const SUSPENSION_REST: f32 = 0.30;
-const SPRING: f32 = 60_000.0;
-const BUMP: f32 = 4_000.0;
-const REBOUND: f32 = 6_000.0;
+pub const SPRING: f32 = 42_000.0;
+const BUMP: f32 = 3_200.0;
+const REBOUND: f32 = 4_200.0;
+/// How far a spring may compress (m), and the most force one wheel may ever make (N): a bump stop, at 6× the weight one
+/// wheel carries at rest (1.85 m/s² over the wheels). Without it a kerb or a wall handing the damper a metre a second of
+/// compression made 10–20 kN of wheel force in one step, and that is what used to throw the car.
+const TRAVEL: f32 = 0.22;
+const MAX_LOAD: f32 = 6.0 * MASS * 9.81 / 4.0;
+/// The anti-roll bars (N/m of compression difference across an axle): the front carries more of the roll, as a rear-drive
+/// coupé's does, and both exist so the springs could be softened without the body lying over in a corner. At 1 g and a
+/// 0.08 m difference across an axle the front bar moves 1.6 kN from the inner wheel to the outer one, about half the
+/// weight on one wheel — enough to feel the body take a set, not enough to make it stiff again.
+const ANTI_ROLL_FRONT: f32 = 6_000.0;
+const ANTI_ROLL_REAR: f32 = 4_000.0;
 
 /// The tyres: friction, and the slip ratio and slip angle (rad) at which grip peaks.
 pub const MU: f32 = 1.4;
@@ -49,7 +64,21 @@ const REAR_INERTIA: f32 = AXLE_INERTIA / 2.0;
 /// Each wheel's brake torque at full pedal (N·m): enough to lock it without the assists. The handbrake works the rears.
 pub const FRONT_BRAKE: f32 = 3_000.0;
 pub const REAR_BRAKE: f32 = 2_000.0;
-const HANDBRAKE: f32 = 3_000.0;
+/// S1b: the handbrake is a slip-held brake, not a locked one. It holds the rear wheels near `HANDBRAKE_SLIP` (a slip
+/// ratio past the tyres' 0.1 peak, −0.18) with a torque solved against each wheel's own inertia, so the rears step out
+/// and keep enough side grip to steer with, and they roll again the moment the lever is released.
+const HANDBRAKE_SLIP: f32 = -0.18;
+/// The slip band under `HANDBRAKE_SLIP` over which the lever's torque is let go, and the most torque it can ask for
+/// (N·m, near the 2 000 the rear service brake puts in): a handbrake that eases off as the tyre reaches its target,
+/// rather than a fixed torque that locks the wheel and takes the slide away from the driver.
+const HANDBRAKE_BAND: f32 = 0.25;
+const HANDBRAKE: f32 = 1_800.0;
+/// The torque the lever's slip hold is solved against (N·m). The brake above is a brake; this is the hold's authority to
+/// keep the wheel at `HANDBRAKE_SLIP` against what the tyre and the engine's drag put back into it each step — at 1 800
+/// the hold only just beat them at 75 km/h and the outer rear sat at −0.5 of slip instead of −0.18.
+const HANDBRAKE_HOLD: f32 = 6_000.0;
+/// The lever itself ramps in over `HANDBRAKE_SECONDS`, because a key is a switch and a hand is not.
+const HANDBRAKE_SECONDS: f32 = 0.2;
 
 /// The assists (all only with `Inputs::assists` on). Everything they move ramps over at least `0.1 s`, so a step
 /// never changes one by more than a twelfth of its range; the blend lets switching the setting mid-corner fade out.
@@ -80,7 +109,7 @@ const TRACTION_RAMP: f32 = 10.0;
 pub const STABILITY_BRAKE: f32 = 1_200.0;
 const OVERSTEER_MARGIN: f32 = 0.03;
 const OVERSTEER_BAND: f32 = 0.15;
-const STABILITY_SECONDS: f32 = 0.2;
+const STABILITY_SECONDS: f32 = 0.1;
 /// The automatic box holds its gear while the steering asks more than this share of the lock.
 const CORNER_STEER: f32 = 0.3;
 
@@ -99,6 +128,17 @@ const STEER_SECONDS: f32 = 0.1;
 /// run at in a corner, near the peak of their curve, and the lock never goes past the mechanical `LOCK`.
 const ASSIST_AIM: f32 = 2.646;
 const ASSIST_SLIP: f32 = 0.014;
+/// S1c: how much of the cornering aim the assists leave the driver while the handbrake lever is on. The aim above is the
+/// lock a cornering car needs to hold about a g, and at 75 km/h it is 4.2°: a pull with that much lock turned the car 16°
+/// in a second, where a handbrake turn should turn it 30–40°. Twice the aim rotates it 25–30° and keeps the sideslip at
+/// 9°, short of the raw car's lock (13.8° here, which slid it 24° sideways). A lever is the driver asking for a slide, so
+/// the assist backs off; it does not go away (the 0.25 steer the brief uses stays a quarter of a turn).
+const HANDBRAKE_LOCK: f32 = 2.0;
+/// S1c: the slip angle past which the front tyres are sliding rather than gripping. When the driver is steering the way
+/// that straightens that slide, the assists give back the raw car's speed-scheduled lock: half of the assisted aim at
+/// 75 km/h is 2°, which cannot move a front tyre that is already 15° into its curve, so the countersteer had no authority
+/// at all. It applies to nothing else — a corner's wheel is turned into the corner, not against the tyres.
+const STRAIGHTEN: f32 = 1.0;
 
 /// Sub-steps last at most this long (s); a step longer than `MAX_STEP` is cut short.
 const SUBSTEP: f32 = 0.001;
@@ -186,40 +226,100 @@ pub fn slips(forward: f32, side: f32, tread: f32) -> (f32, f32) {
     ((tread - forward) / speed, (side / speed).atan())
 }
 
+/// How much of μ × load a tyre still has once its slip is past the peak, and how far past the peak (in multiples of it)
+/// that fall takes: from 1 at the peak to `FALL_OFF` by `FALL_OFF_SPAN`, flat after. S1's change: a tyre used to be
+/// clipped flat at μ × load, so a locked rear wheel (slip ≈ −1, ten times the peak) kept exactly the grip of a rolling
+/// one and only the geometry of the slide decided what happened — a cliff. A tyre that loses a little grip past the peak
+/// slides progressively, and a handbrake can be steered with.
+const FALL_OFF: f32 = 0.93;
+const FALL_OFF_SPAN: f32 = 2.0;
+
+/// The share of μ × load a tyre holds at `s` times the peak slip: `s` itself up to the peak, then eased down to
+/// `FALL_OFF` by `FALL_OFF_SPAN` times the peak and flat after. Eased (a smoothstep), so the peak keeps a zero slope and
+/// the curve has no corner in it to make a wheel snap.
+fn grip_share(s: f32) -> f32 {
+    if s <= 1.0 {
+        return s;
+    }
+    let t = ((s - 1.0) / FALL_OFF_SPAN).min(1.0);
+    1.0 - (1.0 - FALL_OFF) * t * t * (3.0 - 2.0 * t)
+}
+
+/// `grip_share`'s slope with respect to `s`.
+fn grip_slope(s: f32) -> f32 {
+    if s <= 1.0 {
+        return 1.0;
+    }
+    let t = (s - 1.0) / FALL_OFF_SPAN;
+    if t >= 1.0 {
+        0.0
+    } else {
+        -(1.0 - FALL_OFF) * (6.0 * t * (1.0 - t)) / FALL_OFF_SPAN
+    }
+}
+
 /// A tyre's force (N) along the wheel's forward and side axes at a slip ratio, a slip angle (rad) and a load (N). Each
-/// grows linearly with its slip up to a peak, and the two together are clipped to μ × load. A positive slip ratio (the
-/// tread outrunning the ground) drives forward; the side force pushes back against the slip angle.
+/// grows linearly with its slip up to a peak, falls gently past it (see `grip_share`), and the two together stay inside
+/// μ × load. A positive slip ratio (the tread outrunning the ground) drives forward; the side force pushes back against
+/// the slip angle.
 pub fn tyre_force(slip_ratio: f32, slip_angle: f32, load: f32) -> (f32, f32) {
     if load <= 0.0 {
         return (0.0, 0.0);
     }
     let (x, y) = (slip_ratio / PEAK_SLIP_RATIO, slip_angle / PEAK_SLIP_ANGLE);
-    let grip = MU * load / x.hypot(y).max(1.0);
+    let s = x.hypot(y);
+    let grip = MU * load * grip_share(s) / s.max(1e-6);
     (grip * x, -grip * y)
 }
 
-/// How fast `tyre_force`'s forward force grows with the slip ratio (N per unit of slip ratio).
+/// How fast `tyre_force`'s forward force grows with the slip ratio (N per unit of slip ratio). It is the exact derivative
+/// of the curve above, which the sub-step needs to step a light wheel against a stiff tyre implicitly: past the peak the
+/// force still grows a little with the slip — less, the further past it — instead of standing still.
 fn traction_slope(slip_ratio: f32, slip_angle: f32, load: f32) -> f32 {
     if load <= 0.0 {
         return 0.0;
     }
     let (x, y) = (slip_ratio / PEAK_SLIP_RATIO, slip_angle / PEAK_SLIP_ANGLE);
+    let s = x.hypot(y).max(1e-6);
     let linear = MU * load / PEAK_SLIP_RATIO;
-    let s = x.hypot(y);
-    if s <= 1.0 {
-        linear
-    } else {
-        linear * y * y / (s * s * s)
-    }
+    // d(force_x)/d(x) = share(s)·y²/s³ + (x²/s²)·share'(s), from the quotient rule on share(s)·x/s.
+    let share = grip_share(s);
+    linear * (share * y * y / (s * s * s) + (x * x / (s * s)) * grip_slope(s))
 }
 
-/// The suspension's push on the body (N): its spring, and its damper in bump or rebound. It never pulls.
+/// How fast a tyre's torque on its wheel grows with the wheel's spin (N·m per rad/s) at a slip ratio, a slip angle, a load
+/// and the wheel's forward speed: the term the sub-step adds, times its length, to the wheel's inertia to step the spin
+/// implicitly against a stiff tyre. Only the slope's positive part counts: past the peak the force falls with slip, and a
+/// negative term would shrink the inertia toward nothing (below it at the bump stop's load and a slow wheel), which makes
+/// the spin run away. The falling force itself is still applied, explicitly, through `tyre_force`.
+fn spin_stiffness(slip_ratio: f32, slip_angle: f32, load: f32, forward_speed: f32) -> f32 {
+    let speed = forward_speed.abs().max(BLEND_SPEED);
+    traction_slope(slip_ratio, slip_angle, load).max(0.0) * TYRE_RADIUS * TYRE_RADIUS / speed
+}
+
+/// The suspension's push on the body (N): its spring, and its damper in bump or rebound, with the spring bottomed out at
+/// `TRAVEL` and the whole force held to `MAX_LOAD`. It never pulls.
 fn suspension(contact: &Contact) -> f32 {
     if !contact.hit {
         return 0.0;
     }
+    let compression = contact.compression.clamp(0.0, TRAVEL);
     let damping = if contact.compression_speed > 0.0 { BUMP } else { REBOUND };
-    (SPRING * contact.compression.max(0.0) + damping * contact.compression_speed).max(0.0)
+    (SPRING * compression + damping * contact.compression_speed).clamp(0.0, MAX_LOAD)
+}
+
+
+/// The four wheels' suspension forces (N) with the anti-roll bars' share moved across each axle: the more compressed
+/// wheel of a pair takes more, the other less, never below nothing. The bars are what let the springs be softened without
+/// the body leaning over in a corner, and they load the axle a corner is working, which is where a real bar's load goes.
+fn axle_loads(contacts: &[Contact; 4]) -> [f32; 4] {
+    let mut loads = contacts.map(|contact| suspension(&contact));
+    for (a, b, bar) in [(FL, FR, ANTI_ROLL_FRONT), (RL, RR, ANTI_ROLL_REAR)] {
+        let difference = bar * (contacts[a].compression.min(TRAVEL) - contacts[b].compression.min(TRAVEL));
+        loads[a] = (loads[a] + difference).clamp(0.0, MAX_LOAD);
+        loads[b] = (loads[b] - difference).clamp(0.0, MAX_LOAD);
+    }
+    loads
 }
 
 /// The most the front wheels turn (rad) at a road speed (m/s). With the assists off it is the car as it always was:
@@ -351,13 +451,17 @@ pub struct Car {
     pub wheels: [Wheel; 4],
     /// The front wheels' steering angle (rad), positive toward the chassis' +x.
     pub steer: f32,
+    /// The front tyres' mean slip angle (rad) in the last sub-step: how far the car is sliding under them.
+    slide: f32,
     /// The automatic box is choosing the gears.
     pub auto: bool,
     pub gearbox: AutoBox,
     /// The car's speed over the ground at the rear wheels (m/s, forward positive), as of the last step.
     pub speed: f32,
     brake: f32,
+    /// The lever as the driver holds it (0 to 1) and as it is ramped in (see `HANDBRAKE_SECONDS`).
     handbrake: f32,
+    lever_input: f32,
     lever: i32,
     /// The assists are on, and how much they are blended in (0 with them off, 1 with them on; it ramps either way).
     assists: bool,
@@ -392,11 +496,13 @@ impl Car {
             engine,
             wheels: [Wheel::default(); 4],
             steer: 0.0,
+            slide: 0.0,
             auto: true,
             gearbox: AutoBox::default(),
             speed: 0.0,
             brake: 0.0,
             handbrake: 0.0,
+            lever_input: 0.0,
             lever: 0,
             assists: true,
             blend: 0.0,
@@ -450,7 +556,19 @@ impl Car {
     pub fn prepare(&mut self, dt: f32, inputs: Inputs) {
         let dt = dt.clamp(0.0, MAX_STEP);
         self.assists = inputs.assists;
-        let aim = steering_lock(self.speed, inputs.assists) * inputs.steer.clamp(-1.0, 1.0);
+        let mut lock = steering_lock(self.speed, inputs.assists);
+        // The assists give the lock back to a driver who is straightening a slide (see `STRAIGHTEN`), never to one
+        // winding it on further into the corner. And a handbrake pull is the driver asking for the slide, so the lever
+        // gets the mechanical lock rather than the cornering aim: at 75 km/h the aim is 4°, which turns the car 16° in
+        // a second where a handbrake turn should turn it 30-40°.
+        if inputs.assists {
+            if inputs.handbrake > PEDAL {
+                lock = (lock * HANDBRAKE_LOCK).min(LOCK);
+            } else if self.slide.abs() > STRAIGHTEN * PEAK_SLIP_ANGLE && inputs.steer * self.slide > 0.0 {
+                lock = steering_lock(self.speed, false);
+            }
+        }
+        let aim = lock * inputs.steer.clamp(-1.0, 1.0);
         if inputs.assists {
             self.steer = aim;
         } else {
@@ -478,7 +596,11 @@ impl Car {
         let (go, stop) = if self.auto { self.gearbox.pedals(throttle, brake) } else { (throttle, brake) };
         self.engine.set_pedal(go);
         self.brake = stop;
-        self.handbrake = inputs.handbrake.clamp(0.0, 1.0);
+        // The lever ramps both ways over HANDBRAKE_SECONDS: full torque in one step was what snapped the rear out.
+        let wanted = inputs.handbrake.clamp(0.0, 1.0);
+        self.lever_input = wanted;
+        let most = dt / HANDBRAKE_SECONDS;
+        self.handbrake += (wanted - self.handbrake).clamp(-most, most);
     }
 
     /// Runs a physics step of `dt` seconds on the wheels' contacts, in sub-steps of at most 1 ms, and returns each
@@ -488,7 +610,7 @@ impl Car {
         let n = ((dt / SUBSTEP).ceil() as usize).max(1);
         let h = dt / n as f32;
         self.speed = 0.5 * (contacts[RL].forward_speed + contacts[RR].forward_speed);
-        let loads = contacts.map(|contact| suspension(&contact));
+        let loads = axle_loads(contacts);
         let mut forces = loads.map(|load| Force { suspension: load, forward: 0.0, side: 0.0 });
         for _ in 0..n {
             for (force, (forward, side)) in forces.iter_mut().zip(self.substep(h, contacts, &loads)) {
@@ -512,10 +634,10 @@ impl Car {
             let (r, a) = slips(contact.forward_speed, contact.side_speed, wheel.spin * TYRE_RADIUS);
             angle[i] = a;
             tyres[i] = tyre_force(r, a, load);
-            let speed = contact.forward_speed.abs().max(BLEND_SPEED);
-            stiffness[i] = traction_slope(r, a, load) * TYRE_RADIUS * TYRE_RADIUS / speed;
+            stiffness[i] = spin_stiffness(r, a, load, contact.forward_speed);
             wheel.slip = if load > 0.0 { r } else { 0.0 };
         }
+        self.slide = 0.5 * (angle[FL] + angle[FR]);
         self.assist(h, contacts, loads, &angle, &tyres);
         // The torque the brakes and rolling resistance put against each wheel's spin (N·m). The service brake is the
         // raw pedal blended with ABS's own torque; the handbrake is separate, so ABS never touches it, and the
@@ -524,8 +646,15 @@ impl Car {
         let brakes = self.brake_torque();
         let stability = self.stability_torque();
         for i in 0..4 {
-            let handbrake = if i < RL { 0.0 } else { HANDBRAKE * self.handbrake };
-            friction[i] = brakes[i] + stability[i] + handbrake + ROLLING_RESISTANCE * loads[i] * TYRE_RADIUS;
+            // The handbrake's own torque, eased off as the rear tyre reaches the slip the lever holds (below). It is not
+            // in the ABS's path, so the assist never takes it away.
+            let lever = if i < RL {
+                0.0
+            } else {
+                let held = ((self.wheels[i].slip - (HANDBRAKE_SLIP - HANDBRAKE_BAND)) / HANDBRAKE_BAND).clamp(0.0, 1.0);
+                HANDBRAKE * self.handbrake * held
+            };
+            friction[i] = brakes[i] + stability[i] + lever + ROLLING_RESISTANCE * loads[i] * TYRE_RADIUS;
         }
         for i in [FL, FR] {
             let inertia = FRONT_INERTIA + h * stiffness[i];
@@ -533,6 +662,28 @@ impl Car {
             wheel.spin = brake(wheel.spin - h * TYRE_RADIUS * tyres[i].0 / inertia, h * friction[i] / inertia);
         }
         self.rear_axle(h, &tyres, &stiffness, &friction);
+        // The handbrake, after the axle has moved: it may only slow a rear wheel, and only as far as the slip target, so
+        // the tyre never sits at a lock-up's −1 slip and the rear keeps the side grip that makes the slide steerable.
+        // The hold is a torque solved against the wheel's own inertia, as the ABS solves its brake, and capped by what the
+        // lever can put in — a rate was what let the tyre win at 80 km/h and reach −0.9 of slip.
+        if self.handbrake > 0.0 {
+            for i in [RL, RR] {
+                let contact = &contacts[i];
+                let tread = contact.forward_speed + HANDBRAKE_SLIP * contact.forward_speed.abs().max(BLEND_SPEED);
+                let target = tread / TYRE_RADIUS;
+                // As a torque against the wheel's own inertia (as the ABS solves its brake): `HANDBRAKE / REAR_INERTIA`
+                // is how fast the lever alone can lift a wheel it has pulled past the target, so the bound follows from
+                // the lever's torque instead of standing on its own, and the tyre's stiffness — what the lever has to
+                // fight, not inertia it has to move — no longer makes the lever a suggestion at speed.
+                let most = HANDBRAKE_HOLD / REAR_INERTIA * self.handbrake * h;
+                let wheel = &mut self.wheels[i];
+                wheel.spin += (target - wheel.spin).clamp(-most, most);
+            }
+            // The lever brakes the axle, and the axle is what the drivetrain turns and the engine drags: leaving
+            // `drive.wheel` where the engine left it let engine braking undo the hold every sub-step, which is how the
+            // rear sat at −0.5 of slip while the lever was asking for −0.18.
+            self.engine.drive.wheel = 0.5 * (self.wheels[RL].spin + self.wheels[RR].spin);
+        }
         tyres
     }
 
@@ -586,7 +737,7 @@ impl Car {
         let rear = 0.5 * (angle[RL] + angle[RR]);
         let oversteer = self.assists
             && self.stability_assist
-            && self.handbrake < PEDAL
+            && self.lever_input < PEDAL
             && contacts[RL].hit
             && contacts[RR].hit
             && rear.abs() > PEAK_SLIP_ANGLE
@@ -629,7 +780,9 @@ impl Car {
             load += (friction[RL] + friction[RR]) * self.engine.drive.wheel.signum();
         }
         let inertia = AXLE_INERTIA + h * (stiffness[RL] + stiffness[RR]);
-        self.engine.drive_scale = self.traction_scale();
+        // The handbrake takes the drive away with it: a locked rear axle can't be driven, and the lever's own slip hold is
+        // what decides the rear wheels' speed until it is let go.
+        self.engine.drive_scale = self.traction_scale() * (1.0 - self.handbrake);
         self.engine.step_road(h, Axle { inertia, load });
         let drive = &mut self.engine.drive;
         let carrier = drive.clutch * drive.ratio() * EFFICIENCY;
@@ -670,28 +823,75 @@ mod tests {
     }
 
     #[test]
-    fn the_force_grows_then_saturates_at_mu_times_the_load() {
+    fn the_force_grows_to_mu_times_the_load_then_falls_gently_away() {
         let load = 3000.0;
         let grip = MU * load;
-        let (mut traction, mut cornering) = (0.0, 0.0);
-        for k in 0..=100 {
+        // Up to the peak the curve is the linear one it always was, in both directions.
+        for k in 0..=10 {
             let slip = 0.01 * k as f32;
             let (forward, side) = tyre_force(slip, 0.0, load);
             assert_eq!(side, 0.0);
-            assert!(forward >= traction, "grows: {forward} after {traction}");
-            let linear = (grip * slip / PEAK_SLIP_RATIO).min(grip);
-            assert!((forward - linear).abs() < 0.01, "{forward} N at slip ratio {slip}");
-            traction = forward;
-            let (forward, side) = tyre_force(0.0, slip, load);
-            assert_eq!(forward, 0.0);
-            assert!(-side >= cornering, "grows: {side} after {cornering}");
-            let linear = (grip * slip / PEAK_SLIP_ANGLE).min(grip);
-            assert!((-side - linear).abs() < 0.01, "{side} N at slip angle {slip}");
-            cornering = -side;
+            assert!((forward - grip * slip / PEAK_SLIP_RATIO).abs() < 0.01, "{forward} N at slip ratio {slip}");
+            let (_, side) = tyre_force(0.0, slip, load);
+            assert!((-side - grip * slip / PEAK_SLIP_ANGLE).abs() < 0.01, "{side} N at slip angle {slip}");
         }
-        assert!((traction - grip).abs() < 0.01 && (cornering - grip).abs() < 0.01, "{traction}, {cornering} of {grip}");
-        assert_eq!(tyre_force(-0.5, 0.0, load).0, -grip, "a locked wheel brakes at the limit");
+        assert!(((tyre_force(PEAK_SLIP_RATIO, 0.0, load).0 - grip).abs() < 0.01), "the peak is μ × load");
+        assert!(((tyre_force(0.0, PEAK_SLIP_ANGLE, load).1 + grip).abs() < 0.01), "the peak is μ × load");
+        // Past it, a gentle fall-off: still most of the grip at twice the peak, FALL_OFF of it at three times, and flat
+        // after that. The old curve was clipped flat at μ × load, which is the cliff S1 removed.
+        let at = |multiple: f32| -tyre_force(0.0, multiple * PEAK_SLIP_ANGLE, load).1 / grip;
+        assert!(at(2.0) > 0.9 && at(2.0) < 1.0, "{:.3} of the grip at twice the peak", at(2.0));
+        assert!((at(3.0) - FALL_OFF).abs() < 1e-3, "{:.3} at three times the peak", at(3.0));
+        assert!((at(8.0) - FALL_OFF).abs() < 1e-3, "{:.3} far past the peak", at(8.0));
+        assert!(at(1.0) > at(2.0) && at(2.0) > at(3.0) && at(3.0) >= at(8.0), "the fall is monotone");
+        // It falls, but never off a cliff: a locked rear wheel keeps FALL_OFF of its grip instead of the whole of it.
+        assert!((tyre_force(-1.0, 0.0, load).0 / grip + FALL_OFF).abs() < 1e-3, "a locked wheel still brakes");
         assert_eq!(tyre_force(0.5, 0.3, 0.0), (0.0, 0.0), "no load, no grip");
+    }
+
+    #[test]
+    fn the_fall_off_is_continuous_and_its_slope_is_the_curve_s_own() {
+        // No step anywhere in the curve: two neighbouring slips never move the force by more than the slope allows.
+        let load = 3000.0;
+        let mut last: Option<f32> = None;
+        for k in 0..=6000 {
+            let ratio = 0.001 * k as f32;
+            let (forward, _) = tyre_force(ratio, 0.02, load);
+            assert!(forward.is_finite());
+            if let Some(before) = last {
+                assert!((forward - before).abs() < 45.0, "a jump at slip ratio {ratio}");
+            }
+            last = Some(forward);
+        }
+        // `traction_slope` is the derivative the sub-step integrates with, so it must match a numerical difference.
+        for ratio in [-0.3, -0.2, -0.12, -0.05, 0.0, 0.05, 0.1, 0.15, 0.2] {
+            // A step wide enough that 32-bit rounding in a force of a few kN doesn't swamp the difference.
+            let d = 5e-4;
+            let measured = (tyre_force(ratio + d, 0.03, load).0 - tyre_force(ratio - d, 0.03, load).0) / (2.0 * d);
+            let slope = traction_slope(ratio, 0.03, load);
+            assert!((measured - slope).abs() < 0.05 * measured.abs().max(1.0), "at {ratio}: {measured} vs {slope}");
+        }
+    }
+
+    #[test]
+    fn the_implicit_wheel_step_never_meets_a_negative_inertia() {
+        // Past the peak the tyre's force falls with slip, so its slope is negative; the sub-step adds h × the slope to
+        // a wheel's inertia, and a negative sum would make the spin run away. Swept over every load up to the bump stop's
+        // bound, the slowest speeds and slips well past the peak, the lightest wheel must keep a positive inertia.
+        for load in [500.0, 2750.0, 8000.0, MAX_LOAD] {
+            for speed in [0.0, 1.0, BLEND_SPEED, 6.0, 20.0] {
+                for k in -60..=60 {
+                    let ratio = 0.01 * k as f32;
+                    for angle in [0.0, 0.05, 0.2, 0.5] {
+                        let stiffness = spin_stiffness(ratio, angle, load, speed);
+                        assert!(stiffness.is_finite());
+                        assert!(FRONT_INERTIA + SUBSTEP * stiffness > 0.5 * FRONT_INERTIA,
+                            "inertia {} at load {load}, speed {speed}, slip {ratio}, angle {angle}",
+                            FRONT_INERTIA + SUBSTEP * stiffness);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -899,14 +1099,42 @@ mod tests {
     }
 
     #[test]
-    fn the_handbrake_still_locks_the_rears_with_the_assists_on() {
+    fn the_handbrake_holds_the_rears_at_a_slip_they_can_still_steer_with() {
         let (mut car, mut rig) = rolling(60.0 / 3.6, 3);
-        let mut rear = 0.0f32;
+        let mut worst = 0.0f32;
+        let mut checked = false;
         drive(&mut car, &mut rig, Inputs { handbrake: 1.0, ..AUTO }, 0.6, |car, _, _| {
-            rear = rear.min(car.wheels[RL].slip.min(car.wheels[RR].slip));
+            // Not a lock-up: the tyre sits near the handbrake's own slip target, past its peak but holding grip. The last
+            // tenth of a second is where it settles.
+            if car.handbrake > 0.9 && car.speed > 5.0 {
+                checked = true;
+                worst = worst.min(car.wheels[RL].slip.min(car.wheels[RR].slip));
+            }
         });
-        assert!(rear < -0.8, "the handbrake locked the rears: slip ratio {rear}");
+        assert!(checked, "the car was still moving");
+        assert!(worst < -0.16, "the handbrake barely slowed the rears: slip ratio {worst}");
+        // Near the lever's own target (HANDBRAKE_SLIP, −0.18) and nowhere near a lock-up's −1: still a slide the tyre has
+        // side grip for. S1's rate-limited hold let the tyre reach −0.9 in the page at 80 km/h; S1b holds it with a torque.
+        assert!(worst > -0.6, "the handbrake locked the rears: slip ratio {worst}");
     }
+
+    #[test]
+    fn the_handbrake_ramps_in_and_lets_go_over_a_fifth_of_a_second() {
+        let (mut car, mut rig) = rolling(60.0 / 3.6, 3);
+        let mut seen = 0.0f32;
+        // One step at the lever: a switch pressed is not a handbrake pulled, so it moves by no more than a step's share.
+        drive(&mut car, &mut rig, Inputs { handbrake: 1.0, ..AUTO }, 1.0 / HZ, |car, _, _| seen = car.handbrake);
+        assert!(seen > 0.0 && seen < 0.1, "one step took the lever to {seen}");
+        // It is all the way on inside a fifth of a second (plus a step).
+        drive(&mut car, &mut rig, Inputs { handbrake: 1.0, ..AUTO }, HANDBRAKE_SECONDS, |car, _, _| seen = car.handbrake);
+        assert!(seen > 0.99, "the lever reached {seen} after {HANDBRAKE_SECONDS} s");
+        // And it comes off the same way: released, it is still partly on one step later, and off within the same time.
+        drive(&mut car, &mut rig, AUTO, 1.0 / HZ, |car, _, _| seen = car.handbrake);
+        assert!(seen > 0.9, "the lever fell to {seen} in one step");
+        drive(&mut car, &mut rig, AUTO, HANDBRAKE_SECONDS, |car, _, _| seen = car.handbrake);
+        assert!(seen < 0.01, "the lever was still {seen} after the release had its time");
+    }
+
 
     #[test]
     fn traction_control_holds_the_rear_slip_from_a_roll() {
@@ -1068,9 +1296,17 @@ mod tests {
                 assert!(force.suspension > 0.0);
                 assert!(force.forward.hypot(force.side) <= limit * 1.0001, "wheel {i} at {angle} rad: {force:?}");
                 assert!(force.side <= 0.0, "wheel {i} pushes back against the slide: {force:?}");
-                assert!(-force.side >= last[i] - 1e-3 * limit, "wheel {i} grows with the slip angle");
-                if angle > 2.0 * PEAK_SLIP_ANGLE {
-                    assert!(-force.side > 0.98 * limit, "wheel {i} saturates at {angle} rad: {force:?}");
+                // It grows to the peak and then eases down: never up again past it, and never by a step.
+                if angle <= PEAK_SLIP_ANGLE {
+                    assert!(-force.side >= last[i] - 1e-3 * limit, "wheel {i} grows with the slip angle");
+                } else if angle > 1.5 * PEAK_SLIP_ANGLE {
+                    // Past the peak and past the shoulder: it comes down, gently and never back up.
+                    assert!(-force.side <= last[i] + 1e-3 * limit, "wheel {i} falls away past the peak");
+                }
+                // Past the peak it comes down gently, never up: the tyre holds most of the load's grip even sliding.
+                if angle > 3.0 * PEAK_SLIP_ANGLE {
+                    assert!(-force.side > FALL_OFF * 0.98 * limit, "wheel {i} keeps its sliding grip at {angle} rad: {force:?}");
+                    assert!(-force.side < limit, "wheel {i} past the peak at {angle} rad: {force:?}");
                 }
                 last[i] = -force.side;
             }

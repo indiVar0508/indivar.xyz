@@ -28,7 +28,7 @@ export const GRAVITY = 9.81;
 /** Each suspension's spring rate (N/m) and the car's aerodynamic drag (N per (m/s)²), as the crate has them (car.rs
  *  SPRING, drivetrain.rs DRAG). The crate applies no drag on the road; rolling resistance it does apply, inside the
  *  tyres (0.015 × each tyre's load against its wheel's spin), so none is added here. */
-export const SPRING = 60_000;
+export const SPRING = 42_000;
 export const DRAG = 0.48;
 /** The assists' downforce (N per (m/s)²), and the shares of it at the front and rear axles: applied as body forces at
  *  the axles, so the springs carry the extra load and the tyres get no extra grip from it. */
@@ -37,6 +37,37 @@ export const DOWNFORCE_FRONT = 0.4;
 /** How long the downforce takes to ramp fully in or out when the assists are switched (s): about a fifth of a second,
  *  so it never changes by more than a twelfth of its value in one 1/120 s step. */
 export const DOWNFORCE_SECONDS = 0.2;
+/**
+ * The car may slide, spin and be shoved; it may not cartwheel off a wall. Past `rate` rad/s of roll or pitch the body gets
+ * a restoring torque that grows with the excess, up to `most` N·m — a bound, not a stop: nothing is zeroed and nothing is
+ * moved. A wall hit at 80 km/h handed the body 2–3.5 rad/s of roll before this existed; 2.0 rad/s is about where a car
+ * that has climbed a kerb and come down again stops looking like a car.
+ */
+export const CARTWHEEL = { rate: 2.0, gain: 2_500, most: 12_000 } as const;
+/**
+ * S1b: a wall hit is mostly YAW, which CARTWHEEL does not touch — at 100 km/h the car met the sea wall at 144 °/s and took
+ * 2.3 s to stop turning. A step that loses `lost` m/s in one step is a hit (the hardest braking is about 1 g); for `seconds`
+ * after it the same kind of bound applies about the car's own up axis, at `rate` rad/s (92 °/s, well above a handbrake's
+ * 70 and a corner's 35), so a hit is a shove the driver can gather up instead of a spin. It grows with `gain` and stops at
+ * `most`; nothing is zeroed and the body is never moved.
+ */
+export const IMPACT = { lost: 3.0, seconds: 0.6, rate: 1.6, gain: 20_000, most: 30_000 } as const;
+/** Each body's last step and the hit it is still recovering from (a body outlives a page, and a test makes many). */
+const impacts = new WeakMap<object, { speed: number; until: number }>();
+/**
+ * S1c: the bound on a slide the handbrake started. Once the lever is let go, the car's own rear tyres were not enough to
+ * stop the yaw a handbrake pull had built: at 75 km/h the pull left it rotating at 78 °/s and sliding at 15°, and the
+ * tyres' restoring moment (about 6 kN·m, at the limit of the rear's grip) took half a second to overcome the front's, so
+ * the car went 90° round on its own before the driver could catch it. So the assists, once the lever is off and the car is
+ * sliding, damp the yaw about `rate` rad/s (5 °/s) with a moment that grows with the excess — ramped in, bounded, never
+ * applied while the lever is held (the pull itself must turn the car) and never to a car that is not sliding (a normal
+ * corner's sideslip is 6° at most; `beta` is 7°). This is the same kind of bound as CARTWHEEL and IMPACT: nothing is
+ * zeroed and the body is never moved.
+ */
+export const SLIDE = { rate: 0.08, gain: 34_000, most: 18_000, seconds: 0.12, beta: 0.12, speed: 4 } as const;
+/** Each body's slide-damping moment now, which eases toward the one it wants (see `SLIDE`). */
+const slides = new WeakMap<object, { applied: number }>();
+
 /** Where the body's origin stands at rest: the ground under its tyres, as in the model. */
 export const REST_HEIGHT = 0;
 
@@ -69,6 +100,8 @@ export interface CarBody {
   resetTorques(wakeUp: boolean): void;
   addForce(force: Vector, wakeUp: boolean): void;
   addForceAtPoint(force: Vector, point: Vector, wakeUp: boolean): void;
+  addTorque(torque: Vector, wakeUp: boolean): void;
+  angvel(): Vector;
   setTranslation(translation: Vector, wakeUp: boolean): void;
   setRotation(rotation: Rotation, wakeUp: boolean): void;
   setLinvel(velocity: Vector, wakeUp: boolean): void;
@@ -103,6 +136,9 @@ export type CarSim = {
   inertia: Vec3;
   /** Each wheel's mount in the body's frame: where its ray starts, straight above its contact. */
   mounts: Vec3[];
+  /** How far the rear axle sits behind the centre of mass (m, along the car's own z): Rapier's linvel is the centre of
+   *  mass's velocity, and the slide bound reads the rear axle's sideslip from it. */
+  rearAxle: number;
   /** How far each wheel's ray reaches (m): the suspension's rest length and the tyre's radius. */
   reach: number;
   /** How far each spring is compressed with the car at rest (m). */
@@ -131,6 +167,7 @@ export function createCarSim(wasm: P60Exports, wheels: readonly Vec3[]): CarSim 
     mass,
     inertia: [(mass * (h * h + l * l)) / 12, (mass * (w * w + l * l)) / 12, (mass * (w * w + h * h)) / 12],
     mounts: wheels.map(([x, , z], i) => [x, reach - sag[i]!, z]),
+    rearAxle: CHASSIS.centre[2] + CHASSIS.centreOfMass[2] - rear,
     reach,
     sag,
     wheels: wheels.map(() => ({ steer: 0, spin: 0, lift: 0 })),
@@ -153,6 +190,13 @@ export function chassisMass(sim: CarSim) {
   return { mass: sim.mass, centerOfMass: { x: cx, y: cy, z: cz }, principalAngularInertia: { x: ix, y: iy, z: iz }, angularInertiaLocalFrame: { x: 0, y: 0, z: 0, w: 1 } };
 }
 
+/**
+ * A scripted driver for the QA probes (SDD/scripts/handling-probe.mjs): while it is set, its pedals, steering and
+ * handbrake are written every step in place of the driver's, so a probe can step one input exactly and repeat the same
+ * manoeuvre on two builds. The world never sets it; `?qa` exposes it as `garageWorld.driveTest`.
+ */
+export const scripted: { inputs: { throttle: number; brake: number; steer: number; handbrake: number } | null } = { inputs: null };
+
 /** The array the page shares with its car (DRIVE_IO's layout): write the inputs here before a step. */
 export function driveIo(sim: CarSim): Float32Array {
   return new Float32Array(sim.wasm.memory.buffer, sim.wasm.drive_io(), DRIVE_IO.length);
@@ -174,8 +218,14 @@ const vector = ([x, y, z]: Vec3): Vector => ({ x, y, z });
  */
 export function stepCar(sim: CarSim, world: CarWorld, body: CarBody, dt: number): void {
   const { wasm } = sim;
-  wasm.drive_prepare(dt);
   const io = driveIo(sim);
+  if (scripted.inputs) {
+    io[DRIVE_IO.throttle] = scripted.inputs.throttle;
+    io[DRIVE_IO.brake] = scripted.inputs.brake;
+    io[DRIVE_IO.steer] = scripted.inputs.steer;
+    io[DRIVE_IO.handbrake] = scripted.inputs.handbrake;
+  }
+  wasm.drive_prepare(dt);
   const steer = io[DRIVE_IO.steerAngle]!;
   const at = tuple(body.translation());
   const q = body.rotation();
@@ -216,7 +266,39 @@ export function stepCar(sim: CarSim, world: CarWorld, body: CarBody, dt: number)
     wheel.lift = io[DRIVE_IO.compression(i)]! - sim.sag[i]!;
   });
   const speed = Math.hypot(...velocity);
+  const memory = impacts.get(body) ?? { speed, until: 0 };
+  if (memory.speed - speed > IMPACT.lost) memory.until = IMPACT.seconds;
+  memory.speed = speed;
+  memory.until = Math.max(0, memory.until - dt);
+  impacts.set(body, memory);
   body.addForce(vector(scale(velocity, -DRAG * speed)), true);
+  // The bound on tumbling (CARTWHEEL): a torque against any roll or pitch rate past the limit, about the car's own axes.
+  const spin = tuple(body.angvel());
+  for (const [rate, axis] of [[dot(spin, ahead), ahead], [dot(spin, left), left]] as const) {
+    const excess = Math.abs(rate) - CARTWHEEL.rate;
+    if (excess > 0) body.addTorque(vector(scale(axis, -Math.sign(rate) * Math.min(excess * CARTWHEEL.gain, CARTWHEEL.most))), true);
+  }
+  // The bound on an impact's yaw kick (IMPACT): the same torque, about the car's up axis, for a moment after a hit.
+  if (memory.until > 0) {
+    const rate = dot(spin, up);
+    const excess = Math.abs(rate) - IMPACT.rate;
+    if (excess > 0) body.addTorque(vector(scale(up, -Math.sign(rate) * Math.min(excess * IMPACT.gain, IMPACT.most))), true);
+  }
+  // The bound on a slide's yaw (SLIDE): a moment against the yaw rate once the lever is off, eased in and out.
+  const slide = slides.get(body) ?? { applied: 0 };
+  const yaw = dot(spin, up);
+  // Sliding is read at the REAR AXLE, not the body's centre: in a tight, grippy turn the centre's sideslip is the turn's
+  // own geometry (10°+ at full lock and walking pace) while the rear axle barely slips, and a bound that read the centre
+  // damped U-turns to half their yaw rate. In a slide the rear axle is what swings out. Its velocity is the body's plus
+  // the yaw's sweep of the axle's offset behind the origin (sim.rearAxle, m along the car's own z).
+  const rearSweep = yaw * sim.rearAxle;
+  const beta = Math.atan2(dot(left, velocity) - rearSweep, dot(ahead, velocity));
+  const sliding = io[DRIVE_IO.assists]! > 0 && io[DRIVE_IO.handbrake]! < 0.05 && speed > SLIDE.speed && Math.abs(beta) > SLIDE.beta;
+  const want = sliding && Math.abs(yaw) > SLIDE.rate ? Math.min(SLIDE.most, (Math.abs(yaw) - SLIDE.rate) * SLIDE.gain) : 0;
+  const most = (SLIDE.most * dt) / SLIDE.seconds;
+  slide.applied += Math.max(-most, Math.min(most, want - slide.applied));
+  slides.set(body, slide);
+  if (slide.applied > 0) body.addTorque(vector(scale(up, -Math.sign(yaw) * slide.applied)), true);
   // The assists' downforce at the axles: the springs take it, so it is load rather than a grip multiplier. It ramps in
   // and out with the setting, so switching the assists can't drop 500 N on the body in one step.
   const wantDownforce = io[DRIVE_IO.assists] ? 1 : 0;

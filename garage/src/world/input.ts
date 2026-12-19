@@ -16,7 +16,7 @@ import type { Ramps } from './ramps';
 
 /** What the car takes each step (drive_io slots 0-4; `auto`, slot 5, is the settings' gearbox choice, and `assists`,
  *  slot 6, which the drive world writes each step too). */
-export type Inputs = { throttle: number; brake: number; steer: number; handbrake: 0 | 1; shift: -1 | 0 | 1 };
+export type Inputs = { throttle: number; brake: number; steer: number; handbrake: number; shift: -1 | 0 | 1 };
 
 /** Things the player asks for that are not driving: the UI acts on them once each. */
 export type Action = 'camera' | 'reset' | 'settings';
@@ -27,8 +27,8 @@ const stamp = () => ++ticks;
 
 /** What a source holds: pedals 0-1, steering -1..1 (+1 left), handbrake, the shift pulse not yet taken, and when the
  *  steering last changed. */
-type Source = { throttle: number; brake: number; steer: number; handbrake: boolean; shift: -1 | 0 | 1; steerAt: number };
-const empty = (): Source => ({ throttle: 0, brake: 0, steer: 0, handbrake: false, shift: 0, steerAt: 0 });
+type Source = { throttle: number; brake: number; steer: number; handbrake: number; shift: -1 | 0 | 1; steerAt: number };
+const empty = (): Source => ({ throttle: 0, brake: 0, steer: 0, handbrake: 0, shift: 0, steerAt: 0 });
 
 // Keyboard ------------------------------------------------------------------------------------------------------
 
@@ -60,7 +60,7 @@ export function createKeys(target: EventTarget): { state: KeyState; dispose(): v
     const { held } = state;
     state.throttle = any(held, THROTTLE) ? 1 : 0;
     state.brake = any(held, BRAKE) ? 1 : 0;
-    state.handbrake = held.has(' ');
+    state.handbrake = held.has(' ') ? 1 : 0;
     const [left, right] = [any(held, LEFT), any(held, RIGHT)];
     const steer = left && right ? state.lastSteer : left ? 1 : right ? -1 : 0;
     if (steer !== state.steer) state.steerAt = stamp();
@@ -119,7 +119,7 @@ export function rampKeys(keys: KeyState, ramps: Ramps, into: Source, dt: number,
   into.throttle = ramped.throttle;
   into.brake = ramped.brake;
   into.steer = ramped.steer;
-  into.handbrake = keys.handbrake;
+  into.handbrake = ramped.handbrake;
   into.steerAt = keys.steerAt;
   into.shift = keys.shift;
   keys.shift = 0;
@@ -161,7 +161,7 @@ export function createPad(): PadReader {
     const pressed = (i: number) => pad.buttons[i]?.pressed ?? false;
     state.throttle = value(RIGHT_TRIGGER);
     state.brake = value(LEFT_TRIGGER);
-    state.handbrake = pressed(A);
+    state.handbrake = pressed(A) ? 1 : 0;
     const steer = -stick(pad.axes[0] ?? 0) || 0;
     if (steer !== state.steer) state.steerAt = stamp();
     state.steer = steer;
@@ -193,7 +193,7 @@ function settle(touch: TouchState): void {
   const best = (control: TouchControl) => Math.max(0, ...[...touch.pointers.values()].filter((p) => p.control === control).map((p) => p.value));
   touch.throttle = best('throttle');
   touch.brake = best('brake');
-  touch.handbrake = best('handbrake') > 0;
+  touch.handbrake = best('handbrake') > 0 ? 1 : 0;
 }
 
 /** A pointer lands on a control, at `value`: a pedal's 0-1 by how far up it the thumb is, a slider's -1..1 (+1 left). */
@@ -241,7 +241,7 @@ export function mergeInputs(keys: Source, pad: PadState | null, touch: TouchStat
     brake: Math.max(...sources.map((s) => s.brake)),
     // A source at centre has let go, which is not a move: it takes the steering only when every source is at centre.
     steer: sources.filter((s) => s.steer !== 0).reduce((last, s) => (s.steerAt > last.steerAt ? s : last), { steer: 0, steerAt: -1 }).steer,
-    handbrake: sources.some((s) => s.handbrake) ? 1 : 0,
+    handbrake: Math.max(...sources.map((s) => s.handbrake)),
     shift,
   };
 }

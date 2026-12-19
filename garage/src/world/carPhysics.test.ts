@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { DRIVE_IO, P60_CONSTANT } from '../engine/p60';
 import type { Area } from './format';
 import { CHASSIS, createCarSim, driveIo, fixedSteps, MAX_STEPS, resetCar, REST_HEIGHT, restartEngine, spawnCar, SPRING, STEP } from './carPhysics';
+import * as RAPIER from '@dimforge/rapier3d/rapier.js';
 import { axes, dot, MARKERS, rig } from './testRig';
 
 describe('the fixed step', () => {
@@ -30,10 +31,32 @@ describe('the car on its wheels', () => {
   it("uses the crate's spring rate for its rest height", async () => {
     const { sim, io } = await rig();
     const view = io();
-    view[DRIVE_IO.hit(0)] = 1;
-    view[DRIVE_IO.compression(0)] = 0.1;
+    // All four wheels alike, so the anti-roll bars have nothing to move across either axle: this is the spring alone.
+    for (let wheel = 0; wheel < 4; wheel++) {
+      view[DRIVE_IO.hit(wheel)] = 1;
+      view[DRIVE_IO.compression(wheel)] = 0.1;
+    }
     sim.wasm.drive_step(STEP);
     expect(view[DRIVE_IO.suspension(0)]).toBeCloseTo(SPRING * 0.1, 0);
+  });
+
+  it('moves load across an axle with its anti-roll bars, and never makes a wheel push down', async () => {
+    const { sim, io } = await rig();
+    const view = io();
+    // Left front compressed 5 cm more than right front: the bar loads the left wheel and takes the same off the right.
+    for (const [wheel, compression] of [[0, 0.1], [1, 0.05], [2, 0.075], [3, 0.075]] as const) {
+      view[DRIVE_IO.hit(wheel)] = 1;
+      view[DRIVE_IO.compression(wheel)] = compression;
+    }
+    sim.wasm.drive_step(STEP);
+    const [left, right] = [view[DRIVE_IO.suspension(0)]!, view[DRIVE_IO.suspension(1)]!];
+    expect(left).toBeGreaterThan(right);
+    expect(left + right).toBeCloseTo(SPRING * 0.15, 0);
+    // A bar can unload a wheel completely, but a tyre can never pull the car down: the force stops at nothing.
+    view[DRIVE_IO.compression(0)] = 0.0;
+    view[DRIVE_IO.compression(1)] = 0.2;
+    sim.wasm.drive_step(STEP);
+    expect(view[DRIVE_IO.suspension(1)]).toBeGreaterThanOrEqual(0);
   });
 
   it('settles at rest height within 2 s of being dropped, level and still', async () => {
@@ -234,5 +257,40 @@ describe('placing the car', () => {
     run(1);
     expect(body.translation().y).toBeCloseTo(REST_HEIGHT, 2);
     expect(Math.hypot(body.translation().x - 20, body.translation().z - 12)).toBeLessThan(0.05);
+  });
+
+  it('takes a 60 km/h wall hit without flipping or launching', async () => {
+    // A real Rapier world with the wall's own collider, as the drive has the sea wall: the car drives into it flat out.
+    const car = await rig({ assists: true });
+    const wall = car.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(0, 0.55, 18));
+    car.world.createCollider(RAPIER.ColliderDesc.cuboid(4, 0.55, 0.3), wall);
+    driveIo(car.sim)[DRIVE_IO.assists] = 1;
+    car.body.setLinvel({ x: 0, y: 0, z: 60 / 3.6 }, true);
+    let height = 0;
+    let roll = 0;
+    let pitch = 0;
+    let spin = 0;
+    let hit = false;
+    for (let step = 0; step < 240; step++) {
+      car.step();
+      const { forward, left, up } = axes(car.body);
+      const at = car.body.translation();
+      const w = car.body.angvel();
+      const rollNow = Math.abs(Math.atan2(left[1], up[1]));
+      const pitchNow = Math.abs(Math.atan2(-forward[1], up[1]));
+      // The hit: the wall has taken a good part of the car's speed.
+      if (Math.hypot(car.body.linvel().x, car.body.linvel().z) < 10) hit = true;
+      height = Math.max(height, at.y);
+      roll = Math.max(roll, rollNow);
+      pitch = Math.max(pitch, pitchNow);
+      spin = Math.max(spin, Math.hypot(w.x, w.y, w.z));
+    }
+    expect(hit).toBe(true);
+    // It never leaves the road: the body's origin starts on the ground and stays within a few centimetres of it.
+    expect(height).toBeLessThan(0.25);
+    // And it neither rolls over nor cartwheels: well inside a quarter turn about either axis, and no wild spin.
+    expect((roll * 180) / Math.PI).toBeLessThan(20);
+    expect((pitch * 180) / Math.PI).toBeLessThan(20);
+    expect(spin).toBeLessThan(4);
   });
 });

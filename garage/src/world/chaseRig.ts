@@ -94,6 +94,15 @@ export const seaTurn = (yaw: number, bias: number): number => clamp(shortest(yaw
 export const SWING = 0.3;
 export const WIDEN = 0.6;
 
+/**
+ * The kick an impact gives the camera (S1): the car's speed loss in one frame becomes `perSpeed` metres of shove toward
+ * the car per m/s, held to `most`, and it is damped away over `seconds` — so a wall hit is felt as a nudge and a shunt is
+ * a smaller one, and neither is a jump. Below `least` (m/s of speed lost in a frame) nothing happens: braking hard, a
+ * kerb, the road's own bumps. The shove also lifts the camera a little, by `rise` of itself, so it reads as the car being
+ * hit rather than the lens sliding.
+ */
+export const KICK = { perSpeed: 0.06, most: 0.5, least: 3, seconds: 0.4, rise: 0.25 } as const;
+
 /** A car whose velocity is below this along its own nose (m/s) is standing or reversing: there is no travel to follow. */
 const STILL = 1;
 
@@ -150,6 +159,9 @@ export type ChaseRig = {
   /** The fine shake this frame, in the camera's own frame (m, right and up): the camera adds it, the pose does not
    *  carry it, so the rig's own position stays the exact one the tests pin. */
   shake: [number, number];
+  /** The impact's kick this frame (m toward the car, `KICK`'s own damping) and the target it is easing toward. */
+  kick: number;
+  kickTo: number;
   position: Vector3;
   lookAt: Vector3;
 };
@@ -168,6 +180,8 @@ export const createRig = (): ChaseRig => ({
   bias: 0,
   time: 0,
   shake: [0, 0],
+  kick: 0,
+  kickTo: 0,
   position: new Vector3(),
   lookAt: new Vector3(),
 });
@@ -336,14 +350,33 @@ export function chase(rig: ChaseRig, car: CarMotion, dt: number, place: { back: 
   const bias = (rig.bias = rig.sea * seaEnvelope(speed));
   const yaw = rig.yaw + seaTurn(rig.yaw, bias);
   const [sin, cos] = [Math.sin(yaw), Math.cos(yaw)];
+  // The impact's kick: the camera is shoved toward the car when the car loses speed in one frame, and eased back.
+  if (snap) {
+    rig.kick = 0;
+    rig.kickTo = 0;
+  } else {
+    rig.kick = damp(rig.kick, rig.kickTo, rig.kickTo, dt, KICK.seconds);
+    rig.kickTo = 0;
+  }
   // A few millimetres of shake, in the camera's own frame, none when the car is stopped. ChaseCamera applies it: the
   // rig's own pose stays the one a composition is pinned to.
   shakeAt(speed, rig.time, rig.shake);
-  const back = place.back + rig.lag;
-  rig.position.set(car.at.x - back * sin, car.at.y + place.up + SEA.up * bias, car.at.z - back * cos);
+  const back = place.back + rig.lag - rig.kick;
+  rig.position.set(car.at.x - back * sin, car.at.y + place.up + SEA.up * bias + rig.kick * KICK.rise, car.at.z - back * cos);
   rig.lookAt.set(car.at.x + place.ahead * sin, car.at.y + place.lift - SEA.drop * bias, car.at.z + place.ahead * cos);
   (rig.at ??= new Vector3()).copy(car.at);
   return rig;
+}
+
+/**
+ * An impact, as the camera hears it: `lost` m/s of the car's speed gone in one frame kicks the camera toward the car by
+ * `KICK.perSpeed` metres per m/s, held to `KICK.most`, and it eases back over `KICK.seconds`. A speed loss under
+ * `KICK.least` is braking or a kerb, not an impact, and does nothing.
+ */
+export function bump(rig: ChaseRig, lost: number): void {
+  if (!(lost >= KICK.least)) return;
+  rig.kickTo = Math.min(KICK.most, Math.max(rig.kickTo, lost * KICK.perSpeed));
+  rig.kick = Math.max(rig.kick, rig.kickTo * 0.5);
 }
 
 /** One frame of the bumper camera: on the nose, looking the way the car does, leaning with it. */
