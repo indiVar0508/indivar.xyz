@@ -18,6 +18,7 @@ import { detailPolicy, OCEAN_SIZE, fogTierFor, setHaze } from './haze';
 import { CAMERA_NEAR } from './startView';
 import { HazeWatch } from './hazeWatch';
 import { CutoffPass } from './Cutoffs';
+import { BayBoats } from './BayBoats';
 import { Classes, classesAsked } from './composition';
 import { LampLights, createLampState, type LampState } from './components/StreetLights';
 import { Moon } from './components/Moon';
@@ -267,6 +268,8 @@ export function DriveWorld({ quality, onExit, waiting = false, arrived = true, o
               <Area streaming={stage === 'drawn' && !exiting} focus={focus} lights={{ state: lampState, tier }} />
               {/* The cutoffs run in one pass, after the camera has moved; the recorder after that, so it sees this frame's cutoffs (G2 fix 3). */}
               <CutoffPass />
+              {/* The bay's boats come after the camera and the cutoffs: they are placed from this frame's camera (BayBoats.tsx). */}
+              <BayBoats />
               {QA && <HazeWatch />}
               <WorldReady gate={compileGate} onCompiled={compiled} onDrawn={drawn} onFailed={setFailure} />
             </Suspense>

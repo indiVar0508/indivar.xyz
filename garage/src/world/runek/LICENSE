@@ -43,6 +43,14 @@ Local changes, which `npx @runek/cli add --overwrite` would silently undo:
 - nodes/uniforms.ts: a TypeScript parameter property rewritten as a plain field, with the same behaviour, since the
   garage's `erasableSyntaxOnly` rejects parameter properties.
 
+- Ocean.tsx (M4 S7): writes the swell's clock and height scale (uTime x waveSpeed, waveHeight x unit) to seaClock.ts each frame,
+  so the boats can ride the very surface the shader draws.
+- boats/ (M4 S7): adapted from runek's Sailboat.tsx (packages/components/src/Sailboat.tsx): the station-built hull with its
+  sin(pi t) breadth and keel curves, the mast, the boom and the swung-out mainsail, rewritten as geometry for an InstancedMesh
+  (sailboat.ts, with a jib added), and the Ship hull's banded skin (rows of quads between a station's cross-section nodes,
+  packages/components/src/ship/hull.ts) as the technique behind the Koli fishing boat's hull (koli.ts, original shape). runek's
+  bob (clock.elapsedTime), physics, materials and the Ship's furnishing and rigging are not used.
+
 Kept outside this folder: runek's Sky is a 1 km box (its stars a ball of about 130 m) round the origin, and the
 drive area reaches 2 km from it, so src/world/DriveWorld.tsx wraps it in `AroundCamera`, which keeps it centred on
 the camera (its shader draws by the view's direction, so nothing else changes).
