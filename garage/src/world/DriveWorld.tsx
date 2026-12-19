@@ -18,6 +18,7 @@ import { detailPolicy, OCEAN_SIZE, fogTierFor, setHaze } from './haze';
 import { CAMERA_NEAR } from './startView';
 import { HazeWatch } from './hazeWatch';
 import { CutoffPass } from './Cutoffs';
+import { BayBoats } from './BayBoats';
 import { Classes, classesAsked } from './composition';
 import { LampLights, createLampState, type LampState } from './components/StreetLights';
 import { Moon } from './components/Moon';
@@ -40,6 +41,7 @@ import { createRamps } from './ramps';
 import { useWorldQa } from './qa';
 import { LightRig } from './runek/LightRig';
 import { Ocean } from './runek/Ocean';
+import { Particles, type ParticlesHandle } from './runek/Particles';
 import { Sky } from './runek/Sky';
 import { Credit } from './ui/Credit';
 import { Hud, type Dash } from './ui/Hud';
@@ -47,6 +49,7 @@ import { DEFAULT_SETTINGS, Settings, type DriveSettings, type TimeOfDay } from '
 import { TouchControls } from './ui/TouchControls';
 import { trafficGate } from './traffic/gate';
 import { Traffic } from './traffic/Traffic';
+import { Effects } from './Effects';
 import { trafficFromQuery, trafficTarget } from './traffic/setting';
 
 /** The settings' times of day, as runek's `<World>` takes them: a pinned clock. Live's is worked out from the real sun (`liveHours`). */
@@ -161,6 +164,9 @@ export function DriveWorld({ quality, onExit, waiting = false, arrived = true, o
   // L2: the world's one compile owner. WorldReady asks it to finish and waits for its first frame.
   const [compileGate] = useState(createCompileGate);
   const [dash] = useState<Dash>(() => ({ kmh: 0, rpm: 0, gear: 0 }));
+  // The drive's one particle field (S6): mounted with the world's other effect layers, before the compile gate, so its
+  // program and sprite are linked and uploaded before the reveal (its spawn API is handed to <Driving>).
+  const particles = useRef<ParticlesHandle>(null);
   const toggleCamera = useCallback(() => setSettings((settings) => ({ ...settings, camera: settings.camera === 'chase' ? 'bumper' : 'chase' })), []);
   const toggleSettings = useCallback(() => setSettingsOpen((open) => !open), []);
   // Live is read afresh each minute: its clock, its sun and moon, and its palette through dusk.
@@ -254,6 +260,7 @@ export function DriveWorld({ quality, onExit, waiting = false, arrived = true, o
           <CameraRange far={preset.far} />
           <Moon moon={preset.moon} />
           <Sea preset={preset} tier={device.fog} />
+          <Particles ref={particles} seed={20261219} />
           <LampLights count={tier.lights} state={lampState} />
           <ReleaseDfgLut />
           <ProgramInventory />
@@ -263,10 +270,12 @@ export function DriveWorld({ quality, onExit, waiting = false, arrived = true, o
               {/* The camera first, then the city: both subscribe their per-frame work in mount order, and the fog's cutoffs
                   (a tile's detail, the lamps' blocks) must be measured against THIS frame's camera — one frame behind, and a
                   cutoff whose camera whipped round reveals geometry the haze has not yet hidden (G2, haze.ts). */}
-              <Driving live={live} focus={focus} settings={settings} traffic={trafficTarget(settings.traffic, quality)} touch={touch} dash={dash} onCamera={toggleCamera} onSettings={toggleSettings} dark={preset.dark} />
+              <Driving live={live} focus={focus} settings={settings} traffic={trafficTarget(settings.traffic, quality)} touch={touch} dash={dash} onCamera={toggleCamera} onSettings={toggleSettings} dark={preset.dark} particles={particles} />
               <Area streaming={stage === 'drawn' && !exiting} focus={focus} lights={{ state: lampState, tier }} />
               {/* The cutoffs run in one pass, after the camera has moved; the recorder after that, so it sees this frame's cutoffs (G2 fix 3). */}
               <CutoffPass />
+              {/* The bay's boats come after the camera and the cutoffs: they are placed from this frame's camera (BayBoats.tsx). */}
+              <BayBoats />
               {QA && <HazeWatch />}
               <WorldReady gate={compileGate} onCompiled={compiled} onDrawn={drawn} onFailed={setFailure} />
             </Suspense>
@@ -518,14 +527,14 @@ function useEngineSound(car: RefObject<CarHandle | null>, live: boolean) {
 
 const firstPad = () => (typeof navigator.getGamepads === 'function' ? (navigator.getGamepads().find((pad) => pad !== null) ?? null) : null);
 
-type DrivingProps = { live: boolean; focus: Focus; settings: DriveSettings; traffic: number; touch: TouchState; dash: Dash; onCamera: () => void; onSettings: () => void; dark: number };
+type DrivingProps = { live: boolean; focus: Focus; settings: DriveSettings; traffic: number; touch: TouchState; dash: Dash; onCamera: () => void; onSettings: () => void; dark: number; particles: RefObject<ParticlesHandle | null> };
 
 /**
  * The car at the area's spawn, driven by the keyboard, a gamepad and the touch controls (merged once a physics step),
  * the camera after it, and the keys that aren't driving: C the camera, R back on the road, Esc the settings. Each
  * frame it writes what the HUD shows into `dash`, and while `live` the engine's sound follows it.
  */
-function Driving({ live, focus, settings, traffic, touch, dash, onCamera, onSettings, dark }: DrivingProps) {
+function Driving({ live, focus, settings, traffic, touch, dash, onCamera, onSettings, dark, particles }: DrivingProps) {
   const { area } = useArea();
   const wasm = use(pageEngine.get());
   // L1: p60 is up, and with it the car's rig. It gets a mark of its own rather than a stage count: it can only mount
@@ -601,6 +610,7 @@ function Driving({ live, focus, settings, traffic, touch, dash, onCamera, onSett
         <Headlights />
       </Car>
       <Traffic car={car} target={traffic} live={live} />
+      <Effects car={car} particles={particles} />
       <ChaseCamera target={car} mode={settings.camera} />
     </>
   );

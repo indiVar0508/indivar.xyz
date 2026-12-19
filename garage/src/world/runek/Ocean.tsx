@@ -7,6 +7,7 @@ import { FOG_DEPTH_GLSL } from './fogDepth'
 import { FOAM_CLASS_MODE, FOAM_GLSL } from './foam'
 import { SWELL_AMPLITUDE, SWELL_GLSL } from './swell'
 import { warpedPlane } from './nearMesh'
+import { seaClock } from './seaClock'
 import { SHORE_FIELD_GLSL } from '../shoreField'
 import { shoreUniforms } from '../shoreTexture'
 
@@ -444,12 +445,21 @@ export function Ocean({
   const latest = useRef(live)
   latest.current = live
 
+  // A new ocean starts its clock at zero, as its uniforms do: the spray must not inherit the last world's swell.
+  useEffect(() => {
+    seaClock.time = 0;
+  }, []);
+
   useFrame((state, delta) => {
     // The composition pass draws the sea in its class mode, where the class is a class wherever the swell is: the clock
     // stops there, so the foam the pass counts is the same foam on every frame and the two counts are comparable runs.
     // `?qa&classes&clock` keeps it running, so the white water's own coverage can be counted as the crests come and go
     // (SF2fix: the only way to measure the foam's bursts over ten seconds, since the frozen clock is one instant).
     if (uniforms.uClassMode.value < 0.5 || liveClock) uniforms.uTime.value += delta
+    // The one sea clock (seaClock.ts), after this frame's advance: the shader's own `t` and height scale, for the boats
+    // that ride the swell (S7) and the spray that must break with the foam (S6).
+    seaClock.time = uniforms.uTime.value * uniforms.uWaveSpeed.value
+    seaClock.height = waveHeight * unit
     const now = latest.current
     uniforms.uColorDeep.value.set(now.deep)
     uniforms.uColorShallow.value.set(now.shallow)

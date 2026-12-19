@@ -21,12 +21,12 @@ const wheels = (track: number, axles: number[], radius: number, width: number): 
 const lamps = (x: number, y0: number, y1: number, w: number, z: number, colour: string): BufferGeometry[] =>
   [x, -x].map((side) => box(w, y0, y1, 0.04, colour, side, z));
 
-function farCar(front: number, back: number, waist: number, roof: number, half: number, axles: [number, number], radius: number, boot: boolean): BufferGeometry {
-  const screen = [front * 0.46, front * 0.14];
+function farCar(front: number, back: number, waist: number, roof: number, half: number, axles: [number, number], radius: number, boot: boolean, cabin: [number, number, number, number] = [front * 0.46, front * 0.14, back + (boot ? 0.42 : 0.2), back + (boot ? 0.6 : 0.42)]): BufferGeometry {
+  const [screen, roofRear, tailFoot] = [[cabin[0], cabin[1]], cabin[2], cabin[3]];
   const parts = [
     profile([[front, 0.32], [front, waist], [back, waist], [back, 0.32]], half, '#ffffff'),
     // The cabin: a windscreen, a roof and a rear screen. The saloon's roof stops short of its boot deck.
-    profile([[screen[0], waist], [screen[1], roof], [back + (boot ? 0.42 : 0.2), roof], [back + (boot ? 0.6 : 0.42), waist]], half * 0.8, GLASS),
+    profile([[screen[0], waist], [screen[1], roof], [roofRear, roof], [tailFoot, waist]], half * 0.9, GLASS),
     ...lamps(half * 0.66, 0.62, 0.78, half * 0.34, front + 0.01, HEAD),
     ...lamps(half * 0.7, 0.72, 0.9, half * 0.3, back - 0.01, TAIL),
     box(0.34, 0.36, 0.48, 0.02, PLATE_W, 0, front + 0.03),

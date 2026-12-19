@@ -8,7 +8,7 @@ import type { Area } from '../format';
 import { buildGeometry } from './models';
 import { buildLanes } from './lanes';
 import { createTraffic, type Player, type Vehicle } from './sim';
-import { HALF_BUS, MODEL_NAMES, MODEL_OF_KIND, MODEL_SIZE, SIZE, modelOf } from './sizes';
+import { EXHAUST_MOUNT, HALF_BUS, MODEL_NAMES, MODEL_OF_KIND, MODEL_SIZE, SIZE, modelOf } from './sizes';
 
 /** The geometry's bounding box. */
 function boxOf(g: BufferGeometry) {
@@ -78,5 +78,16 @@ describe('the sizes table', () => {
     // And nothing is spaced by the old, shorter envelopes: the longest bus is 12.05 m nose to tail.
     const buses = traffic.vehicles.filter((v: Vehicle) => v.kind === 'bus');
     for (const bus of buses) expect(bus.length).toBeGreaterThan(9.9);
+  });
+
+  it('puts every model’s exhaust mount inside its own box, behind the rear bumper and above the road', () => {
+    for (const model of MODEL_NAMES) {
+      const { length, width } = MODEL_SIZE[model];
+      const mount = EXHAUST_MOUNT[model];
+      expect(Math.abs(mount.x) + 0.2, `${model} exhaust inside the width`).toBeLessThan(width / 2);
+      expect(mount.y, `${model} exhaust above the road`).toBeGreaterThan(0.2);
+      expect(mount.y, `${model} exhaust below the roof`).toBeLessThan(MODEL_SIZE[model].height);
+      expect(mount.z, `${model} exhaust at the tail`).toBeLessThan(-length / 2 + 0.6);
+    }
   });
 });

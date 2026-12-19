@@ -22,7 +22,8 @@
     "build:internals": "node tools/build-internals.ts",
     "build:turbo": "node tools/build-turbo.ts",
     "build:drivetrain": "node tools/build-drivetrain.ts",
-    "bake:world": "node tools/bake-world.ts"
+    "bake:world": "node tools/bake-world.ts",
+    "build:people": "node tools/build-people-clips.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d": "0.19.2",
@@ -32,7 +33,7 @@
     "@react-three/fiber": "^9.8.1",
     "@react-three/postprocessing": "^3.2.0",
     "@react-three/rapier": "2.2.0",
-    "@runek/core": "0.18.0",
+    "@runek/core": "0.19.1",
     "postprocessing": "^6.39.5",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",

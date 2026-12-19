@@ -25,6 +25,9 @@ export type Vehicle = {
   z: number;
   yaw: number;
   braking: boolean;
+  /** The indicator this vehicle would have on, derived from the turn its chosen route takes at the junction ahead:
+   *  0 none, 1 left, 2 right. The page blinks it; the sim has no indicator state of its own to keep in step. */
+  indicator: number;
   waiting: number;
 };
 
@@ -79,6 +82,27 @@ const JUNCTION_TIMEOUT = 4;
 const PLAYER_AHEAD = 40;
 const PLAYER_LATERAL = 2.0;
 const UNSAFE_BRAKING = -0.5;
+/** How far (m) before a junction the route's turn is shown as an indicator. */
+export const INDICATE_AHEAD = 28;
+/** The smallest turn (sin of the angle) that is worth an indicator: a lane that merely curves does not blink. */
+export const INDICATE_TURN = 0.18;
+
+/**
+ * The indicator a vehicle would have on: the turn the lane it takes at the junction makes against the one it is on (its
+ * headings, in the forward() convention), shown over the last INDICATE_AHEAD metres. 0 none, 1 left, 2 right; left is a
+ * positive yaw (the drawn model's +x is its left). A connector that doubles back on the lane is not a turn to signal.
+ */
+export function indicatorOf(here: number, next: number, left: number): number {
+  if (left >= INDICATE_AHEAD) return 0;
+  const [hx, hz] = forward(here);
+  const [tx, tz] = forward(next);
+  // The cross product, in this convention: a positive yaw (a left turn) has hz * tx - hx * tz > 0.
+  const turn = hz * tx - hx * tz;
+  const dot = hx * tx + hz * tz;
+  if (Math.abs(turn) < INDICATE_TURN || dot < -0.2) return 0;
+  return turn > 0 ? 1 : 2;
+}
+
 /** The most a vehicle turns in one step: a real road can have a sharp vertex, but a car cannot snap round it. */
 /** How far (m) from its body a shoved vehicle may be seated on a lane. */
 const ADOPT_REACH = 12;
@@ -345,6 +369,7 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
         z: point.z,
         yaw: point.yaw,
         braking: false,
+        indicator: 0,
         waiting: 0,
       };
       factor[id] = 0.85 + rng() * 0.25;
@@ -415,6 +440,7 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       z: at.z,
       yaw: at.yaw,
       braking: false,
+      indicator: 0,
       waiting: 0,
     };
   }
@@ -911,6 +937,12 @@ export function createTraffic(graph: LaneGraph, opts: TrafficOptions): Traffic {
       if (dy > MAX_YAW_STEP) dy = MAX_YAW_STEP;
       else if (dy < -MAX_YAW_STEP) dy = -MAX_YAW_STEP;
       vehicle.yaw = Math.atan2(Math.sin(vehicle.yaw + dy), Math.cos(vehicle.yaw + dy));
+      // The indicator: how the lane the route picks next turns against the one the vehicle is on, shown over the last
+      // stretch before the junction. It is a function of the route and the distance left, so nothing has to remember a
+      // blinker state (and a vehicle re-routed at a junction changes its indicator with the route).
+      const routing = route[vehicle.id] ?? -1;
+      const ahead = routing >= 0 ? lanes[routing] : undefined;
+      vehicle.indicator = ahead ? indicatorOf(point.yaw, pointAt(ahead, 0).yaw, lanes[laneId].length - s) : 0;
     }
 
     // A vehicle that has reached a dead end is removed once it is out of view, never while the player can see it.

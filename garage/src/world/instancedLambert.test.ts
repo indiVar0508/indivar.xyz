@@ -39,10 +39,23 @@ describe('patchInstancedLambert', () => {
   it('declares the attribute and applies the instance colour only where it is 0', () => {
     const source = compiled(patchInstancedLambert(new MeshLambertMaterial({ vertexColors: true })));
     expect(source).toContain('attribute float unpaint;');
-    expect(source).toContain('vUnpaint = unpaint;');
-    expect(source).toContain('vColor.rgb *= mix( vec3( 1.0 ), instanceColor.rgb, 1.0 - vUnpaint );');
+    expect(source).toContain('vColor.rgb *= mix( vec3( 1.0 ), instanceColor.rgb, 1.0 - unpaint );');
     // three's own colour chunk is gone: nothing multiplies the instance colour in unconditionally.
     expect(source).not.toContain('vColor.rgb *= instanceColor.rgb;');
+  });
+
+  it('reads the paint flag where it is already set: three runs color_vertex before begin_vertex', () => {
+    const source = compiled(patchInstancedLambert(new MeshLambertMaterial({ vertexColors: true })));
+    const use = /mix\( vec3\( 1\.0 \), instanceColor\.rgb, 1\.0 - (\w+) \)/.exec(source);
+    expect(use).not.toBeNull();
+    const name = use![1]!;
+    // The attribute itself is declared in the header, so reading it is always safe; a varying must be written first,
+    // or the mix reads an unset value and the glass, tyres and lamps take the body's paint.
+    if (name !== 'unpaint') {
+      const set = source.indexOf(`${name} = `);
+      expect(set).toBeGreaterThan(-1);
+      expect(set).toBeLessThan(use!.index);
+    }
   });
 
   it('gives a geometry without `unpaint` the full instance colour, and keeps a baked vertex its own', () => {

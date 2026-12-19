@@ -21,17 +21,18 @@ import { ShaderChunk, type MeshLambertMaterial } from 'three';
 export const INSTANCED_LAMBERT_KEY = 'instancedLambert/unpaint';
 
 /** three's colour chunk with the instance colour applied only where `unpaint` is 0 (the paintable vertices). */
+// It reads the attribute itself, not a varying: three's Lambert vertex shader runs color_vertex before begin_vertex, so a
+// varying set at begin_vertex would still be unset here, and every vertex would take the instance's paint.
 const PAINT_CHUNK = ShaderChunk.color_vertex.replace(
   'vColor.rgb *= instanceColor.rgb;',
-  'vColor.rgb *= mix( vec3( 1.0 ), instanceColor.rgb, 1.0 - vUnpaint );',
+  'vColor.rgb *= mix( vec3( 1.0 ), instanceColor.rgb, 1.0 - unpaint );',
 );
 
 /** The vertex shader three builds for a material with the patch: its own source, with the attribute declared and read and
  *  the colour chunk swapped for the paintable one. Exported so a test can read the exact GLSL the program will use. */
 export function instancedVertexShader(vertexShader: string): string {
   return vertexShader
-    .replace('#include <common>', '#include <common>\nattribute float unpaint;\nvarying float vUnpaint;')
-    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvUnpaint = unpaint;')
+    .replace('#include <common>', '#include <common>\nattribute float unpaint;')
     .replace('#include <color_vertex>', PAINT_CHUNK);
 }
 

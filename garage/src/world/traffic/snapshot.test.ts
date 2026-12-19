@@ -10,6 +10,7 @@ const v = (over: Partial<SnapshotVehicle> = {}): SnapshotVehicle => ({
   yaw: 0.5,
   speed: 8,
   braking: false,
+  indicator: 0,
   ...over,
 });
 
@@ -125,6 +126,15 @@ describe('interpolation between two snapshots', () => {
 
   it('exposes field offsets', () => {
     expect(F.x).toBe(3);
-    expect(STRIDE).toBe(8);
+    expect(F.indicator).toBe(8);
+    expect(STRIDE).toBe(9);
+  });
+
+  it('carries the route’s indicator beside the braking flag', () => {
+    const left = v({ id: 4, indicator: 1 });
+    const right = v({ id: 5, indicator: 2 });
+    expect(decode(encode([left, right])).map((row) => row.indicator)).toEqual([1, 2]);
+    // A vehicle built without the field (an older answer) reads as no indicator, never as undefined.
+    expect(decode(encode([{ ...v(), indicator: undefined }]))[0]!.indicator).toBe(0);
   });
 });

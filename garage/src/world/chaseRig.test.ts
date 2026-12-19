@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Euler, Object3D, Quaternion, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { BLEND, BUMPER, BUMPER_FOV, CHASE, CHASE_FOV, CHASE_PORTRAIT, LAG, SEA, SHAKE, blendOf, bumper, chase, createBumper, createRig, damp, fovAt, headingOf, lagAt, placedFor, seaEnvelope, seaTurn, seaWeight, shakeAt, shakeSize, shortest, type CarMotion, type ChaseRig } from './chaseRig';
+import { BLEND, BUMPER, BUMPER_FOV, CHASE, CHASE_FOV, CHASE_PORTRAIT, KICK, LAG, SEA, SHAKE, blendOf, bump, bumper, chase, createBumper, createRig, damp, fovAt, headingOf, lagAt, placedFor, seaEnvelope, seaTurn, seaWeight, shakeAt, shakeSize, shortest, type CarMotion, type ChaseRig } from './chaseRig';
 
 const FRAME = 1 / 60;
 /** A 20° slide: the car's travel, off its nose. */
@@ -591,5 +591,34 @@ describe('the heading of a car', () => {
   it('takes the short way from one heading to another', () => {
     expect(shortest(0.1, Math.PI - 0.1)).toBeCloseTo(Math.PI - 0.2, 6);
     expect(shortest(Math.PI - 0.1, -Math.PI + 0.1)).toBeCloseTo(0.2, 6);
+  });
+
+  it('kicks the camera on an impact, by the impulse, and eases it back over KICK.seconds', () => {
+    const rig = createRig();
+    const car = { at: new Vector3(0, 0, 0), heading: 0, velocity: new Vector3(0, 0, 10) };
+    chase(rig, car, 1 / 60);
+    const settled = rig.position.z;
+    // Braking is not an impact: a speed loss under KICK.least changes nothing.
+    bump(rig, KICK.least - 1);
+    chase(rig, car, 1 / 60);
+    expect(rig.position.z).toBeCloseTo(settled, 6);
+    // A 12 m/s loss in one frame: a real hit. The camera is shoved toward the car, by the impulse's own share.
+    bump(rig, 12);
+    expect(rig.kickTo).toBeGreaterThan(0);
+    chase(rig, car, 1 / 60);
+    const shoved = rig.position.z;
+    expect(shoved).toBeGreaterThan(settled + 0.5 * KICK.most * 0.5);
+    // It never moves more than KICK.most, however hard the hit.
+    bump(rig, 500);
+    chase(rig, car, 1 / 60);
+    expect(rig.kick).toBeLessThanOrEqual(KICK.most);
+    // And it is gone within a second or so, without a step: the shove only ever shrinks after the hit.
+    let last = rig.kick;
+    for (let n = 0; n < 90; n++) {
+      chase(rig, car, 1 / 60);
+      expect(rig.kick).toBeLessThanOrEqual(last + 1e-9);
+      last = rig.kick;
+    }
+    expect(rig.kick).toBeLessThan(0.02);
   });
 });
