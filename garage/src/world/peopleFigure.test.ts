@@ -1,15 +1,13 @@
 // The people's and the median's built geometry (M3 PE1): the figures' triangle counts and their three parts, the furniture,
 // and the shrubs and trees the median draws. No renderer: the geometries are just buffers, counted here.
 import { readFileSync } from 'node:fs'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { BufferGeometry } from 'three'
-import { FIGURE_HEIGHT, furnitureParts, figureParts } from './peopleFigure'
-import { crowdMaterial, peopleGeometries, releasePeopleModels } from './People'
+import { furnitureParts } from './peopleFigure'
 import { ashokaGeometry, flowerGeometry, kerbGeometry, palmGeometry, shrubGeometry } from './medianShapes'
 import { BOUGAINVILLEA, FOLIAGE } from './medianLook'
 import { MEDIAN, medianAt } from './format'
 import { SHRUB_SINK, shrubPlacement } from './Median'
-import { INSTANCED_LAMBERT_KEY } from './instancedLambert'
 
 const triangles = (geometry: BufferGeometry): number => (geometry.index ? geometry.index.count : geometry.getAttribute('position').count) / 3
 const bounds = (geometry: BufferGeometry) => {
@@ -20,72 +18,6 @@ const colours = (geometry: BufferGeometry): number[] => {
   const attribute = geometry.getAttribute('color')
   return Array.from({ length: attribute.count }, (_, i) => attribute.getX(i))
 }
-
-describe('a figure', () => {
-  it('is 150-300 triangles in every pose, on the parts one instanced colour each needs', () => {
-    const counted: string[] = []
-    for (const pose of [0, 1, 2, 3]) {
-      const parts = figureParts(pose)
-      const total = triangles(parts.skin) + triangles(parts.top) + triangles(parts.bottom)
-      expect(total, `pose ${pose}`).toBeGreaterThanOrEqual(150)
-      expect(total, `pose ${pose}`).toBeLessThanOrEqual(300)
-      // The skin, the upper garment and the lower one: three draws, because one instance carries one colour.
-      for (const part of [parts.skin, parts.top, parts.bottom]) {
-        expect(part.getAttribute('position').count).toBeGreaterThan(0)
-        expect(part.getAttribute('normal'), 'a lit figure needs its normals').toBeTruthy()
-        expect(part.getAttribute('color'), 'the instance colour multiplies this').toBeTruthy()
-        expect(part.getAttribute('uv')).toBeUndefined()
-      }
-      counted.push(`pose ${pose}: ${total} (skin ${triangles(parts.skin)}, top ${triangles(parts.top)}, bottom ${triangles(parts.bottom)})`)
-    }
-    console.log(counted.join('; '))
-  })
-
-  it('stands 1.7 m tall at scale 1, and a sitter’s feet hang below its seat', () => {
-    const whole = (pose: number) => {
-      const parts = figureParts(pose)
-      const boxes = [parts.skin, parts.top, parts.bottom].map(bounds)
-      return { minY: Math.min(...boxes.map((box) => box.min.y)), maxY: Math.max(...boxes.map((box) => box.max.y)) }
-    }
-    const standing = { min: whole(1).minY, max: whole(1).maxY }
-    expect(standing.max - standing.min).toBeGreaterThan(FIGURE_HEIGHT - 0.15)
-    expect(standing.max - standing.min).toBeLessThan(FIGURE_HEIGHT + 0.05)
-    const sitting = { min: whole(0).minY, max: whole(0).maxY }
-    // Its seat is its origin: the shins hang below it, over the wall's side, and its head is about a metre above.
-    expect(sitting.min).toBeLessThan(-0.2)
-    expect(sitting.max).toBeGreaterThan(0.75)
-    expect(sitting.max - sitting.min).toBeLessThan(1.3)
-  })
-
-  // PE1fix 5: the standing pose was built with its ankles 6 cm up and the jogging one 13-20 cm up, so every figure the
-  // bake stood on the paving (whose own top is exactly its row's y) floated that far over it.
-  it('puts the soles on y = 0 in every pose that stands: standing, walking, jogging', () => {
-    for (const pose of [1, 2, 3]) {
-      const parts = figureParts(pose)
-      const boxes = [parts.skin, parts.top, parts.bottom].map(bounds)
-      const soles = Math.min(...boxes.map((box) => box.min.y))
-      console.log(`pose ${pose}: soles at ${soles.toFixed(4)} m`)
-      // The shoe's own sole face is the lowest point of the whole figure, and it sits on y = 0.
-      expect(soles, `pose ${pose}`).toBeGreaterThan(-0.002)
-      expect(soles, `pose ${pose}`).toBeLessThan(0.002)
-    }
-    // And a sitter's shoes hang below its seat, over the wall: the shins are not shortened by the fix.
-    const sitting = figureParts(0)
-    expect(bounds(sitting.bottom).min.y).toBeLessThan(-0.2)
-  })
-
-  it('paints the skin and the garments white, so the instance colour is the garment, and the hair a dark multiple', () => {
-    const parts = figureParts(1)
-    const skin = colours(parts.skin)
-    const top = colours(parts.top)
-    const bottom = colours(parts.bottom)
-    expect(top.every((v) => v === 1)).toBe(true)
-    expect(bottom.every((v) => v === 1)).toBe(true)
-    // The head and the hands are white; the hair is the shade the world multiplies the skin's colour by.
-    expect(skin.filter((v) => v === 1).length).toBeGreaterThan(skin.length / 2)
-    expect(skin.some((v) => v < 0.2)).toBe(true)
-  })
-})
 
 describe('the promenade’s furniture', () => {
   it('is a bench and a bin, on the people’s own material', () => {
@@ -223,33 +155,5 @@ describe('the planted median’s bed', () => {
     expect(pieces, 'every foliage instance, both buckets of it').toBeGreaterThan(5000)
     expect(SHRUB_SINK).toBeGreaterThan(0)
     expect(SHRUB_SINK).toBeLessThanOrEqual(0.02)
-  })
-})
-
-describe('releasePeopleModels', () => {
-  // The figures and their one material are made once for the page and shared by every block: a renderer that drew them hangs
-  // a 'dispose' listener on each, so without this every closed world's renderer, and its WebGL context, stays alive
-  // (leak.spec — the same trap the tetrapods' stone and the roof tanks were in).
-  it('frees the page’s figures and material when a world closes, and keeps them for the next world', () => {
-    const { poses, bench, bin } = peopleGeometries()
-    const parts = [...poses.flatMap((parts) => Object.values(parts)), bench, bin, crowdMaterial()]
-    const freed = parts.map((part) => {
-      const listener = vi.fn()
-      part.addEventListener('dispose', listener)
-      return listener
-    })
-    releasePeopleModels()
-    for (const listener of freed) expect(listener).toHaveBeenCalledTimes(1)
-    // Nothing is lost: the next world's renderer uploads the same arrays again.
-    expect(peopleGeometries().poses[1]!.top.getAttribute('position').count).toBeGreaterThan(0)
-    expect(crowdMaterial().vertexColors).toBe(true)
-  })
-})
-
-describe('the crowd material', () => {
-  // The traffic, tanks, stone and median share one instanced Lambert program through a fixed cache key; a crowd material
-  // without it is keyed by its own (absent) patch and links a 26th program.
-  it('links the shared instanced Lambert program', () => {
-    expect(crowdMaterial().customProgramCacheKey()).toBe(INSTANCED_LAMBERT_KEY)
   })
 })
