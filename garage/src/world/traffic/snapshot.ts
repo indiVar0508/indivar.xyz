@@ -12,9 +12,11 @@ export const F = {
   yaw: 5,
   speed: 6,
   braking: 7,
+  /** The route's turn at the junction ahead: 0 none, 1 left, 2 right (sim.ts derives it; the page blinks it). */
+  indicator: 8,
 } as const;
 /** Numbers per vehicle. */
-export const STRIDE = 8;
+export const STRIDE = 9;
 /** Numbers before the first row: how many vehicles, and the sim step (30 a second) the snapshot is of. */
 export const HEADER = 2;
 
@@ -30,6 +32,8 @@ export type SnapshotVehicle = {
   yaw: number;
   speed: number;
   braking: boolean;
+  /** 0 none, 1 left, 2 right: the indicator the page blinks. Optional, so an answer built before S3 still encodes. */
+  indicator?: number;
 };
 
 /** The rows of `vehicles`, in a new array the worker can transfer. `answers` are the sim's replies to the page's
@@ -49,6 +53,7 @@ export function encode(vehicles: readonly SnapshotVehicle[], step = 0, answers: 
     out[at + F.yaw] = vehicle.yaw;
     out[at + F.speed] = vehicle.speed;
     out[at + F.braking] = vehicle.braking ? 1 : 0;
+    out[at + F.indicator] = vehicle.indicator ?? 0;
   });
   if (answers.length) {
     const at = HEADER + vehicles.length * STRIDE;
@@ -86,6 +91,7 @@ export function decode(snapshot: Float32Array): SnapshotVehicle[] {
       yaw: snapshot[at + F.yaw]!,
       speed: snapshot[at + F.speed]!,
       braking: snapshot[at + F.braking] === 1,
+      indicator: snapshot[at + F.indicator] ?? 0,
     };
   });
 }

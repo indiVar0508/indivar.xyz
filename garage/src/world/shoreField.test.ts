@@ -42,7 +42,9 @@ describe('the field the bake writes and the page fetches', () => {
     expect(field.data).toEqual(built.data)
     // And it round-trips: what the bake encodes is what the page decodes.
     expect(decodeShoreField(encodeShoreField(built)).data).toEqual(built.data)
-  })
+    // It reruns the whole bake of the field and deep-compares ~180 KB of texels twice: seconds of honest work, which went
+    // past vitest's 5 s default whenever the machine was busy (M4 integration). A wider bound, not a skipped check.
+  }, 30_000)
 
   it('is one file, small enough to fetch with the area', () => {
     // The field is 180 KB raw; gzipped as served (readPackedBuffer inflates) it is a fraction, and the header is 36 bytes.
