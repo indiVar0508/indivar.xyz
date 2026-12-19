@@ -22,7 +22,8 @@
     "build:internals": "node tools/build-internals.ts",
     "build:turbo": "node tools/build-turbo.ts",
     "build:drivetrain": "node tools/build-drivetrain.ts",
-    "bake:world": "node tools/bake-world.ts"
+    "bake:world": "node tools/bake-world.ts",
+    "build:people": "node tools/build-people-clips.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d": "0.19.2",
