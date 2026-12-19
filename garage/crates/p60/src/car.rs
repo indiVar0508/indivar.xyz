@@ -29,7 +29,7 @@ pub const RR: usize = 3;
 
 /// Each wheel's suspension: rest length (m), spring rate (N/m), and damping in bump and rebound (N·s/m). S1 softened the
 /// springs from 60 kN/m and the damping from 4/6 kN·s/m: at 60 kN/m a wheel sank 46 mm under the car's own weight and the
-/// body barely moved, which is what read as "rigid". 48 kN/m leaves 61 mm of sag (a fifth of the rest length) and, with the
+/// body barely moved, which is what read as "rigid". 42 kN/m leaves 65 mm of sag (a fifth of the rest length) and, with the
 /// damping at a ratio of 0.44/0.57 (from 0.49/0.73), lets the body roll and pitch while still settling in one swing. Each
 /// wheel's force is bounded to `MAX_LOAD` so a wall hit can never make the damper throw the car.
 pub const SUSPENSION_REST: f32 = 0.30;
@@ -273,6 +273,16 @@ fn traction_slope(slip_ratio: f32, slip_angle: f32, load: f32) -> f32 {
     // d(force_x)/d(x) = share(s)·y²/s³ + (x²/s²)·share'(s), from the quotient rule on share(s)·x/s.
     let share = grip_share(s);
     linear * (share * y * y / (s * s * s) + (x * x / (s * s)) * grip_slope(s))
+}
+
+/// How fast a tyre's torque on its wheel grows with the wheel's spin (N·m per rad/s) at a slip ratio, a slip angle, a load
+/// and the wheel's forward speed: the term the sub-step adds, times its length, to the wheel's inertia to step the spin
+/// implicitly against a stiff tyre. Only the slope's positive part counts: past the peak the force falls with slip, and a
+/// negative term would shrink the inertia toward nothing (below it at the bump stop's load and a slow wheel), which makes
+/// the spin run away. The falling force itself is still applied, explicitly, through `tyre_force`.
+fn spin_stiffness(slip_ratio: f32, slip_angle: f32, load: f32, forward_speed: f32) -> f32 {
+    let speed = forward_speed.abs().max(BLEND_SPEED);
+    traction_slope(slip_ratio, slip_angle, load).max(0.0) * TYRE_RADIUS * TYRE_RADIUS / speed
 }
 
 /// The suspension's push on the body (N): its spring, and its damper in bump or rebound, with the spring bottomed out at
@@ -593,8 +603,7 @@ impl Car {
             let (r, a) = slips(contact.forward_speed, contact.side_speed, wheel.spin * TYRE_RADIUS);
             angle[i] = a;
             tyres[i] = tyre_force(r, a, load);
-            let speed = contact.forward_speed.abs().max(BLEND_SPEED);
-            stiffness[i] = traction_slope(r, a, load) * TYRE_RADIUS * TYRE_RADIUS / speed;
+            stiffness[i] = spin_stiffness(r, a, load, contact.forward_speed);
             wheel.slip = if load > 0.0 { r } else { 0.0 };
         }
         self.assist(h, contacts, loads, &angle, &tyres);
@@ -820,6 +829,27 @@ mod tests {
             let measured = (tyre_force(ratio + d, 0.03, load).0 - tyre_force(ratio - d, 0.03, load).0) / (2.0 * d);
             let slope = traction_slope(ratio, 0.03, load);
             assert!((measured - slope).abs() < 0.05 * measured.abs().max(1.0), "at {ratio}: {measured} vs {slope}");
+        }
+    }
+
+    #[test]
+    fn the_implicit_wheel_step_never_meets_a_negative_inertia() {
+        // Past the peak the tyre's force falls with slip, so its slope is negative; the sub-step adds h × the slope to
+        // a wheel's inertia, and a negative sum would make the spin run away. Swept over every load up to the bump stop's
+        // bound, the slowest speeds and slips well past the peak, the lightest wheel must keep a positive inertia.
+        for load in [500.0, 2750.0, 8000.0, MAX_LOAD] {
+            for speed in [0.0, 1.0, BLEND_SPEED, 6.0, 20.0] {
+                for k in -60..=60 {
+                    let ratio = 0.01 * k as f32;
+                    for angle in [0.0, 0.05, 0.2, 0.5] {
+                        let stiffness = spin_stiffness(ratio, angle, load, speed);
+                        assert!(stiffness.is_finite());
+                        assert!(FRONT_INERTIA + SUBSTEP * stiffness > 0.5 * FRONT_INERTIA,
+                            "inertia {} at load {load}, speed {speed}, slip {ratio}, angle {angle}",
+                            FRONT_INERTIA + SUBSTEP * stiffness);
+                    }
+                }
+            }
         }
     }
 
