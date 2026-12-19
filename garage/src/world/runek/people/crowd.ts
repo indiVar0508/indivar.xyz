@@ -1,14 +1,17 @@
-// The crowd's instanced data and per-frame update (S2): the bake's people, sorted into block × variant × LOD buckets, each an
-// InstancedMesh whose vertex shader skins from the clip bone texture. Ported from M3's People.tsx: the route-following, the
-// block culling, the haze-range visibility, the PEOPLE_FADE thinning, the seating clearance and the furniture all keep their
-// old logic; only what a figure is — skinned geometry and clips instead of three flat parts in four poses — is new.
+// The crowd's instanced data and per-frame update (S2, S2b): the bake's people, sorted into block × variant groups, each with two
+// InstancedMeshes (near and far figure) whose vertex shader skins from the clip bone texture. Every frame each person that is
+// drawn goes into the near mesh if it is within LOD_NEAR of the camera and the far mesh if not, so the switch is per person
+// (a group of people never pops at once) and only the few people close to the car pay for the detailed figure. Ported from M3's
+// People.tsx: the route-following, the block culling, the haze-range visibility, the PEOPLE_FADE thinning, the seating clearance
+// and the furniture all keep their old logic; only what a figure is — skinned geometry and clips — is new.
 //
 // Motion that belongs to the world is a uniform clock: the shader picks each instance's clip frame from its own phase and
-// playback rate, so a frame changes only the walkers' matrices and the one clock, not hundreds of attributes.
-import { Box3, BufferGeometry, Color, DataTexture, DynamicDrawUsage, FloatType, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshLambertMaterial, NearestFilter, Quaternion, RGBAFormat, Sphere, Vector3 } from 'three'
+// playback rate, so a frame changes only the walkers' matrices, whoever changed slot, and the one clock, not hundreds of attributes.
+import { Box3, BufferGeometry, Color, DataTexture, DynamicDrawUsage, FloatType, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshBasicMaterial, MeshLambertMaterial, NearestFilter, PlaneGeometry, Quaternion, RGBAFormat, Sphere, Vector3 } from 'three'
 import { awayAt, boundsAt, boundsDistance, frameView, haze, type Bounds, type View } from '../../haze'
 import { night } from '../../night'
 import { patchInstancedLambert } from '../../instancedLambert'
+import { contactShadowMesh, releaseShadowMesh } from '../../components/ContactShadows'
 import { PERSON, STREET, TILE } from '../../format'
 import { furnitureParts, FIGURE_HEIGHT } from '../../peopleFigure'
 import type { ClipSet } from './clips'
@@ -20,7 +23,7 @@ export type { Lod, Variant }
 
 /** The distance (m) a block switches from its near LOD to its far one. Inside the haze band (110 m), so the switch is under
  *  the haze and a figure there is a few pixels; the meshes' instance order is identical, so the thinning does not move. */
-export const LOD_NEAR = 30
+export const LOD_NEAR = 22
 /** The figures are bucketed by the grid's 256 m tile, by their own station along the promenade (M3 PE1). */
 export const PEOPLE_BLOCK = 128
 /** The distance band (m) a block's figures thin out across. */
@@ -132,13 +135,47 @@ export function fadeAt(d: number): number {
   return Math.min(1, Math.max(0, (far - d) / (far - near)))
 }
 
-/** One bucket's mesh: a block's variant at one LOD (the furniture's variant is null). */
-export type Bucket = { mesh: InstancedMesh; lod: Lod | null; total: number }
-export type Piece = { key: string; bounds: Bounds; buckets: Bucket[]; movers: Mover[]; hidden: boolean }
+/** A furniture mesh (a bench or a bin): one per block and kind, always at the same count. */
+export type Bucket = { mesh: InstancedMesh; lod: null; total: number }
 
-/** A walker or jogger: where it walks, how fast, and its instance slot in both LODs' buckets. */
+/** One person: what the bake placed, what it wears, and where it is drawn this frame. The LOD is per person: each frame the
+ *  ones within LOD_NEAR of the camera are written into their group's near mesh and the rest into its far mesh. */
+export type Person = {
+  group: Group
+  /** The person's rank in its group's scatter order: the first `count` ranks are the ones drawn as the crowd thins. */
+  rank: number
+  mover: Mover | null
+  /** The instance matrix of a person who stays put (a sitter, a stander): written into whichever slot it takes. */
+  matrix: Float32Array
+  /** The ground under its feet (x, y, z) for the contact blob and the distance to the camera; a mover's x/z are live. */
+  x: number
+  y: number
+  z: number
+  yaw: number
+  length: number
+  build: number
+  seated: boolean
+  /** skin, top, bottom, drape (rgb each) then clip index, phase, rate, stoop. */
+  look: Float32Array
+  /** The slot it occupied last frame, so a LOD switch can be eased with a margin. */
+  near: boolean
+}
+
+/** One block's people of one variant: the near and far meshes they are drawn through, and which person is in each slot. */
+export type Group = {
+  key: string
+  persons: Person[]
+  nearMesh: InstancedMesh
+  farMesh: InstancedMesh
+  nearSlots: Int32Array
+  farSlots: Int32Array
+}
+
+export type Piece = { key: string; bounds: Bounds; groups: Group[]; furniture: Bucket[]; movers: Mover[]; hidden: boolean }
+
+/** A walker or jogger: where it walks, how fast, and which person it is. */
 export type Mover = {
-  slots: { mesh: InstancedMesh; index: number }[]
+  person: Person
   pose: number
   station: number
   lateral: number
@@ -154,14 +191,26 @@ export type Mover = {
   rate: number
 }
 
-export type Crowd = { pieces: Piece[]; movers: Mover[]; clock: number; frame: PromenadeFrame; set: ClipSet; uniforms: CrowdUniforms; geometries: BufferGeometry[]; materials: MeshLambertMaterial[] }
+export type Crowd = {
+  pieces: Piece[]
+  movers: Mover[]
+  clock: number
+  frame: PromenadeFrame
+  set: ClipSet
+  uniforms: CrowdUniforms
+  geometries: BufferGeometry[]
+  materials: MeshLambertMaterial[]
+  /** Soft contact blobs under the standing and walking figures, one instanced draw (the vehicles' own decal, the same program). */
+  blobs: InstancedMesh
+  /** The people drawn this frame, by LOD (for the shots' counts and the tests). */
+  drawn: { near: number; far: number }
+}
 
 export type CrowdUniforms = {
   uBoneTex: { value: unknown }
   uClipRow: { value: Float32Array }
   uClipFrames: { value: Float32Array }
   uClock: { value: number }
-  uRestPos: { value: Float32Array }
 }
 
 const seedOf = (x: number, z: number, station: number): number => {
@@ -200,9 +249,7 @@ export function clipOf(variant: Variant, pose: number, hash: number): { name: st
     return { name: hash < 0.93 ? 'yes' : 'no', loop: true }
   }
   if (pose === 3) return { name: 'jog', loop: true }
-  if (hash < 0.62) return { name: 'walk', loop: true }
-  if (hash < 0.85) return { name: 'walk_carry', loop: true }
-  return { name: 'walk_formal', loop: true }
+  return { name: hash < 0.65 ? 'walk' : 'walk_formal', loop: true }
 }
 
 /** The pose's bone matrix applied to a rest-space point: used to seat a sitter by its posed pelvis, not its feet. */
@@ -215,25 +262,44 @@ function posedPoint(set: ClipSet, frame: number, bone: number, point: Vector3): 
   )
 }
 
+/** Each sitting clip's posed pelvis (rig space, frame 0): a sitter is seated by it, not by its feet. */
+export function seatPelvis(set: ClipSet): Map<string, Vector3> {
+  const seat = new Map<string, Vector3>()
+  for (const clip of set.clips) {
+    if (!clip.name.startsWith('sit')) continue
+    seat.set(clip.name, posedPoint(set, clip.row, BONE.pelvis!, new Vector3(...restPositions(set)[BONE.pelvis!]!)))
+  }
+  return seat
+}
+
+/** Where a sitter's origin goes so its posed pelvis lands on the bake's seat (x, z) and a hand's breadth above the wall's top
+ *  (y): the instance is turned by `yaw + PI` and scaled by its own size, so the pelvis offset the clip pose has is turned
+ *  and scaled the same way, then taken out of the seat. */
+export function sitterOrigin(pelvis: Vector3 | undefined, x: number, y: number, z: number, yaw: number, length: number, build: number): [number, number, number] {
+  const p = pelvis ?? new Vector3(0, 0.54, -0.33)
+  const c = Math.cos(yaw + Math.PI), s = Math.sin(yaw + Math.PI)
+  const rx = (p.x * c + p.z * s) * length * build
+  const rz = (-p.x * s + p.z * c) * length * build
+  return [x - rx, y - (p.y - SEAT_CLEARANCE) * length, z - rz]
+}
+
+/** How far above the wall's top the posed pelvis joint sits (m at rest size): the thigh tube's own radius, so the cloth rests on the cap. */
+export const SEAT_CLEARANCE = 0.085
+
 /** The shared material: one program for both LODs and every variant, a MeshLambertMaterial whose vertex shader skins from
  *  the clip texture before the instance matrix. No TSL twin yet: the drive is WebGL only (common.md allows that, said here). */
 export function crowdMaterial(set: ClipSet): { material: MeshLambertMaterial; uniforms: CrowdUniforms } {
-  const rest = new Float32Array(23 * 3)
   const rows = new Float32Array(CLIPS.length)
   const frames = new Float32Array(CLIPS.length)
   set.clips.forEach((clip, i) => {
     rows[i] = clip.row
     frames[i] = clip.frames
   })
-  // The rig's rest joint positions, for the elder's stoop: the shader rotates a spine bone about its own rest origin.
-  const restPositions = boneRestPositions(set)
-  rest.set(restPositions)
   const uniforms: CrowdUniforms = {
     uBoneTex: { value: null },
     uClipRow: { value: rows },
     uClipFrames: { value: frames },
     uClock: { value: 0 },
-    uRestPos: { value: rest },
   }
   const boneTexture = new DataTexture(set.texture, set.width, set.height, RGBAFormat, FloatType)
   boneTexture.minFilter = NearestFilter
@@ -262,9 +328,9 @@ uniform highp sampler2D uBoneTex;
 uniform float uClipRow[${CLIPS.length}];
 uniform float uClipFrames[${CLIPS.length}];
 uniform float uClock;
-uniform vec3 uRestPos[23];
 varying vec3 vRegion;
-mat4 gB0; mat4 gB1;
+mat4 gB0; mat4 gB1; mat4 gB2;
+float gUpper = 0.0;
 mat4 boneAt(const in float bone, const in float row) {
   int x = int(bone) * 4;
   int y = int(row);
@@ -275,18 +341,9 @@ mat4 boneAt(const in float bone, const in float row) {
     texelFetch(uBoneTex, ivec2(x + 3, y), 0)
   );
 }
-mat4 spineBend(const in mat4 m, const in float bone, const in float angle) {
-  if (abs(angle) < 0.001) return m;
-  vec3 p = uRestPos[int(bone)];
-  mat4 around = mat4(1.0);
-  around[3].xyz = p - vec3(0.0);
-  mat4 un = mat4(1.0);
-  un[3].xyz = -p;
-  float c = cos(angle), s = sin(angle);
-  mat4 r = mat4(1.0);
-  r[1][1] = c; r[1][2] = s; r[2][1] = -s; r[2][2] = c;
-  return m * around * r * un;
-}
+// 1 for the bones above the hips (spine, neck, head, clavicles and arms), 0 for the pelvis and the legs: an elder's stoop
+// leans the upper body forward about the hip by this share.
+float upperShare(const in float bone) { return (bone > 1.5 && bone < 14.5) ? 1.0 : 0.0; }
 vec3 regionColour(const in float r) {
   int i = int(r + 0.5);
   if (i == 0) return aSkin;
@@ -294,7 +351,9 @@ vec3 regionColour(const in float r) {
   if (i == 2) return aTop;
   if (i == 3) return aBottom;
   if (i == 4) return aDrape;
-  return aBottom * 0.28;
+  if (i == 5) return aBottom * 0.14 + vec3(0.05, 0.042, 0.04);
+  if (i == 6) return vec3(0.66, 0.65, 0.62);
+  return vec3(0.045, 0.032, 0.032);
 }`,
       )
       .replace(
@@ -303,19 +362,26 @@ vec3 regionColour(const in float r) {
 float clipFrame = mod((uClock + aClip.y) * aClip.z * ${FPS}.0, uClipFrames[int(clipIndex)]);
 float row = uClipRow[int(clipIndex)] + floor(clipFrame);
 gB0 = boneAt(aSkinIndex.x, row);
-gB1 = boneAt(aSkinIndex.y, row);
-gB1 = spineBend(gB1, aSkinIndex.y, aClip.w);
-vec3 n0 = mat3(gB0) * objectNormal;
-vec3 n1 = mat3(gB1) * objectNormal;
-objectNormal = normalize(n0 * aSkinWeight.x + n1 * aSkinWeight.y);
+gB1 = aSkinWeight.y > 0.0 ? boneAt(aSkinIndex.y, row) : gB0;
+gB2 = aSkinWeight.z > 0.0 ? boneAt(aSkinIndex.z, row) : gB0;
+gUpper = aSkinWeight.x * upperShare(aSkinIndex.x) + aSkinWeight.y * upperShare(aSkinIndex.y) + aSkinWeight.z * upperShare(aSkinIndex.z);
+objectNormal = normalize(mat3(gB0) * objectNormal * aSkinWeight.x + mat3(gB1) * objectNormal * aSkinWeight.y + mat3(gB2) * objectNormal * aSkinWeight.z);
 vRegion = regionColour(aRegion);`,
       )
       .replace(
         '#include <skinning_vertex>',
-        `// Two influences are all this figure's rings use; the other two slots stay zero, so the shader does not fetch them.
-vec4 posed = gB0 * vec4(transformed, 1.0) * aSkinWeight.x
-  + gB1 * vec4(transformed, 1.0) * aSkinWeight.y;
-transformed = posed.xyz;`,
+        `vec4 bindPos = vec4(transformed, 1.0);
+vec3 posedPos = (gB0 * bindPos).xyz * aSkinWeight.x + (gB1 * bindPos).xyz * aSkinWeight.y + (gB2 * bindPos).xyz * aSkinWeight.z;
+// An elder's stoop: the upper body leans forward about the hip joint, by the share of this vertex that rides an upper bone.
+if (aClip.w != 0.0) {
+  float lean = aClip.w * gUpper;
+  float cs = cos(lean), sn = sin(lean);
+  vec3 pivot = vec3(0.0, 0.917, -0.05);
+  vec3 d = posedPos - pivot;
+  posedPos = pivot + vec3(d.x, cs * d.y - sn * d.z, sn * d.y + cs * d.z);
+  objectNormal = vec3(objectNormal.x, cs * objectNormal.y - sn * objectNormal.z, sn * objectNormal.y + cs * objectNormal.z);
+}
+transformed = posedPos;`,
       )
   }
   // One cache key for this shader; never the shared instanced-Lambert program.
@@ -331,40 +397,6 @@ transformed = posed.xyz;`,
   return { material, uniforms }
 }
 
-function boneRestPositions(set: ClipSet): number[] {
-  // The rest world positions, from the file's local rest transforms: only the translation columns are needed for the bend.
-  const out = new Array(23 * 3).fill(0)
-  const world: { q: number[]; p: number[] }[] = Array.from({ length: 23 }, () => ({ q: [0, 0, 0, 1], p: [0, 0, 0] }))
-  const rotate = (q: number[], p: number[]): number[] => {
-    const [x, y, z, w] = q as [number, number, number, number]
-    const ix = w * p[0]! + y * p[2]! - z * p[1]!
-    const iy = w * p[1]! + z * p[0]! - x * p[2]!
-    const iz = w * p[2]! + x * p[1]! - y * p[0]!
-    const iw = -x * p[0]! - y * p[1]! - z * p[2]!
-    return [ix * w + iw * -x + iy * -z - iz * -y, iy * w + iw * -y + iz * -x - ix * -z, iz * w + iw * -z + ix * -y - iy * -x]
-  }
-  for (let b = 0; b < 23; b++) {
-    const parent = set.parents[b]!
-    const local = [set.restT[b * 3]!, set.restT[b * 3 + 1]!, set.restT[b * 3 + 2]!]
-    const q = Array.from(set.restR.subarray(b * 4, b * 4 + 4))
-    if (parent === 0xff) world[b] = { q, p: local }
-    else {
-      const p = world[parent]!
-      world[b] = { q: quatMul(p.q, q), p: [p.p[0]! + rotate(p.q, local)[0]!, p.p[1]! + rotate(p.q, local)[1]!, p.p[2]! + rotate(p.q, local)[2]!] }
-    }
-    out[b * 3] = world[b]!.p[0]!
-    out[b * 3 + 1] = world[b]!.p[1]!
-    out[b * 3 + 2] = world[b]!.p[2]!
-  }
-  return out
-}
-
-function quatMul(a: number[], b: number[]): number[] {
-  const [ax, ay, az, aw] = a as [number, number, number, number]
-  const [bx, by, bz, bw] = b as [number, number, number, number]
-  return [aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz]
-}
-
 /** The LOD/variant base geometries, built once per world. */
 export function peopleGeometries(set: ClipSet): Map<string, BufferGeometry> {
   const map = new Map<string, BufferGeometry>()
@@ -374,6 +406,9 @@ export function peopleGeometries(set: ClipSet): Map<string, BufferGeometry> {
   return map
 }
 
+/** The per-instance attributes a group's meshes carry, in the order `writeLook` fills them. */
+const LOOK_ATTRIBUTES = [['aSkin', 3], ['aTop', 3], ['aBottom', 3], ['aDrape', 3], ['aClip', 4]] as const
+
 /** A geometry that shares a base figure's vertex buffers and carries its own instance attributes. */
 function instancedCopy(base: BufferGeometry, count: number): BufferGeometry {
   const geometry = new BufferGeometry()
@@ -381,7 +416,7 @@ function instancedCopy(base: BufferGeometry, count: number): BufferGeometry {
   geometry.setIndex(base.getIndex())
   geometry.boundingBox = base.boundingBox
   geometry.boundingSphere = base.boundingSphere
-  for (const [name, size] of [['aSkin', 3], ['aTop', 3], ['aBottom', 3], ['aDrape', 3], ['aClip', 4]] as const) {
+  for (const [name, size] of LOOK_ATTRIBUTES) {
     const attribute = new InstancedBufferAttribute(new Float32Array(count * size), size)
     attribute.setUsage(DynamicDrawUsage)
     geometry.setAttribute(name, attribute)
@@ -397,44 +432,57 @@ const scale = new Vector3()
 const up = new Vector3(0, 1, 0)
 export const crowdScratch = { matrix, position, rotation, scale, route: routeScratch }
 
-/** Builds the whole crowd: buckets, instances, movers and their conservative bounds. */
+/** How much farther than LOD_NEAR a person that is already near stays near: a figure standing at the line does not flicker. */
+/** A layer no camera looks at: where an empty instanced mesh waits without a visibility flip. */
+const EMPTY_LAYER = 31
+const LOD_HOLD = 2.5
+/** The contact blobs are drawn under the people this close to the camera: beyond it a blob is a pixel. */
+const BLOB_RANGE = 75
+/** A blob's footprint (m at rest size) and darkness: a pair of feet and a little around them, under a low sun. */
+const BLOB_SIZE: [number, number] = [0.95, 0.72]
+const BLOB_ALPHA = 0.5
+/** The soft blobs' own mesh: the vehicles' decal when there is a document to paint it in, a plain one for a test. */
+function blobMesh(capacity: number): InstancedMesh {
+  if (typeof document !== 'undefined') return contactShadowMesh(capacity)
+  const mesh = new InstancedMesh(new PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new MeshBasicMaterial({ transparent: true }), capacity)
+  mesh.instanceColor = new InstancedBufferAttribute(new Float32Array(capacity * 3).fill(1), 3)
+  mesh.count = 0
+  mesh.frustumCulled = false
+  return mesh
+}
+
+/** Builds the whole crowd: groups of persons, their near and far meshes, movers and conservative bounds. */
 export function buildCrowd(people: number[], street: number[], promenade: PromenadeLine, set: ClipSet): Crowd {
   const frame = promenadeFrame(promenade.points)
   const geometries = peopleGeometries(set)
   const { material, uniforms } = crowdMaterial(set)
   const furnitureMaterial = patchInstancedLambert(new MeshLambertMaterial({ name: 'people-furniture', vertexColors: true }))
-  const seat = new Map<string, Vector3>()
-  // A sitter's pelvis is placed on the wall's cap: the clip's own posed pelvis, not the figure's feet.
-  for (const clip of set.clips) {
-    if (!clip.name.startsWith('sit')) continue
-    const restPelvis = new Vector3(...restPositions(set)[BONE.pelvis!]!)
-    seat.set(clip.name, posedPoint(set, clip.row, BONE.pelvis!, restPelvis))
-  }
-  const variantOfRow = (row: { x: number; z: number; station: number; height: number; pose: number }) => variantOf(row)
-  const keys = new Map<string, number>()
+  const seat = seatPelvis(set)
   const rows: { row: number[]; variant: Variant; clip: { name: string; loop: boolean }; hash: number }[] = []
+  const counts = new Map<string, number>()
   for (let i = 0; i + PERSON <= people.length; i += PERSON) {
     const row = people.slice(i, i + PERSON) as number[]
     const x = row[0]!, z = row[1]!, pose = row[4]!, height = row[5]!, station = row[10]!
     const hash = seedOf(x, z, station)
-    const variant = variantOfRow({ x, z, station, height, pose })
+    const variant = variantOf({ x, z, station, height, pose })
     rows.push({ row, variant, clip: clipOf(variant, pose, hash), hash })
-    for (const lod of ['near', 'far'] as Lod[]) {
-      const key = `${blockOfStation(station)}:${variant}:${lod}`
-      keys.set(key, (keys.get(key) ?? 0) + 1)
-    }
+    const key = `${blockOfStation(station)}:${variant}`
+    counts.set(key, (counts.get(key) ?? 0) + 1)
   }
-  const buckets = new Map<string, { mesh: InstancedMesh; lod: Lod; total: number; next: number }>()
-  for (const [key, count] of keys) {
-    const [block, variant, lod] = key.split(':') as [string, Variant, Lod]
-    const geometry = instancedCopy(geometries.get(`${variant}:${lod}`)!, count)
-    const mesh = new InstancedMesh(geometry, material, count)
-    mesh.name = `people-${block}-${variant}-${lod}`
-    mesh.instanceMatrix.setUsage(DynamicDrawUsage)
-    mesh.count = 0
-    mesh.frustumCulled = true
-    mesh.boundingSphere = new Sphere()
-    buckets.set(key, { mesh, lod, total: count, next: 0 })
+  const groups = new Map<string, Group>()
+  for (const [key, count] of counts) {
+    const [block, variant] = key.split(':') as [string, Variant]
+    const make = (lod: Lod): InstancedMesh => {
+      const mesh = new InstancedMesh(instancedCopy(geometries.get(`${variant}:${lod}`)!, count), material, count)
+      mesh.name = `people-${block}-${variant}-${lod}`
+      mesh.instanceMatrix.setUsage(DynamicDrawUsage)
+      mesh.count = 0
+      mesh.visible = false
+      mesh.frustumCulled = true
+      mesh.boundingSphere = new Sphere()
+      return mesh
+    }
+    groups.set(key, { key, persons: [], nearMesh: make('near'), farMesh: make('far'), nearSlots: new Int32Array(count).fill(-1), farSlots: new Int32Array(count).fill(-1) })
   }
   // Furniture keeps its old two-part instanced Lambert draws.
   const furniture = new Map<string, { mesh: InstancedMesh; total: number; next: number }>()
@@ -454,60 +502,42 @@ export function buildCrowd(people: number[], street: number[], promenade: Promen
     furniture.set(key, { mesh, total: count, next: 0 })
   }
   const movers: Mover[] = []
-  // A scatter order, so a bucket's dropped tail by day is spread along it, not its far end (M3 PE1).
+  // A scatter order, so a group's dropped tail by day is spread along it, not its far end (M3 PE1).
   rows.sort((a, b) => seedOf(a.row[0]!, a.row[1]!, a.row[10]!) - seedOf(b.row[0]!, b.row[1]!, b.row[10]!))
   for (const { row, variant, clip, hash } of rows) {
-    const [x, z, y, yaw, pose, height, build, top, bottom, skin, station, lateral, speed] = row as [number, number, number, number, number, number, number, number, number, number, number, number, number]
+    const [x, z, y, yaw, pose, height, build, top, bottom, skin, station, lateral, bakedSpeed] = row as [number, number, number, number, number, number, number, number, number, number, number, number, number]
     const block = blockOfStation(station)
+    const group = groups.get(`${block}:${variant}`)!
     const length = height / FIGURE_HEIGHT
-    // The clip and its row in the file.
     const clipMeta = set.clips.find((c) => c.name === clip.name)!
     const clipIndex = set.clips.indexOf(clipMeta)
+    // The library's `jog` is a 5.4 m/s run; the bake's joggers go 1.4–3.4 m/s, which played in slow motion looks like a drifting
+    // stride. They run a little faster than baked (never under a steady 3 m/s) so the clip plays at 0.55–0.9 of its own speed.
+    const speed = pose === 3 ? Math.sign(bakedSpeed || 1) * Math.min(4.8, Math.max(3, Math.abs(bakedSpeed) * 1.4)) : bakedSpeed
     const rate = pose >= 2 ? Math.abs(speed) / Math.max(0.05, clipMeta.ground * length) : 0.7 + hash * 0.5
     // A sitter's own seat: its posed pelvis is put where the bake put its seat, and its feet hang over the wall.
     let ox = x, oy = y, oz = z
-    if (pose === 0) {
-      const pelvis = seat.get(clip.name) ?? new Vector3(0, 0.54, -0.33)
-      const c = Math.cos(yaw + Math.PI), s = Math.sin(yaw + Math.PI)
-      // Rotate the rig-space pelvis offset into the world's turned frame, then take it out of the instance's place.
-      const rx = pelvis.x * c + pelvis.z * s
-      const rz = -pelvis.x * s + pelvis.z * c
-      ox = x - rx * length
-      oz = z - rz * length
-      oy = y - (pelvis.y - 0.06) * length
-    }
+    if (pose === 0) [ox, oy, oz] = sitterOrigin(seat.get(clip.name), x, y, z, yaw, length, build)
     rotation.setFromAxisAngle(up, yaw + Math.PI)
     scale.set(length * build, length, length * build)
     position.set(ox, oy, oz)
     matrix.compose(position, rotation, scale)
-    const facing = pose === 2 || pose === 3 ? yaw : yaw
-    const slots: { mesh: InstancedMesh; index: number }[] = []
-    for (const lod of ['near', 'far'] as Lod[]) {
-      const bucket = buckets.get(`${block}:${variant}:${lod}`)!
-      const index = bucket.next++
-      bucket.mesh.setMatrixAt(index, matrix)
-      const geometry = bucket.mesh.geometry
-      const attr = (name: string) => geometry.getAttribute(name) as InstancedBufferAttribute
-      const skinAttr = attr('aSkin'), topAttr = attr('aTop'), bottomAttr = attr('aBottom'), drapeAttr = attr('aDrape'), clipAttr = attr('aClip')
-      colour.setHex(skin)
-      skinAttr.setXYZ(index, colour.r, colour.g, colour.b)
-      colour.setHex(top)
-      topAttr.setXYZ(index, colour.r, colour.g, colour.b)
-      colour.setHex(bottom)
-      bottomAttr.setXYZ(index, colour.r, colour.g, colour.b)
-      // The drape is the garment's own colour; a sari's pallu and a salwar's dupatta read as the top or the lower.
-      colour.setHex(variant === 'sari' ? bottom : top)
-      drapeAttr.setXYZ(index, colour.r, colour.g, colour.b)
-      clipAttr.setXYZW(index, clipIndex, hash * (clipMeta.frames / FPS), rate, variant === 'elder' ? 0.14 : 0)
-      for (const name of ['aSkin', 'aTop', 'aBottom', 'aDrape', 'aClip']) attr(name).needsUpdate = true
-      slots.push({ mesh: bucket.mesh, index })
+    const look = new Float32Array(16)
+    for (const [offset, hex] of [[0, skin], [3, top], [6, bottom], [9, variant === 'sari' ? bottom : top]] as const) {
+      colour.setHex(hex)
+      look[offset] = colour.r
+      look[offset + 1] = colour.g
+      look[offset + 2] = colour.b
     }
+    look.set([clipIndex, hash * (clipMeta.frames / FPS), rate, variant === 'elder' ? 0.27 : 0], 12)
+    const person: Person = { group, rank: group.persons.length, mover: null, matrix: matrix.toArray(new Float32Array(16)) as unknown as Float32Array, x, y, z, yaw, length, build, seated: pose === 0, look, near: false }
+    group.persons.push(person)
     if (MOVING.includes(pose as 2 | 3)) {
       const blockStart = Number(block) * PEOPLE_BLOCK
       const low = Math.max(ROUTE_INSET, blockStart)
       const high = Math.min(promenade.stations[promenade.stations.length - 1]! - ROUTE_INSET, blockStart + PEOPLE_BLOCK)
-      movers.push({
-        slots,
+      const mover: Mover = {
+        person,
         pose,
         station: Math.min(high, Math.max(low, station)),
         lateral,
@@ -520,13 +550,14 @@ export function buildCrowd(people: number[], street: number[], promenade: Promen
         phase: hash * 6.28,
         facing: yaw,
         rate,
-      })
+      }
+      person.mover = mover
+      movers.push(mover)
     }
   }
   for (let i = 0; i + STREET <= street.length; i += STREET) {
     const [x, z, yaw, kind, length] = street.slice(i, i + STREET) as [number, number, number, number, number]
-    const key = `${blockOfStation(streetStation(i))}:${kind}`
-    const bucket = furniture.get(key)
+    const bucket = furniture.get(`${blockOfStation(streetStation(i))}:${kind}`)
     if (!bucket) continue
     const index = bucket.next++
     rotation.setFromAxisAngle(up, yaw)
@@ -536,49 +567,59 @@ export function buildCrowd(people: number[], street: number[], promenade: Promen
     bucket.mesh.setMatrixAt(index, matrix)
     bucket.mesh.setColorAt(index, colour.setHex(FURNITURE_TINT[kind] ?? FURNITURE_TINT[0]))
   }
-  // Pieces: the block's buckets plus its furniture, with bounds over every instance and every mover's swept route.
+  // Pieces: the block's groups plus its furniture, with bounds over every person and every mover's swept route.
   const pieces: Piece[] = []
-  const byBlock = new Map<string, Bucket[]>()
-  for (const [key, bucket] of buckets) {
-    const block = key.split(':')[0]!
-    byBlock.set(block, [...(byBlock.get(block) ?? []), { mesh: bucket.mesh, lod: bucket.lod, total: bucket.total }])
-    bucket.mesh.instanceMatrix.needsUpdate = true
-  }
-  for (const [key, bucket] of furniture) {
-    const block = key.split(':')[0]!
-    byBlock.set(block, [...(byBlock.get(block) ?? []), { mesh: bucket.mesh, lod: null, total: bucket.total }])
-    bucket.mesh.instanceMatrix.needsUpdate = true
-    if (bucket.mesh.instanceColor) bucket.mesh.instanceColor.needsUpdate = true
-  }
-  for (const [block, list] of byBlock) {
-    const box = new Box3()
-    for (const { mesh } of list) {
-      mesh.geometry.computeBoundingBox()
-      const instance = new Matrix4()
-      const corner = new Vector3()
-      for (let i = 0; i < mesh.instanceMatrix.count; i++) {
-        mesh.getMatrixAt(i, instance)
-        const b = mesh.geometry.boundingBox!
-        for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) {
-          corner.set(x, y, z).applyMatrix4(instance)
-          box.expandByPoint(corner)
-        }
-      }
-      mesh.boundingSphere ??= new Sphere()
-      const sphere = new Sphere()
-      box.getBoundingSphere(sphere)
-      mesh.boundingSphere.copy(sphere)
+  const blocks = new Set([...groups.keys()].map((key) => key.split(':')[0]!).concat([...furniture.keys()].map((key) => key.split(':')[0]!)))
+  const corner = new Vector3()
+  for (const block of blocks) {
+    const own = [...groups.values()].filter((group) => group.key.startsWith(`${block}:`))
+    const stock = [...furniture].filter(([key]) => key.startsWith(`${block}:`)).map(([, bucket]) => ({ mesh: bucket.mesh, lod: null, total: bucket.total }) as Bucket)
+    for (const bucket of stock) {
+      bucket.mesh.instanceMatrix.needsUpdate = true
+      if (bucket.mesh.instanceColor) bucket.mesh.instanceColor.needsUpdate = true
     }
-    const own = movers.filter((mover) => list.some(({ mesh }) => mover.slots.some((slot) => slot.mesh === mesh)))
+    const box = new Box3()
+    for (const group of own) {
+      const rest = group.nearMesh.geometry.boundingBox!
+      for (const person of group.persons) {
+        matrix.fromArray(person.matrix)
+        for (const px of [rest.min.x, rest.max.x]) for (const py of [rest.min.y, rest.max.y]) for (const pz of [rest.min.z, rest.max.z]) box.expandByPoint(corner.set(px, py, pz).applyMatrix4(matrix))
+      }
+    }
+    for (const bucket of stock) {
+      bucket.mesh.geometry.computeBoundingBox()
+      for (let i = 0; i < bucket.total; i++) {
+        bucket.mesh.getMatrixAt(i, matrix)
+        const b = bucket.mesh.geometry.boundingBox!
+        for (const px of [b.min.x, b.max.x]) for (const py of [b.min.y, b.max.y]) for (const pz of [b.min.z, b.max.z]) box.expandByPoint(corner.set(px, py, pz).applyMatrix4(matrix))
+      }
+    }
+    const blockMovers = own.flatMap((group) => group.persons.flatMap((person) => (person.mover ? [person.mover] : [])))
     const sweep = new Box3()
-    for (const mover of own) sweptBox(frame, mover, sweep)
-    if (own.length) box.union(sweep)
+    for (const mover of blockMovers) {
+      sweptBox(frame, mover, sweep)
+      box.union(sweep)
+    }
     const sphere = new Sphere()
     box.getBoundingSphere(sphere)
-    for (const { mesh } of list) mesh.boundingSphere!.copy(sphere)
-    pieces.push({ key: block, bounds: { box, centre: box.getCenter(new Vector3()), half: box.getSize(new Vector3()).multiplyScalar(0.5) }, buckets: list, movers: own, hidden: false })
+    for (const group of own) {
+      group.nearMesh.boundingSphere!.copy(sphere)
+      group.farMesh.boundingSphere!.copy(sphere)
+    }
+    for (const bucket of stock) {
+      bucket.mesh.boundingSphere ??= new Sphere()
+      bucket.mesh.boundingSphere.copy(sphere)
+    }
+    pieces.push({ key: block, bounds: { box, centre: box.getCenter(new Vector3()), half: box.getSize(new Vector3()).multiplyScalar(0.5) }, groups: own, furniture: stock, movers: blockMovers, hidden: false })
   }
-  return { pieces, movers, clock: 0, frame, set, uniforms, geometries: [...geometries.values()], materials: [material, furnitureMaterial] }
+  const blobs = blobMesh(Math.max(1, rows.length))
+  blobs.name = 'people-blobs'
+  // The vehicles' shadow counters read every decal's draw; these are the crowd's own and are not vehicle shadows.
+  blobs.onBeforeRender = () => {}
+  blobs.instanceColor!.array.fill(BLOB_ALPHA)
+  const crowd: Crowd = { pieces, movers, clock: 0, frame, set, uniforms, geometries: [...geometries.values()], materials: [material, furnitureMaterial], blobs, drawn: { near: 0, far: 0 } }
+  // The people who stay put are placed once: their slots are filled on the first frame that draws them.
+  return crowd
 }
 
 function sweptBox(frame: PromenadeFrame, mover: Mover, out: Box3): void {
@@ -594,27 +635,44 @@ function sweptBox(frame: PromenadeFrame, mover: Mover, out: Box3): void {
   out.expandByPoint(point.set(at.x + FIGURE_REACH, mover.y + FIGURE_TOP, at.z + FIGURE_REACH))
 }
 
-/** One frame: the haze cutoff, the LOD switch, the fade counts, and the movers' matrices. The clip time is a uniform. */
+/** Writes a person's colours, clip and playback into a mesh's instance attributes at `slot`. */
+function writeLook(mesh: InstancedMesh, slot: number, person: Person): void {
+  let at = 0
+  for (const [name, size] of LOOK_ATTRIBUTES) {
+    const attribute = mesh.geometry.getAttribute(name) as InstancedBufferAttribute
+    const array = attribute.array as Float32Array
+    for (let k = 0; k < size; k++) array[slot * size + k] = person.look[at + k]!
+    attribute.needsUpdate = true
+    at += size
+  }
+}
+
+/** One frame: the haze cutoff, the fade counts, each person's LOD by its own distance, and the movers' matrices. The clip
+ *  time is a uniform, so a frame writes only the movers' matrices and whoever changed slot. */
 export function updateCrowd(crowd: Crowd, view: View, evening: boolean, dt: number): void {
   crowd.clock += dt
   crowd.uniforms.uClock.value = crowd.clock
+  let near = 0, far = 0, blobs = 0
+  const blobMatrix = crowd.blobs.instanceMatrix.array as Float32Array
+  const eye = view.at
+  const [blobWidth, blobDepth] = BLOB_SIZE
   for (const piece of crowd.pieces) {
     piece.hidden = awayAt(boundsAt(piece.bounds, haze, view), piece.hidden)
     const distance = boundsDistance(piece.bounds, view)
     const fade = piece.hidden ? 0 : fadeAt(distance)
-    const near = distance < LOD_NEAR
-    for (const bucket of piece.buckets) {
-      if (bucket.lod === null) {
-        bucket.mesh.visible = !piece.hidden
-        bucket.mesh.count = fade <= 0 ? 0 : Math.max(1, Math.round(bucket.total * fade))
-      } else {
-        const drawn = !piece.hidden && bucket.lod === (near ? 'near' : 'far')
-        bucket.mesh.visible = drawn
-        // The same count on both LODs, and the same scatter order: the thinning never jumps when the LOD switches.
-        bucket.mesh.count = !drawn || fade <= 0 ? 0 : Math.max(1, Math.round(bucket.total * fade * (evening ? 1 : DAY_SHARE)))
-      }
+    for (const bucket of piece.furniture) {
+      bucket.mesh.visible = !piece.hidden
+      bucket.mesh.count = fade <= 0 ? 0 : Math.max(1, Math.round(bucket.total * fade))
     }
-    if (piece.hidden) continue
+    if (piece.hidden || fade <= 0) {
+      for (const group of piece.groups) {
+        group.nearMesh.visible = group.farMesh.visible = false
+        group.nearMesh.count = group.farMesh.count = 0
+        group.nearMesh.layers.set(EMPTY_LAYER)
+        group.farMesh.layers.set(EMPTY_LAYER)
+      }
+      continue
+    }
     for (const mover of piece.movers) {
       const at = routeAt(crowd.frame, mover.station, mover.lateral, routeScratch)
       // The bake's yaw is the route's own; when it turns round it keeps facing forward and eases round rather than flipping.
@@ -625,12 +683,64 @@ export function updateCrowd(crowd: Crowd, view: View, evening: boolean, dt: numb
       rotation.setFromAxisAngle(up, mover.facing + Math.PI)
       scale.set(length * mover.build, length, length * mover.build)
       matrix.compose(position, rotation, scale)
-      for (const slot of mover.slots) {
-        slot.mesh.setMatrixAt(slot.index, matrix)
-        slot.mesh.instanceMatrix.needsUpdate = true
+      matrix.toArray(mover.person.matrix)
+      mover.person.x = at.x
+      mover.person.z = at.z
+      mover.person.yaw = mover.facing
+    }
+    const share = fade * (evening ? 1 : DAY_SHARE)
+    for (const group of piece.groups) {
+      // The same persons, in the same scatter order, whatever their LOD: the thinning never jumps when one changes mesh.
+      const drawn = Math.max(1, Math.round(group.persons.length * share))
+      let nearCount = 0, farCount = 0
+      let nearMoved = false, farMoved = false
+      for (let r = 0; r < drawn; r++) {
+        const person = group.persons[r]!
+        const dx = eye.x - person.x, dy = eye.y - (person.y + 1), dz = eye.z - person.z
+        const limit = person.near ? LOD_NEAR + LOD_HOLD : LOD_NEAR
+        const d2 = dx * dx + dy * dy + dz * dz
+        person.near = d2 < limit * limit
+        const mesh = person.near ? group.nearMesh : group.farMesh
+        const slots = person.near ? group.nearSlots : group.farSlots
+        const slot = person.near ? nearCount++ : farCount++
+        const fresh = slots[slot] !== r
+        if (fresh) {
+          slots[slot] = r
+          writeLook(mesh, slot, person)
+        }
+        if (fresh || person.mover) {
+          ;(mesh.instanceMatrix.array as Float32Array).set(person.matrix, slot * 16)
+          if (person.near) nearMoved = true
+          else farMoved = true
+        }
+        if (!person.seated && d2 < BLOB_RANGE * BLOB_RANGE && blobs < crowd.blobs.instanceMatrix.count) {
+          position.set(person.x, person.y + 0.025, person.z)
+          rotation.setFromAxisAngle(up, person.yaw)
+          scale.set(blobWidth * person.length * person.build, 1, blobDepth * person.length)
+          matrix.compose(position, rotation, scale)
+          matrix.toArray(blobMatrix, blobs * 16)
+          blobs++
+        }
       }
+      group.nearMesh.count = nearCount
+      group.farMesh.count = farCount
+      // `visible` belongs to the haze (a block appears or goes at its fog cutoffs, and the haze watch holds it to that), so a
+      // mesh that is empty because nobody is that close is taken off the camera's layer instead: the LOD swapping one person
+      // is not a flip, and an empty mesh must not cost a draw call.
+      group.nearMesh.visible = group.farMesh.visible = true
+      group.nearMesh.layers.set(nearCount > 0 ? 0 : EMPTY_LAYER)
+      group.farMesh.layers.set(farCount > 0 ? 0 : EMPTY_LAYER)
+      if (nearMoved) group.nearMesh.instanceMatrix.needsUpdate = true
+      if (farMoved) group.farMesh.instanceMatrix.needsUpdate = true
+      near += nearCount
+      far += farCount
     }
   }
+  crowd.blobs.count = blobs
+  crowd.blobs.instanceMatrix.needsUpdate = true
+  crowd.blobs.visible = blobs > 0
+  crowd.drawn.near = near
+  crowd.drawn.far = far
   for (const mover of crowd.movers) {
     mover.station += mover.speed * dt
     if (mover.station < mover.low) {
@@ -643,12 +753,29 @@ export function updateCrowd(crowd: Crowd, view: View, evening: boolean, dt: numb
   }
 }
 
+/** Every mesh the crowd draws: the groups' near and far meshes, the furniture, and the contact blobs. */
+export function crowdMeshes(crowd: Crowd): InstancedMesh[] {
+  return [...crowd.pieces.flatMap((piece) => [...piece.groups.flatMap((group) => [group.nearMesh, group.farMesh]), ...piece.furniture.map((bucket) => bucket.mesh)]), crowd.blobs]
+}
+
 /** Frees a world's crowd geometry, materials and its bone texture (made per build by crowdMaterial; the clip arrays stay). */
 export function releaseCrowd(crowd: Crowd): void {
   ;(crowd.uniforms.uBoneTex.value as { dispose(): void } | null)?.dispose()
-  for (const piece of crowd.pieces) for (const { mesh } of piece.buckets) {
-    mesh.geometry.dispose()
-    mesh.dispose()
+  for (const piece of crowd.pieces) {
+    for (const group of piece.groups) for (const mesh of [group.nearMesh, group.farMesh]) {
+      mesh.geometry.dispose()
+      mesh.dispose()
+    }
+    for (const { mesh } of piece.furniture) {
+      mesh.geometry.dispose()
+      mesh.dispose()
+    }
+  }
+  if (typeof document !== 'undefined') releaseShadowMesh(crowd.blobs)
+  else {
+    crowd.blobs.geometry.dispose()
+    ;(crowd.blobs.material as MeshBasicMaterial).dispose()
+    crowd.blobs.dispose()
   }
   for (const geometry of crowd.geometries) geometry.dispose()
   for (const material of crowd.materials) material.dispose()

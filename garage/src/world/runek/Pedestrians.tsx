@@ -1,10 +1,10 @@
-// The crowd's renderer (S2): one InstancedMesh a block × variant × LOD, all drawing through one custom Lambert program whose
-// vertex shader skins from the clip bone texture (crowd.ts builds the meshes; this component only mounts them). The group is
+// The crowd's renderer (S2): near and far InstancedMeshes a block × variant, all drawing through one custom Lambert program whose
+// vertex shader skins from the clip bone texture (crowd.ts builds the meshes and the contact blobs under the people; this component only mounts them). The group is
 // named for the composition pass and holds the meshes as primitives, as the world's other built-once meshes do.
 //
 // WebGL only: the shader has no TSL/WebGPU twin yet (common.md allows that in M4), said here so a later port knows.
 import { useLayoutEffect } from 'react'
-import type { Crowd } from './people/crowd'
+import { crowdMeshes, type Crowd } from './people/crowd'
 
 /** Props: the built crowd. `position`, `rotation` and `seed` are not used — the crowd's places come from the bake, which is
  *  the world data the app passes in — but they are part of the runek component shape and are accepted for it. */
@@ -25,12 +25,12 @@ export function Pedestrians({ crowd, position = [0, 0, 0], rotation = [0, 0, 0],
   useLayoutEffect(() => {
     return () => {
       // The meshes are owned by the crowd (releaseCrowd), which the area's close calls; this only stops drawing them.
-      for (const piece of crowd.pieces) for (const { mesh } of piece.buckets) mesh.visible = false
+      for (const mesh of crowdMeshes(crowd)) mesh.visible = false
     }
   }, [crowd])
   return (
     <group name="pedestrians" position={position} rotation={rotation} userData={{ seed }}>
-      {crowd.pieces.flatMap((piece) => piece.buckets.map(({ mesh }) => <primitive key={`${piece.key}-${mesh.name}`} object={mesh} />))}
+      {crowdMeshes(crowd).map((mesh) => <primitive key={mesh.name || mesh.uuid} object={mesh} />)}
     </group>
   )
 }

@@ -12,7 +12,7 @@ const set = readClips(bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.byte
 const triangles = (geometry: BufferGeometry): number => (geometry.index ? geometry.index.count : geometry.getAttribute('position').count) / 3
 
 describe('the clip file', () => {
-  it('is under the 150 KB download budget, with the twelve promenade clips and no wave', () => {
+  it('is under the 150 KB download budget, with the eleven promenade clips and no wave', () => {
     expect(bin.byteLength).toBeLessThan(150 * 1024)
     expect(set.clips).toHaveLength(CLIPS.length)
     expect(set.clips.map((clip) => clip.name)).toEqual(CLIPS.map((clip) => clip.name))
@@ -75,7 +75,7 @@ describe('a skinned figure', () => {
     }
   })
 
-  it('spends the near LOD’s 2,000–4,000 triangles and the far LOD’s 300–600 in every variant', () => {
+  it('spends the near LOD’s 2,000–2,800 triangles and the far LOD’s 200–500 in every variant', () => {
     const counted: string[] = []
     for (const variant of VARIANTS) {
       for (const lod of ['near', 'far'] as Lod[]) {
@@ -83,11 +83,11 @@ describe('a skinned figure', () => {
         const total = triangles(figure.geometry)
         counted.push(`${variant}/${lod} ${total}`)
         if (lod === 'near') {
-          expect(total, `${variant} near`).toBeGreaterThanOrEqual(850)
-          expect(total, `${variant} near`).toBeLessThanOrEqual(4000)
+          expect(total, `${variant} near`).toBeGreaterThanOrEqual(2000)
+          expect(total, `${variant} near`).toBeLessThanOrEqual(2800)
         } else {
-          expect(total, `${variant} far`).toBeGreaterThanOrEqual(300)
-          expect(total, `${variant} far`).toBeLessThanOrEqual(600)
+          expect(total, `${variant} far`).toBeGreaterThanOrEqual(200)
+          expect(total, `${variant} far`).toBeLessThanOrEqual(500)
         }
       }
     }
@@ -110,7 +110,7 @@ describe('a skinned figure', () => {
         }
         expect(sum, `${variant} vertex ${i}`).toBeCloseTo(1, 4)
         expect(region.getX(i)).toBeGreaterThanOrEqual(0)
-        expect(region.getX(i)).toBeLessThanOrEqual(5)
+        expect(region.getX(i)).toBeLessThanOrEqual(7)
       }
       // The four colour regions a palette carries are all used by a dressed figure.
       const regions = new Set(Array.from({ length: region.count }, (_, i) => region.getX(i)))

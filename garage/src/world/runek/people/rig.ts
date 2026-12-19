@@ -43,7 +43,8 @@ export const BONES: readonly Bone[] = [
 /** A bone's index by its GLB name, for the figure builder's weights. */
 export const BONE = Object.fromEntries(BONES.map((bone, index) => [bone.gltf, index])) as Record<string, number>
 
-/** The clips the promenade needs, in the order the file stores them. `ground` is how far the clip's root travels (m) in
+/** The clips the promenade needs (the source's `walk_carry` is left out: it is a heavy-box carry, a backward lean with both arms
+ *  held out in front, which read as a falling figure on a walker with nothing in the hands), in the order the file stores them. `ground` is how far the clip's root travels (m) in
  *  one cycle, which is what the walkers' playback rate is calibrated against; 0 for a clip that stands still. */
 export type ClipMeta = { name: string; loop: boolean }
 export const CLIPS: readonly ClipMeta[] = [
@@ -53,7 +54,6 @@ export const CLIPS: readonly ClipMeta[] = [
   { name: 'idle_arms_crossed', loop: true },
   { name: 'walk', loop: true },
   { name: 'walk_formal', loop: true },
-  { name: 'walk_carry', loop: true },
   { name: 'jog', loop: true },
   { name: 'sit', loop: true },
   { name: 'sit_talking', loop: true },

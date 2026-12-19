@@ -16,7 +16,7 @@ import { Pedestrians } from './runek/Pedestrians'
 export { buildCrowd, crowdScratch, updateCrowd, releaseCrowd, turn, fadeAt, lineAt, promenadeFrame, promenadeLine, routeAt, routeScratch, stationAlong, PEOPLE_BLOCK, PEOPLE_FADE, ROUTE_INSET, DAY_SHARE, MOVING, FURNITURE_TINT, LOD_NEAR, variantOf, clipOf }
 export type { Crowd, Mover, Piece, PromenadeLine }
 
-/** The clip library, served beside area.json. The 110.9 KB file is fetched as the world mounts; the compile owner uploads its
+/** The clip library, served beside area.json. The ~119 KB file is fetched as the world mounts; the compile owner uploads its
  *  bone texture before the reveal. */
 const CLIPS_URL = `${import.meta.env.BASE_URL}world/people-clips.bin`
 

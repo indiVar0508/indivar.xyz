@@ -1,14 +1,19 @@
-// The promenade crowd's skinned figures (S2): pure, seeded geometry built around the clip rig's own rest pose, so the same
-// 23 bones that animate the crowd's clips drive this body. A ring-built torso, tubes for the limbs, a face with a nose, brow
-// and ears, a hair cap or bun, mitten hands and shoes — the "ring-torso" recipe from the motion project's
-// characters.rs (MIT OR Apache-2.0), reworked here for this rig and its variants.
+// The promenade crowd's skinned figures (S2, reworked in S2b): pure, seeded geometry built around the clip rig's own rest pose,
+// so the same 23 bones that animate the crowd's clips drive this body. Limbs are single continuous sweeps of rings (shoulder →
+// elbow → wrist → hand, hip → knee → ankle) whose skin weights hand over from one bone to the next only near each joint, so an
+// elbow bends where an elbow is and the upper arm stays straight; the torso is stacked elliptical rings from the crotch to the
+// collar with a real waist, chest, shoulder slope and hips; the head has a jaw-less egg of a skull, a nose, a brow, eyes, a
+// mouth line, ears and a hair cap seated back on the skull so a hairline shows. The ring-torso idea comes from the motion
+// project's characters.rs (MIT OR Apache-2.0); the construction below is this crowd's own.
 //
-// Every vertex carries four skin influences and a region id: skin, hair, upper garment, lower garment, drape/accessory and
-// shoe. One instance therefore carries several colours through the palette the renderer passes in, and one draw covers a
-// whole person. The geometry is built at the rig's rest size (about 1.7 m), facing +Z like the rig; the renderer turns it.
+// Every vertex carries up to three skin influences (the shader reads three; only a skirt's use the third) and a region id: skin, hair, upper garment, lower garment,
+// drape, shoe, grey hair, and a near-black for eyes and mouth. One instance therefore carries several colours through the
+// palette the renderer passes in, and one draw covers a whole person. The geometry is built at the rig's rest size (about
+// 1.7 m), facing +Z like the rig; the renderer turns it. Normals are smooth over shared vertices, with a duplicated ring
+// wherever the region changes (a hem, a cuff) so that edge stays crisp.
 //
-// Determinism: the only seed use is picking the hair bun and the child's head size, both from `rng(seed)`-style hashing, so
-// building the same variant at the same seed twice gives identical arrays (a test holds it).
+// Determinism: the only seed use is the small per-person choices (hair, sleeves), all from a mulberry32 stream, so building
+// the same variant at the same seed twice gives identical arrays (a test holds it).
 import { BufferGeometry, Float32BufferAttribute, Uint8BufferAttribute } from 'three'
 import { BONE, BONES } from './rig.ts'
 import type { ClipSet } from './clips.ts'
@@ -17,27 +22,32 @@ import type { ClipSet } from './clips.ts'
 export type Variant = 'man' | 'sari' | 'salwar' | 'jogger' | 'child' | 'elder'
 export const VARIANTS: readonly Variant[] = ['man', 'sari', 'salwar', 'jogger', 'child', 'elder'] as const
 
-/** The two levels of detail: the near one seen within the people's haze band, the far one beyond it. */
+/** The two levels of detail: the near one seen close to the camera, the far one beyond it. */
 export type Lod = 'near' | 'far'
 
 /** A skinned figure geometry and what it cost. */
 export type Figure = { geometry: BufferGeometry; triangles: number }
 
-/** Region ids, in the shader's palette order. */
-export const REGION = { skin: 0, hair: 1, upper: 2, lower: 3, drape: 4, shoe: 5 } as const
+/** Region ids, in the shader's palette order. `grey` is an elder's hair; `dark` is the eyes and the mouth. */
+export const REGION = { skin: 0, hair: 1, upper: 2, lower: 3, drape: 4, shoe: 5, grey: 6, dark: 7 } as const
 
 type Vec = [number, number, number]
-type Weight = [number, number] // two influences are enough at this size; a vertex is near one or two bones
+type Weight = [number, number] // [bone, weight]; the shader reads up to three influences
 
 const v = (x: number, y: number, z: number): Vec => [x, y, z]
 const add = (a: Vec, b: Vec): Vec => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 const sub = (a: Vec, b: Vec): Vec => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 const mul = (a: Vec, s: number): Vec => [a[0] * s, a[1] * s, a[2] * s]
 const lerp = (a: Vec, b: Vec, t: number): Vec => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+const mix = (a: number, b: number, t: number): number => a + (b - a) * t
 const cross = (a: Vec, b: Vec): Vec => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 const unit = (a: Vec): Vec => {
   const l = Math.hypot(a[0], a[1], a[2]) || 1
   return [a[0] / l, a[1] / l, a[2] / l]
+}
+const smooth = (a: number, b: number, x: number): number => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)))
+  return t * t * (3 - 2 * t)
 }
 
 /** A tiny seeded PRNG (mulberry32, the same one the bake uses): geometry never touches Math.random. */
@@ -91,30 +101,28 @@ function qmul(a: number[], b: number[]): number[] {
   ]
 }
 
+/** The spine chain's bones, pelvis up, for weights by height. */
+const SPINE = ['pelvis', 'spine_01', 'spine_02', 'spine_03', 'neck_01', 'Head'].map((name) => BONE[name]!)
+
 /** Weights by y along the spine: a vertex at `y` is shared by the two spine bones around it. */
 function spineWeights(rest: Vec[], y: number): Weight[] {
-  const chain = ['pelvis', 'spine_01', 'spine_02', 'spine_03', 'neck_01', 'Head'].map((name) => BONE[name]!)
-  const ys = chain.map((b) => rest[b]![1])
-  if (y <= ys[0]!) return [[chain[0]!, 1]]
-  if (y >= ys[ys.length - 1]!) return [[chain[chain.length - 1]!, 1]]
-  for (let i = 0; i + 1 < chain.length; i++) {
+  const ys = SPINE.map((b) => rest[b]![1])
+  if (y <= ys[0]!) return [[SPINE[0]!, 1]]
+  if (y >= ys[ys.length - 1]!) return [[SPINE[SPINE.length - 1]!, 1]]
+  for (let i = 0; i + 1 < SPINE.length; i++) {
     if (y <= ys[i + 1]!) {
       const t = (y - ys[i]!) / Math.max(1e-6, ys[i + 1]! - ys[i]!)
       return [
-        [chain[i]!, 1 - t],
-        [chain[i + 1]!, t],
+        [SPINE[i]!, 1 - t],
+        [SPINE[i + 1]!, t],
       ]
     }
   }
-  return [[chain[chain.length - 1]!, 1]]
+  return [[SPINE[SPINE.length - 1]!, 1]]
 }
 
 const W1 = (bone: number): Weight[] => [[bone, 1]]
-const W2 = (a: number, b: number, t: number): Weight[] =>
-  t <= 0 ? [[a, 1]] : t >= 1 ? [[b, 1]] : [
-    [a, 1 - t],
-    [b, t],
-  ]
+const W2 = (a: number, b: number, t: number): Weight[] => (t <= 0 ? [[a, 1]] : t >= 1 ? [[b, 1]] : [[a, 1 - t], [b, t]])
 
 /** The mesh under construction: flat arrays, indexed later. */
 type Acc = {
@@ -128,11 +136,10 @@ type Acc = {
 
 const empty = (): Acc => ({ position: [], skinIndex: [], skinWeight: [], region: [], index: [], vertices: 0 })
 
-/** One vertex, with up to four influences packed for the shader. The first two weights are the body's; a ring vertex's
- *  remaining two slots are zero. */
+/** One vertex with up to three influences packed for the shader (four slots, the last zero). */
 function vertex(acc: Acc, p: Vec, weights: Weight[], region: number): number {
   acc.position.push(p[0], p[1], p[2])
-  const pairs = weights.filter(([, w]) => w > 1e-4).slice(0, 4)
+  const pairs = weights.filter(([, w]) => w > 1e-4).slice(0, 3)
   const total = pairs.reduce((sum, [, w]) => sum + w, 0) || 1
   for (let i = 0; i < 4; i++) {
     const pair = pairs[i]
@@ -143,21 +150,26 @@ function vertex(acc: Acc, p: Vec, weights: Weight[], region: number): number {
   return acc.vertices++
 }
 
-/** The frame around a limb's axis: two unit vectors across it. */
+/** The frame around an axis: two unit vectors across it, `across` first (x for a vertical axis, z for a horizontal one is
+ *  `depth`), the same orientation every ring so quads do not twist. */
 function frame(axis: Vec): [Vec, Vec] {
   const ref: Vec = Math.abs(axis[1]) > 0.9 ? v(0, 0, 1) : v(0, 1, 0)
   const right = unit(cross(ref, axis))
   return [right, unit(cross(axis, right))]
 }
 
-/** A ring of `sides` vertices round `centre`, in the plane across `axis`, elliptical (`across` × `depth`). */
-function ring(acc: Acc, centre: Vec, axis: Vec, across: number, depth: number, sides: number, weights: Weight[], region: number, phase = 0): number {
-  const [right, up] = frame(axis)
+/** One ring of a sweep: where it is, which way the sweep runs, its two radii, its weights and its region. `after` is the
+ *  region the NEXT quads take: a ring that has it is emitted twice at the same place, so a hem is a hard edge. */
+type RingSpec = { c: Vec; axis: Vec; a: number; b: number; w: Weight[]; region: number; after?: number; phase?: number }
+
+/** A ring of `sides` vertices; returns the index of the first. */
+function ring(acc: Acc, r: RingSpec, sides: number, region: number): number {
+  const [right, up] = frame(r.axis)
   const first = acc.vertices
+  const phase = r.phase ?? 0
   for (let i = 0; i < sides; i++) {
     const angle = phase + (i / sides) * Math.PI * 2
-    const p = add(centre, add(mul(right, Math.cos(angle) * across), mul(up, Math.sin(angle) * depth)))
-    vertex(acc, p, weights, region)
+    vertex(acc, add(r.c, add(mul(right, Math.cos(angle) * r.a), mul(up, Math.sin(angle) * r.b))), r.w, region)
   }
   return first
 }
@@ -167,120 +179,255 @@ function bridge(acc: Acc, a: number, b: number, sides: number): void {
   for (let i = 0; i < sides; i++) {
     const a0 = a + i, a1 = a + ((i + 1) % sides)
     const b0 = b + i, b1 = b + ((i + 1) % sides)
-    acc.index.push(a0, b0, b1, a0, b1, a1)
+    // Outward-facing for a ring built counter-clockwise about its axis (frame() makes it so) and swept along +axis.
+    acc.index.push(a0, b1, b0, a0, a1, b1)
   }
 }
 
-/** Closes a ring with a fan to a centre point. */
-function cap(acc: Acc, first: number, sides: number, centre: Vec, weights: Weight[], region: number): void {
+/** Closes a ring with a fan to a centre point. `flip` winds it the other way, for the ring at the far end of a sweep. */
+function fan(acc: Acc, first: number, sides: number, centre: Vec, weights: Weight[], region: number, flip: boolean): void {
   const c = vertex(acc, centre, weights, region)
-  for (let i = 0; i < sides; i++) acc.index.push(c, first + i, first + ((i + 1) % sides))
-}
-
-/** A tapered tube from `a` to `b`, its radius easing out at the joints so a bent knee keeps its volume. Rings along the
- *  segment are shared between the two bones by `wa`→`wb`; `sides` is the only LOD knob that matters at this size. */
-function tube(acc: Acc, a: Vec, b: Vec, ra: number, rb: number, sides: number, boneA: number, boneB: number, region: number, rings: number, capEnds: boolean, bulge = 0.08): void {
-  const axis = unit(sub(b, a))
-  const centres: number[] = []
-  for (let r = 0; r <= rings; r++) {
-    const t = r / rings
-    const centre = lerp(a, b, t)
-    // A little thickness over the joint: r * (1 + bulge * sin(pi t)), so elbows and knees read as joints not hinges.
-    const radius = (ra + (rb - ra) * t) * (1 + bulge * Math.sin(Math.PI * t))
-    centres.push(ring(acc, centre, axis, radius, radius * 0.94, sides, W2(boneA, boneB, t), region))
-  }
-  for (let r = 0; r < rings; r++) bridge(acc, centres[r]!, centres[r + 1]!, sides)
-  if (capEnds) {
-    cap(acc, centres[0]!, sides, a, W1(boneA), region)
-    cap(acc, centres[rings]!, sides, b, W1(boneB), region)
+  for (let i = 0; i < sides; i++) {
+    if (flip) acc.index.push(c, first + i, first + ((i + 1) % sides))
+    else acc.index.push(c, first + ((i + 1) % sides), first + i)
   }
 }
 
-/** The torso as stacked elliptical rings from the pelvis to the collar bones, weighted by height down the spine. */
-function torso(acc: Acc, rest: Vec[], sides: number, rings: number, region: number, profile: (t: number) => [number, number], bottom: number, top: number, zBias = 0.01): void {
-  const centres: number[] = []
-  for (let r = 0; r <= rings; r++) {
-    const t = r / rings
-    const y = bottom + (top - bottom) * t
-    const [across, depth] = profile(t)
-    centres.push(ring(acc, [0, y, zBias * Math.sin(Math.PI * t)], v(0, 1, 0), across, depth, sides, spineWeights(rest, y), region, 0.2))
+/** A sweep of rings along a path, ends closed with a domed cap of depth `domeStart`/`domeEnd` (0 = a flat fan). The frame
+ *  of every ring comes from its own axis, so the quads between rings keep one winding whichever way the limb runs. */
+function sweep(acc: Acc, rings: RingSpec[], sides: number, domeStart = 0, domeEnd = 0): void {
+  const firsts: number[] = []
+  const first = rings[0]!
+  if (domeStart > 0) {
+    const tip = ring(acc, { ...first, c: sub(first.c, mul(first.axis, domeStart * 0.62)), a: first.a * 0.72, b: first.b * 0.72 }, sides, first.region)
+    firsts.push(tip)
   }
-  for (let r = 0; r < rings; r++) bridge(acc, centres[r]!, centres[r + 1]!, sides)
-  cap(acc, centres[0]!, sides, [0, bottom, 0], spineWeights(rest, bottom), region)
-  cap(acc, centres[rings]!, sides, [0, top, 0], spineWeights(rest, top), region)
+  for (let i = 0; i < rings.length; i++) {
+    const r = rings[i]!
+    firsts.push(ring(acc, r, sides, r.region))
+    if (r.after !== undefined) firsts.push(ring(acc, r, sides, r.after))
+  }
+  const last = rings[rings.length - 1]!
+  if (domeEnd > 0) firsts.push(ring(acc, { ...last, c: add(last.c, mul(last.axis, domeEnd * 0.62)), a: last.a * 0.72, b: last.b * 0.72 }, sides, last.after ?? last.region))
+  for (let i = 0; i + 1 < firsts.length; i++) bridge(acc, firsts[i]!, firsts[i + 1]!, sides)
+  const startC = domeStart > 0 ? sub(first.c, mul(first.axis, domeStart)) : first.c
+  const endC = domeEnd > 0 ? add(last.c, mul(last.axis, domeEnd)) : last.c
+  fan(acc, firsts[0]!, sides, startC, first.w, first.region, false)
+  fan(acc, firsts[firsts.length - 1]!, sides, endC, last.w, last.after ?? last.region, true)
 }
 
-/** A UV sphere for the head and its hair, squashed to a skull: `region` and `weights` make the same builder serve both. */
-function sphere(acc: Acc, centre: Vec, radius: number, squash: Vec, sides: number, stacks: number, weights: Weight[], region: number, from = 0, to = Math.PI): void {
+/** One joint of a limb chain: its place, and the bone that carries the segment that starts there. */
+type Joint = { p: Vec; bone: number }
+
+/** The skin weights for a point a fraction `t` along the segment owned by `bone`: all its own except near the two joints,
+ *  where half hands over to the neighbour at the joint itself, so both sides of a joint agree and the bend is local. */
+function jointWeights(bone: number, previous: number | null, next: number | null, t: number, reach: number): Weight[] {
+  if (previous !== null && t < reach) return W2(bone, previous, 0.5 * (1 - t / reach))
+  if (next !== null && t > 1 - reach) return W2(bone, next, 0.5 * ((t - (1 - reach)) / reach))
+  return W1(bone)
+}
+
+/** A chain of joints swept into one continuous limb: `radius(u)` gives the two radii at the chain fraction `u` (0..1 along
+ *  its whole length), `regionAt(u)` the region (a change of region makes a hard edge), `perSegment` rings a segment. */
+function limbRings(joints: Joint[], parent: number | null, perSegment: number[], radius: (u: number) => [number, number], regionAt: (u: number) => number, reach = 0.3): RingSpec[] {
+  const lengths = joints.slice(0, -1).map((joint, i) => Math.hypot(...sub(joints[i + 1]!.p, joint.p)))
+  const total = lengths.reduce((sum, l) => sum + l, 0)
+  const rings: RingSpec[] = []
+  const us: number[] = []
+  let run = 0
+  for (let s = 0; s + 1 < joints.length; s++) {
+    const a = joints[s]!, b = joints[s + 1]!
+    const axis = unit(sub(b.p, a.p))
+    const count = perSegment[s] ?? 3
+    const previous = s > 0 ? joints[s - 1]!.bone : parent
+    const next = s + 2 < joints.length ? b.bone : null
+    // The last ring of the final segment is its end; every other segment's end is the next one's start.
+    const lastOne = s + 2 === joints.length
+    for (let k = 0; k <= count - (lastOne ? 0 : 1); k++) {
+      const t = k / count
+      const u = (run + t * lengths[s]!) / total
+      const [ra, rb] = radius(u)
+      rings.push({ c: lerp(a.p, b.p, t), axis, a: ra, b: rb, w: jointWeights(a.bone, previous, next, t, reach), region: regionAt(u) })
+      us.push(u)
+    }
+    run += lengths[s]!
+  }
+  // A hem sits on the last ring of the old region, which then also carries the new one, so the edge is hard.
+  for (let i = 0; i + 1 < rings.length; i++) {
+    const nextRegion = rings[i + 1]!.region
+    if (nextRegion !== rings[i]!.region) rings[i]!.after = nextRegion
+  }
+  return rings
+}
+
+/** A flat strip of `rows` along a path of points, doubled so it shows from both sides: a pallu, a dupatta. The strip lies
+ *  across the path in the plane facing +Z; each point carries its own weights. */
+function strip(acc: Acc, points: Vec[], widths: number[], weights: Weight[][], region: number): void {
+  const left: number[] = []
+  const right: number[] = []
+  for (let i = 0; i < points.length; i++) {
+    const tangent = unit(sub(points[Math.min(points.length - 1, i + 1)]!, points[Math.max(0, i - 1)]!))
+    const across = unit(cross(tangent, v(0, 0, 1)))
+    left.push(vertex(acc, add(points[i]!, mul(across, -widths[i]! / 2)), weights[i]!, region))
+    right.push(vertex(acc, add(points[i]!, mul(across, widths[i]! / 2)), weights[i]!, region))
+  }
+  for (let i = 0; i + 1 < points.length; i++) {
+    acc.index.push(left[i]!, left[i + 1]!, right[i + 1]!, left[i]!, right[i + 1]!, right[i]!)
+    acc.index.push(left[i]!, right[i + 1]!, left[i + 1]!, left[i]!, right[i]!, right[i + 1]!)
+  }
+}
+
+/** A UV sphere for heads, hair and joints, an ellipsoid by `squash`: `from`/`to` (radians from the top pole) make it a cap. */
+function sphere(acc: Acc, centre: Vec, radius: number, squash: Vec, sides: number, stacks: number, weights: Weight[], region: number, from = 0, to = Math.PI, phase = 0): void {
   const rows: number[] = []
-  for (let s = 0; s <= stacks; s++) {
+  const poleTop = from <= 0.001
+  const poleBottom = to >= Math.PI - 0.001
+  for (let s = poleTop ? 1 : 0; s <= (poleBottom ? stacks - 1 : stacks); s++) {
     const phi = from + ((to - from) * s) / stacks
     const y = Math.cos(phi) * radius * squash[1]
     const r = Math.sin(phi) * radius
     const row = acc.vertices
     for (let i = 0; i < sides; i++) {
-      const a = (i / sides) * Math.PI * 2
+      const a = phase + (i / sides) * Math.PI * 2
       vertex(acc, [centre[0] + Math.cos(a) * r * squash[0], centre[1] + y, centre[2] + Math.sin(a) * r * squash[2]], weights, region)
     }
     rows.push(row)
   }
-  for (let s = 0; s < stacks; s++) bridge(acc, rows[s]!, rows[s + 1]!, sides)
-  // The poles are single vertices, so a closed sphere does not leak at the top and bottom.
-  if (from > 0.01) {
-    const c = vertex(acc, [centre[0], centre[1] + Math.cos(from) * radius * squash[1], centre[2]], weights, region)
+  for (let s = 0; s + 1 < rows.length; s++) bridge(acc, rows[s]!, rows[s + 1]!, sides)
+  if (poleTop) {
+    const c = vertex(acc, [centre[0], centre[1] + radius * squash[1], centre[2]], weights, region)
     for (let i = 0; i < sides; i++) acc.index.push(c, rows[0]! + ((i + 1) % sides), rows[0]! + i)
   }
-  if (to < Math.PI - 0.01) {
-    const c = vertex(acc, [centre[0], centre[1] + Math.cos(to) * radius * squash[1], centre[2]], weights, region)
-    for (let i = 0; i < sides; i++) acc.index.push(c, rows[stacks]! + i, rows[stacks]! + ((i + 1) % sides))
+  if (poleBottom) {
+    const c = vertex(acc, [centre[0], centre[1] - radius * squash[1], centre[2]], weights, region)
+    const last = rows[rows.length - 1]!
+    for (let i = 0; i < sides; i++) acc.index.push(c, last + i, last + ((i + 1) % sides))
   }
 }
 
-/** A small box, weighted to one bone: features, ears, a bun, a phone. */
-function box(acc: Acc, centre: Vec, size: Vec, weights: Weight[], region: number): void {
-  const [x, y, z] = size
-  const corners: Vec[] = []
-  for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) corners.push([centre[0] + (sx * x) / 2, centre[1] + (sy * y) / 2, centre[2] + (sz * z) / 2])
-  const start = acc.vertices
-  for (const c of corners) vertex(acc, c, weights, region)
-  const f = (a: number, b: number, c: number, d: number): void => { acc.index.push(start + a, start + b, start + c, start + a, start + c, start + d) }
-  // The corner order is x-major, then y, then z: +z face is 1,3,7,5; -z is 0,4,6,2; +x 4,5,7,6; -x 0,2,3,1; +y 2,6,7,3; -y 0,1,5,4.
-  f(1, 3, 7, 5)
-  f(0, 4, 6, 2)
-  f(4, 5, 7, 6)
-  f(0, 2, 3, 1)
-  f(2, 6, 7, 3)
-  f(0, 1, 5, 4)
+/** The torso's cross-sections: half-width, half-depth and the centre's z at a height. Linear between the keys; the rings sit
+ *  at the keys, so the shape is what they say. Heights are the rig's own (crotch .78, waist 1.05, chest 1.28, collar 1.49). */
+type Key = { y: number; hw: number; hd: number; z: number }
+const TORSO: Key[] = [
+  { y: 0.79, hw: 0.158, hd: 0.098, z: -0.045 },
+  { y: 0.86, hw: 0.174, hd: 0.122, z: -0.034 },
+  { y: 0.95, hw: 0.17, hd: 0.118, z: -0.028 },
+  { y: 1.05, hw: 0.142, hd: 0.093, z: -0.016 },
+  { y: 1.15, hw: 0.152, hd: 0.1, z: -0.004 },
+  { y: 1.26, hw: 0.172, hd: 0.112, z: 0.006 },
+  { y: 1.37, hw: 0.186, hd: 0.104, z: 0.004 },
+  { y: 1.43, hw: 0.168, hd: 0.086, z: 0 },
+  { y: 1.47, hw: 0.108, hd: 0.07, z: -0.004 },
+  { y: 1.5, hw: 0.058, hd: 0.058, z: -0.006 },
+]
+
+function keyAt(y: number): Key {
+  if (y <= TORSO[0]!.y) return TORSO[0]!
+  for (let i = 0; i + 1 < TORSO.length; i++) {
+    const a = TORSO[i]!, b = TORSO[i + 1]!
+    if (y <= b.y) {
+      const t = (y - a.y) / (b.y - a.y)
+      return { y, hw: mix(a.hw, b.hw, t), hd: mix(a.hd, b.hd, t), z: mix(a.z, b.z, t) }
+    }
+  }
+  return TORSO[TORSO.length - 1]!
 }
 
-/** A flat ribbon between two points across `width`, its faces doubled so it is visible from both sides: a pallu, a dupatta. */
-function ribbon(acc: Acc, a: Vec, b: Vec, width: number, weightsA: Weight[], weightsB: Weight[], region: number): void {
-  const axis = unit(sub(b, a))
-  const [right] = frame(axis)
-  const al = add(a, mul(right, -width / 2)), ar = add(a, mul(right, width / 2))
-  const bl = add(b, mul(right, -width / 2)), br = add(b, mul(right, width / 2))
-  // Slightly domed across the width so it is not a flat plane.
-  const am = add(add(a, mul(right, -width / 4)), mul(sub(a, b), 0.02))
-  const bm = add(add(b, mul(right, -width / 4)), mul(sub(b, a), 0.02))
-  const i0 = vertex(acc, al, weightsA, region)
-  const i1 = vertex(acc, am, weightsA, region)
-  const i2 = vertex(acc, ar, weightsA, region)
-  const i3 = vertex(acc, bl, weightsB, region)
-  const i4 = vertex(acc, bm, weightsB, region)
-  const i5 = vertex(acc, br, weightsB, region)
-  acc.index.push(i0, i3, i4, i0, i4, i1, i1, i4, i5, i1, i5, i2)
-  acc.index.push(i0, i4, i3, i0, i1, i4, i1, i5, i4, i1, i2, i5)
+type Body = { hip: number; waist: number; chest: number; shoulder: number; depth: number }
+
+/** The torso between two heights as stacked rings (`rings` of them, plus the keys that fall between), each ring taking the
+ *  profile at its height scaled by `swell` (a garment's thickness) and the body's own proportions. */
+function torso(acc: Acc, rest: Vec[], from: number, to: number, rings: number, sides: number, body: Body, swell: number, regionAt: (y: number) => number, flare?: (y: number) => number): void {
+  const specs: RingSpec[] = []
+  for (let r = 0; r <= rings; r++) {
+    const y = from + ((to - from) * r) / rings
+    const key = keyAt(y)
+    // The body's proportions: hips below the waist, chest and shoulders above it; the same factor eases across the waist.
+    const lower = 1 - smooth(0.9, 1.1, y)
+    const upper = smooth(1.1, 1.3, y)
+    const top = smooth(1.3, 1.43, y)
+    const scale = mix(mix(body.waist, body.hip, lower), mix(body.chest, body.shoulder, top), upper)
+    const f = (flare?.(y) ?? 1) * swell
+    specs.push({
+      c: [0, y, key.z],
+      axis: v(0, 1, 0),
+      a: key.hw * scale * f,
+      b: key.hd * body.depth * f,
+      w: spineWeights(rest, y),
+      region: regionAt(y),
+      phase: 0.2,
+    })
+  }
+  for (let i = 0; i + 1 < specs.length; i++) if (specs[i + 1]!.region !== specs[i]!.region) specs[i]!.after = specs[i + 1]!.region
+  sweep(acc, specs, sides)
 }
 
-/** The face: a nose, a brow and two ears, all skin; two dark eyes in the hair's dark colour. `f` is the rig's forward (+Z). */
-function face(acc: Acc, head: Vec, scale: number, skinWeights: Weight[], hairWeights: Weight[]): void {
-  const f = head[2]
-  box(acc, [0, head[1] + 0.008 * scale, f + 0.103 * scale], [0.032 * scale, 0.058 * scale, 0.03 * scale], skinWeights, REGION.skin)
-  box(acc, [0, head[1] + 0.055 * scale, f + 0.088 * scale], [0.1 * scale, 0.018 * scale, 0.026 * scale], skinWeights, REGION.skin)
+/** The face: eyes, brows, nose, mouth and ears on a head whose centre is `c` (rig space). `s` scales everything for a child. */
+function face(acc: Acc, c: Vec, s: number, weights: Weight[], near: boolean, elder: boolean): void {
+  // The skull is an ellipsoid (rx .088, ry .112, rz .1): its front is at about c.z + .1 at the eyes, a little less above.
+  const fz = c[2] + 0.092 * s
+  sphere(acc, [0, c[1] - 0.01 * s, fz + 0.012 * s], 0.026 * s, [0.62, 1.12, 0.9], near ? 6 : 4, near ? 4 : 2, weights, REGION.skin)
+  if (!near) return
   for (const side of [-1, 1]) {
-    box(acc, [side * 0.096 * scale, head[1] + 0.012 * scale, f - 0.005 * scale], [0.02 * scale, 0.058 * scale, 0.032 * scale], skinWeights, REGION.skin)
-    box(acc, [side * 0.034 * scale, head[1] + 0.028 * scale, f + 0.093 * scale], [0.022 * scale, 0.018 * scale, 0.012 * scale], hairWeights, REGION.hair)
+    // Eyes: dark beads set into the skull; a brow ridge over each.
+    sphere(acc, [side * 0.033 * s, c[1] + 0.024 * s, fz - 0.004 * s], 0.0105 * s, [1.05, 0.7, 0.6], 6, 3, weights, REGION.dark)
+    sphere(acc, [side * 0.034 * s, c[1] + 0.045 * s, fz - 0.012 * s], 0.016 * s, [1.5, 0.35, 0.7], 6, 3, weights, elder ? REGION.grey : REGION.hair)
+    // Ears.
+    sphere(acc, [side * 0.088 * s, c[1] - 0.004 * s, c[2] - 0.004 * s], 0.026 * s, [0.38, 1, 0.7], 6, 3, weights, REGION.skin)
   }
+  sphere(acc, [0, c[1] - 0.049 * s, fz - 0.006 * s], 0.019 * s, [1.5, 0.28, 0.5], 6, 3, weights, REGION.dark)
+}
+
+/** A mitten hand along `dir` from the wrist, flat to the palm, with a thumb: two sweeps, the hand's three rings and a stub. */
+function hand(acc: Acc, wrist: Vec, dir: Vec, handBone: number, forearmBone: number, sides: number, scale: number, near: boolean): void {
+  const tip = add(wrist, mul(dir, 0.1 * scale))
+  const axis = dir
+  const rings: RingSpec[] = [
+    { c: add(wrist, mul(dir, -0.005)), axis, a: 0.026 * scale, b: 0.02 * scale, w: W2(handBone, forearmBone, 0.3), region: REGION.skin },
+    { c: lerp(wrist, tip, 0.3), axis, a: 0.036 * scale, b: 0.016 * scale, w: W1(handBone), region: REGION.skin },
+    { c: lerp(wrist, tip, 0.7), axis, a: 0.034 * scale, b: 0.014 * scale, w: W1(handBone), region: REGION.skin },
+    { c: tip, axis, a: 0.02 * scale, b: 0.011 * scale, w: W1(handBone), region: REGION.skin },
+  ]
+  sweep(acc, near ? rings : [rings[0]!, rings[2]!], sides, 0, 0.012 * scale)
+  if (near) sphere(acc, add(lerp(wrist, tip, 0.28), v(0, 0, 0.034 * scale)), 0.014 * scale, [1.7, 0.8, 0.8], 5, 3, W1(handBone), REGION.skin)
+}
+
+/** A skirt of rings from `top` down to `bottom`, its radius given by `radius(y)`: the part above the hips follows the spine,
+ *  below it each side follows its own thigh and (past the knee) its own shin, and the centre line follows the pelvis, so the
+ *  drape opens as the legs stride and does not tear down the middle. Up to three influences a vertex. */
+function skirt(acc: Acc, rest: Vec[], top: number, bottom: number, rings: number, sides: number, radius: (y: number) => number, depth: number, region: number, throughKnee: boolean): void {
+  const rows: number[] = []
+  for (let r = 0; r <= rings; r++) {
+    const y = mix(top, bottom, r / rings)
+    const rad = radius(y)
+    const row = acc.vertices
+    for (let i = 0; i < sides; i++) {
+      const a = (i / sides) * Math.PI * 2
+      const px = Math.cos(a) * rad
+      const pz = Math.sin(a) * rad * depth - 0.012
+      const left = px > 0
+      const edge = smooth(0, 0.075, Math.abs(px))
+      const thigh = left ? BONE.thigh_l! : BONE.thigh_r!
+      const calf = left ? BONE.calf_l! : BONE.calf_r!
+      let w: Weight[]
+      if (y > 0.93) w = spineWeights(rest, y)
+      else if (throughKnee) {
+        const follow = edge * smooth(0.93, 0.62, y)
+        const shin = smooth(0.56, 0.36, y)
+        w = [[BONE.pelvis!, 1 - follow], [thigh, follow * (1 - shin)], [calf, follow * shin]]
+      } else {
+        // A tunic: the front and back of the hem follow BOTH thighs equally, each side its own, so a forward thigh never
+        // pokes through cloth that stayed with the pelvis.
+        const hang = 1 - smooth(0.93, 0.74, y)
+        const toLeft = 0.5 + 0.5 * Math.max(-1, Math.min(1, px / 0.08))
+        w = [[BONE.pelvis!, 1 - hang], [BONE.thigh_l!, hang * toLeft], [BONE.thigh_r!, hang * (1 - toLeft)]]
+      }
+      vertex(acc, [px, y, pz], w, region)
+    }
+    rows.push(row)
+  }
+  for (let r = 0; r < rings; r++) bridge(acc, rows[r]!, rows[r + 1]!, sides)
+  fan(acc, rows[0]!, sides, [0, top, -0.005], spineWeights(rest, top), region, false)
 }
 
 /** One variant's body: the same skeleton, different clothes and a few different proportions. */
@@ -288,148 +435,160 @@ export function buildFigure(set: ClipSet, variant: Variant, lod: Lod, seed = 1):
   const acc = empty()
   const rest = restPositions(set)
   const near = lod === 'near'
-  const sides = near ? 10 : 3
-  const rings = near ? 4 : 2
-  const headSides = near ? 10 : 4
-  const headStacks = near ? 6 : 3
-  const limbRings = near ? 2 : 1
   const rand = rng(seed * 2654435761 + variant.length * 97)
   const child = variant === 'child'
   const woman = variant === 'sari' || variant === 'salwar'
   const jogger = variant === 'jogger'
   const elder = variant === 'elder'
-  const headScale = child ? 1.16 : woman ? 0.96 : 1
-  const hip = rest[BONE.pelvis!]!
+  const sari = variant === 'sari'
+  const salwar = variant === 'salwar'
+  const sides = near ? 12 : 5
+  const limbSides = near ? 9 : 4
+  const body: Body = woman
+    ? { hip: 1.06, waist: 0.9, chest: 0.94, shoulder: 0.88, depth: 0.96 }
+    : child
+      ? { hip: 0.98, waist: 1.0, chest: 0.95, shoulder: 0.86, depth: 1.08 }
+      : elder
+        ? { hip: 1.0, waist: 1.12, chest: 1.0, shoulder: 0.97, depth: 1.05 }
+        : jogger
+          ? { hip: 0.94, waist: 0.92, chest: 1.0, shoulder: 1.0, depth: 0.96 }
+          : { hip: 1, waist: 1, chest: 1, shoulder: 1, depth: 1 }
+  const limb = child ? 0.92 : woman ? 0.9 : 1
   const p = (name: string): Vec => rest[BONE[name]!]!
   const head = p('Head')
   const neck = p('neck_01')
-  const shoulderL = p('clavicle_l')
-  const shoulderR = p('clavicle_r')
-  const spineTop = p('spine_03')
-  const kneeL = p('calf_l'), kneeR = p('calf_r')
-  const ankleL = p('foot_l'), ankleR = p('foot_r')
-  const ballL = p('ball_l'), ballR = p('ball_r')
-  const hipL = p('thigh_l'), hipR = p('thigh_r')
-  const wristL = p('hand_l'), wristR = p('hand_r')
-  const elbowL = p('lowerarm_l'), elbowR = p('lowerarm_r')
-  const armL = p('upperarm_l'), armR = p('upperarm_r')
 
-  // The torso's profile: waist, chest, shoulders. A child's is rounder, a woman's narrower at the waist.
-  const torsoProfile = (t: number): [number, number] => {
-    const waist = woman ? 0.125 : child ? 0.13 : 0.15
-    const chest = woman ? 0.16 : child ? 0.15 : 0.185
-    const shoulder = woman ? 0.17 : child ? 0.155 : 0.205
-    const w = waist + (chest - waist) * Math.min(1, t / 0.55)
-    const s = chest + (shoulder - chest) * Math.max(0, (t - 0.55) / 0.45)
-    return [t < 0.55 ? w : s, (t < 0.55 ? w : s) * 0.62]
-  }
-  const bottom = hip[1] - 0.06
-  const top = spineTop[1] + 0.045
-  const upperRegion = REGION.upper
-  // The upper garment: a man's shirt, a woman's kameez or blouse, a jogger's t-shirt.
-  const tunic = variant === 'salwar'
-  torso(acc, rest, sides, near ? rings + 2 : rings, upperRegion, torsoProfile, bottom, tunic ? p('calf_l')[1] + 0.18 : top, 0.01)
-  // The neck and the head.
-  tube(acc, [0, top - 0.04, 0], [0, head[1] - 0.09 * headScale, 0], 0.055, 0.05, near ? 8 : 4, BONE.neck_01!, BONE.Head!, REGION.skin, near ? 2 : 1, false, 0)
-  sphere(acc, [head[0], head[1] + 0.03 * headScale, 0], 0.105 * headScale, [1, 1.14, 0.94], headSides, headStacks, W1(BONE.Head!), REGION.skin, 0.12, Math.PI - 0.1)
-  face(acc, [head[0], head[1] + 0.012 * headScale, 0.01], headScale, W1(BONE.Head!), W1(BONE.Head!))
-  // The hair: a cap over the top and back of the skull, and for some a bun; a jogger keeps a short cap.
-  sphere(acc, [head[0], head[1] + 0.033 * headScale, -0.012], 0.112 * headScale, [1.02, 1.12, 1], headSides, Math.max(3, headStacks - 2), W1(BONE.Head!), REGION.hair, 0, Math.PI * 0.62)
-  if (!jogger && !child && rand() > 0.25) box(acc, [head[0], head[1] + 0.02 * headScale, -0.13 * headScale], [0.1 * headScale, 0.1 * headScale, 0.09 * headScale], W1(BONE.Head!), REGION.hair)
+  // The torso. A man's shirt hangs from the collar to just below the hips over his trousers; a woman's blouse stops above the
+  // waist (a sari's midriff is bare); a salwar kameez runs to mid-thigh and flares; a jogger's t-shirt is plain.
+  const shirtHem = salwar ? 0.86 : sari ? 1.13 : jogger ? 0.9 : elder ? 0.83 : child ? 0.86 : 0.84
+  const trousers = !sari
+  const trouserTop = 0.96
+  if (trousers && !salwar) torso(acc, rest, keyAt(0).y, trouserTop, near ? 4 : 2, sides, body, 1, () => REGION.lower)
+  if (sari) torso(acc, rest, 0.97, 1.13, near ? 2 : 1, sides, body, 1, () => REGION.skin)
+  torso(acc, rest, shirtHem, 1.5, near ? 8 : 4, sides, body, trousers && !salwar ? 1.04 : 1.025, () => REGION.upper)
+  // The kameez below the hips: a flared skirt to mid-thigh that follows the thighs, like the sari's but open at the sides.
+  if (salwar) skirt(acc, rest, 0.87, 0.64, near ? 5 : 2, sides, (y) => mix(0.19, 0.235, smooth(0.87, 0.64, y)), 0.66, REGION.upper, false)
 
-  // The arms: upper arm sleeve (or skin for a sleeveless sari blouse), forearm, mitten hand.
-  const sleeveUpper = !(variant === 'sari')
-  for (const side of [-1, 1] as const) {
-    const shoulder = side > 0 ? shoulderL : shoulderR
-    const upper = side > 0 ? armL : armR
-    const elbow = side > 0 ? elbowL : elbowR
-    const wrist = side > 0 ? wristL : wristR
-    const upperBone = side > 0 ? BONE.upperarm_l! : BONE.upperarm_r!
-    const lowerBone = side > 0 ? BONE.lowerarm_l! : BONE.lowerarm_r!
-    const handBone = side > 0 ? BONE.hand_l! : BONE.hand_r!
-    // The rig is a T-pose: upper arm from the shoulder joint to the elbow, then the forearm. The clips bring the arms down.
-    const start = lerp(shoulder, upper, 0.55)
-    tube(acc, start, elbow, 0.058, 0.045, near ? 9 : 4, upperBone, lowerBone, sleeveUpper ? REGION.upper : REGION.skin, limbRings, true)
-    tube(acc, elbow, wrist, 0.043, 0.032, near ? 8 : 4, lowerBone, handBone, REGION.skin, limbRings, true)
-    // A mitten: a squashed sphere past the wrist.
-    const handDir = unit(sub(wrist, elbow))
-    const handCentre = add(wrist, mul(handDir, 0.045))
-    sphere(acc, handCentre, 0.045, [1.15, 1.15, 0.7], near ? 6 : 4, near ? 4 : 2, W1(handBone), REGION.skin, 0.3, Math.PI - 0.3)
-  }
-
-  // The legs: trousers, shorts, a sari drape or a salwar's loose trousers.
-  for (const side of [-1, 1] as const) {
-    const hipJoint = side > 0 ? hipL : hipR
-    const knee = side > 0 ? kneeL : kneeR
-    const ankle = side > 0 ? ankleL : ankleR
-    const ball = side > 0 ? ballL : ballR
-    const thighBone = side > 0 ? BONE.thigh_l! : BONE.thigh_r!
-    const calfBone = side > 0 ? BONE.calf_l! : BONE.calf_r!
-    const footBone = side > 0 ? BONE.foot_l! : BONE.foot_r!
-    const ballBone = side > 0 ? BONE.ball_l! : BONE.ball_r!
-    // The upper leg always has some cloth; a sari and a salwar cover the shin too.
-    const shorts = jogger
-    const covered = !shorts
-    tube(acc, hipJoint, knee, 0.082, 0.062, near ? 9 : 4, thighBone, calfBone, REGION.lower, limbRings, true)
-    if (covered) tube(acc, knee, ankle, 0.058, 0.043, near ? 8 : 4, calfBone, footBone, REGION.lower, limbRings, true)
-    else tube(acc, knee, ankle, 0.055, 0.04, near ? 8 : 4, calfBone, footBone, REGION.skin, limbRings, true)
-    // The shoe: a block from the heel to past the toes with its sole on y = 0, so a standing figure does not float or sink.
-    box(acc, [ankle[0], 0.0425, ankle[2] + 0.06], [0.09, 0.085, 0.25], W2(footBone, ballBone, 0.4), REGION.shoe)
-  }
-
-  // The garment variants that are more than a colour.
-  if (variant === 'sari') {
-    // A skirt from the waist to the ankles: rings weighted to the pelvis at the top and to the two thighs below, split by
-    // the vertex's side so the drape follows the legs as they walk.
-    const skirtRings = near ? 7 : 3
-    const centres: number[] = []
-    for (let r = 0; r <= skirtRings; r++) {
-      const t = r / skirtRings
-      const y = hip[1] + 0.06 - (hip[1] + 0.06 - 0.16) * t
-      const radius = 0.16 + 0.09 * t * t
-      const row = acc.vertices
-      const w = t < 0.22 ? spineWeights(rest, y) : t < 0.55 ? W2(BONE.pelvis!, BONE.thigh_l!, 0.35) : W2(BONE.thigh_l!, BONE.thigh_r!, 0.5)
-      for (let i = 0; i < sides; i++) {
-        const a = (i / sides) * Math.PI * 2
-        const px = Math.cos(a) * radius
-        const pz = Math.sin(a) * radius * 0.8
-        // Below the hips the two sides follow their own thigh, so the skirt opens as the legs stride.
-        const weights: Weight[] = t < 0.3 ? w : px > 0 ? [[BONE.thigh_r!, 0.72], [BONE.pelvis!, 0.28]] : [[BONE.thigh_l!, 0.72], [BONE.pelvis!, 0.28]]
-        vertex(acc, [px, y, pz], weights, REGION.drape)
+  // The neck and the head. The head's centre is above the head bone (which sits at the jaw's level in this rig).
+  const headScale = child ? 1.16 : woman ? 0.96 : 1
+  const headC: Vec = [0, head[1] + 0.066 * headScale, head[2] - 0.002]
+  const neckRings: RingSpec[] = [
+    { c: [0, neck[1] - 0.012, neck[2] + 0.002], axis: v(0, 1, 0), a: 0.056, b: 0.054, w: W1(BONE.neck_01!), region: REGION.skin },
+    { c: [0, head[1] - 0.03, head[2] - 0.004], axis: v(0, 1, 0), a: 0.049, b: 0.05, w: W2(BONE.neck_01!, BONE.Head!, 0.6), region: REGION.skin },
+    { c: [0, head[1] + 0.02, head[2] - 0.004], axis: v(0, 1, 0), a: 0.05, b: 0.052, w: W1(BONE.Head!), region: REGION.skin },
+  ]
+  sweep(acc, near ? neckRings : [neckRings[0]!, neckRings[2]!], near ? 9 : 3)
+  const headSides = near ? 12 : 5
+  const headStacks = near ? 8 : 3
+  const skull = headScale
+  sphere(acc, headC, 0.1 * skull, [0.88, 1.12, 1.0], headSides, headStacks, W1(BONE.Head!), REGION.skin)
+  face(acc, headC, headScale, W1(BONE.Head!), near, elder)
+  // The hair: a cap seated back and up on the skull, so a hairline shows over the forehead; women get a bun or a plait and
+  // the cap closer to the neck; a jogger wears a cap's worth; an elder's is grey and thin.
+  const hairRegion = elder ? REGION.grey : REGION.hair
+  const capBack = woman ? 0.034 : 0.024
+  sphere(acc, [0, headC[1] + 0.012 * skull, headC[2] - capBack * skull], 0.104 * skull, [0.93, elder ? 1.05 : 1.12, 1.03], headSides, Math.max(3, headStacks - 3), W1(BONE.Head!), hairRegion, 0, Math.PI * (woman ? 0.7 : 0.58))
+  if (woman) {
+    if (rand() > 0.5) {
+      sphere(acc, [0, headC[1] + 0.045 * skull, headC[2] - 0.108 * skull], 0.05 * skull, [1, 0.9, 1], near ? 7 : 5, near ? 4 : 3, W1(BONE.Head!), hairRegion)
+    } else {
+      // A long plait down the back, following the head then the upper spine.
+      const rings: RingSpec[] = []
+      const top = v(0, headC[1] - 0.02, headC[2] - 0.1)
+      const bottom = v(0, 1.13, p('spine_03')[2] - 0.12)
+      for (let i = 0; i <= (near ? 5 : 2); i++) {
+        const t = i / (near ? 5 : 2)
+        rings.push({ c: lerp(top, bottom, t), axis: unit(sub(bottom, top)), a: 0.032 * (1 - 0.4 * t), b: 0.03 * (1 - 0.4 * t), w: W2(BONE.Head!, BONE.spine_03!, smooth(0, 0.5, t)), region: hairRegion })
       }
-      centres.push(row)
+      sweep(acc, rings, near ? 6 : 4, 0, 0.02)
     }
-    for (let r = 0; r < skirtRings; r++) bridge(acc, centres[r]!, centres[r + 1]!, sides)
-    cap(acc, centres[skirtRings]!, sides, [0, 0.16, 0], W2(BONE.thigh_l!, BONE.thigh_r!, 0.5), REGION.drape)
-    // The pallu: a ribbon over one shoulder down across the chest to the opposite hip.
-    const left = shoulderL
-    ribbon(acc, add(left, v(0.0, 0.02, 0.03)), add(hip, v(0.06, 0.12, 0.09)), 0.2, W2(BONE.spine_03!, BONE.spine_02!, 0.35), W2(BONE.pelvis!, BONE.spine_01!, 0.5), REGION.drape)
-  } else if (variant === 'salwar') {
-    // Loose trousers: a wider tube over each shin, gathered at the ankle; the tunic above covers the hips.
-    for (const side of [-1, 1] as const) {
-      const knee = side > 0 ? kneeL : kneeR
-      const ankle = side > 0 ? ankleL : ankleR
-      const calfBone = side > 0 ? BONE.calf_l! : BONE.calf_r!
-      const thighBone = side > 0 ? BONE.thigh_l! : BONE.thigh_r!
-      tube(acc, [knee[0], knee[1], knee[2]], [ankle[0], ankle[1] + 0.03, ankle[2]], 0.095, 0.06, near ? 7 : 4, calfBone, thighBone, REGION.lower, near ? 3 : 1, true, 0.12)
-    }
-    // The dupatta: a ribbon from the neck over the chest and hanging down one side.
-    ribbon(acc, add(neck, v(0.02, -0.02, 0.06)), add(hip, v(0.1, 0.18, 0.1)), 0.16, W1(BONE.neck_01!), W2(BONE.pelvis!, BONE.spine_01!, 0.5), REGION.drape)
-  } else if (jogger) {
-    // Shorts: the upper leg is already drawn; add a hem band just above the knee in the lower garment's colour.
-    for (const side of [-1, 1] as const) {
-      const hipJoint = side > 0 ? hipL : hipR
-      const knee = side > 0 ? kneeL : kneeR
-      const thighBone = side > 0 ? BONE.thigh_l! : BONE.thigh_r!
-      const calfBone = side > 0 ? BONE.calf_l! : BONE.calf_r!
-      tube(acc, lerp(hipJoint, knee, 0.5), lerp(hipJoint, knee, 0.72), 0.086, 0.075, near ? 7 : 4, thighBone, calfBone, REGION.lower, near ? 1 : 1, false)
-    }
+  } else if (!jogger && !child && !elder && rand() > 0.9) {
+    // A rare man with a longer back of the hair.
+    sphere(acc, [0, headC[1] - 0.02, headC[2] - 0.07], 0.06, [1, 1, 0.8], 6, 3, W1(BONE.Head!), hairRegion)
   }
-  void elder
-  void woman
-  void child
 
-  // Build the buffers: position, the four-influence skin, the region, and smooth normals from the shared vertices.
+  // The arms: one sweep from the shoulder joint through the elbow to the wrist, then the hand. A sleeve covers it down to
+  // `sleeve` (a fraction of the shoulder-to-wrist length); a sari blouse's is a cap, a kameez runs to the wrist.
+  const sleeve = salwar ? 0.97 : sari ? 0.2 : jogger || child ? 0.24 : elder ? 0.46 : rand() > 0.55 ? 0.46 : 0.24
+  const armRegion = (u: number): number => (u < sleeve ? REGION.upper : REGION.skin)
+  for (const side of [1, -1] as const) {
+    const L = side > 0
+    const shoulder = p(L ? 'upperarm_l' : 'upperarm_r')
+    const elbow = p(L ? 'lowerarm_l' : 'lowerarm_r')
+    const wrist = p(L ? 'hand_l' : 'hand_r')
+    const upperBone = L ? BONE.upperarm_l! : BONE.upperarm_r!
+    const lowerBone = L ? BONE.lowerarm_l! : BONE.lowerarm_r!
+    const handBone = L ? BONE.hand_l! : BONE.hand_r!
+    const clavicle = L ? BONE.clavicle_l! : BONE.clavicle_r!
+    const radius = (u: number): [number, number] => {
+      // A deltoid at the shoulder, a slimmer elbow, a wrist; the sleeve is a hair thicker than the arm in it.
+      const base = u < 0.12 ? mix(0.046, 0.05, u / 0.12) : u < 0.5 ? mix(0.05, 0.039, (u - 0.12) / 0.38) : mix(0.039, 0.03, (u - 0.5) / 0.5)
+      const cloth = u < sleeve ? 1.08 : 1
+      return [base * limb * cloth, base * limb * cloth * 0.96]
+    }
+    // The shoulder end is pushed in a little, so the ball of the joint sits inside the deltoid of the torso.
+    const start = add(shoulder, v(side * -0.022, 0.004, 0.0))
+    const rings = limbRings([{ p: start, bone: upperBone }, { p: elbow, bone: lowerBone }, { p: wrist, bone: handBone }], clavicle, near ? [5, 5] : [1, 1], radius, armRegion, 0.3)
+    // The last joint's own weight must be the forearm's, not the hand's: the sweep ends AT the wrist.
+    sweep(acc, rings, near ? limbSides : 3, near ? 0.05 : 0, 0)
+    if (near) hand(acc, wrist, unit(sub(wrist, elbow)), handBone, lowerBone, 8, limb, near)
+  }
+
+  // The legs: one sweep hip → knee → ankle; trousers, a sari's petticoat (under the drape), shorts for a jogger.
+  const legRegion = (u: number): number => (jogger && u > 0.27 ? REGION.skin : REGION.lower)
+  for (const side of [1, -1] as const) {
+    const L = side > 0
+    const hipJoint = p(L ? 'thigh_l' : 'thigh_r')
+    const knee = p(L ? 'calf_l' : 'calf_r')
+    const ankle = p(L ? 'foot_l' : 'foot_r')
+    const thighBone = L ? BONE.thigh_l! : BONE.thigh_r!
+    const calfBone = L ? BONE.calf_l! : BONE.calf_r!
+    const footBone = L ? BONE.foot_l! : BONE.foot_r!
+    const ballBone = L ? BONE.ball_l! : BONE.ball_r!
+    const ball = p(L ? 'ball_l' : 'ball_r')
+    const loose = salwar ? 1.12 : sari ? 0.92 : 1
+    const radius = (u: number): [number, number] => {
+      // Thigh, knee, calf bulge, ankle; the trousers' cuff drops over the shoe.
+      const r = u < 0.1 ? mix(0.074, 0.082, u / 0.1) : u < 0.5 ? mix(0.082, 0.058, (u - 0.1) / 0.4) : u < 0.62 ? mix(0.058, 0.056, (u - 0.5) / 0.12) : mix(0.056, 0.04, (u - 0.62) / 0.38)
+      const calf = 1 + 0.12 * Math.exp(-(((u - 0.68) / 0.1) ** 2))
+      const cuff = salwar ? 1 + 0.15 * (1 - smooth(0.8, 1, u)) : 1
+      return [r * limb * calf * loose * cuff, r * limb * calf * loose * cuff * 0.94]
+    }
+    const start = add(hipJoint, v(side * 0.004, 0.015, 0))
+    const rings = limbRings([{ p: start, bone: thighBone }, { p: knee, bone: calfBone }, { p: add(ankle, v(0, 0.012, 0)), bone: footBone }], BONE.pelvis!, near ? [6, 6] : [1, 1], radius, legRegion, 0.28)
+    sweep(acc, rings, limbSides + (near ? 1 : 0), near ? 0.06 : 0, 0)
+    // The shoe: a rounded wedge from the heel to past the toes with its sole on y = 0, so a standing figure does not float
+    // or sink, and the toe is where the ball bone is.
+    const heel = v(ankle[0], 0.04, ankle[2] - 0.058)
+    const toe = v(ball[0], 0.04, ball[2] + 0.078)
+    const axis = unit(sub(toe, heel))
+    const shoeRings: RingSpec[] = [0, 0.33, 0.7, 1].map((t, i) => {
+      const w = [0.036, 0.047, 0.05, 0.036][i]! * limb
+      const h = [0.04, 0.04, 0.034, 0.024][i]!
+      return { c: lerp(heel, toe, t), axis, a: w, b: h, w: W2(footBone, ballBone, t > 0.8 ? 0.5 : 0), region: REGION.shoe }
+    })
+    sweep(acc, near ? shoeRings : [shoeRings[0]!, shoeRings[3]!], near ? 8 : 4, near ? 0.03 : 0, near ? 0.026 : 0)
+  }
+
+  // The garments that are more than a colour.
+  if (sari) {
+    // The sari: a wrap from the waist to the ankles, a little full at the hips, tapering at the knee and flaring to the hem.
+    skirt(acc, rest, 1.0, 0.07, near ? 10 : 4, sides, (y) => (y > 0.8 ? mix(0.155, 0.192, smooth(1.0, 0.86, y)) : y > 0.5 ? mix(0.192, 0.165, smooth(0.8, 0.52, y)) : mix(0.165, 0.205, smooth(0.5, 0.07, y))), 0.72, REGION.drape, true)
+    // The pallu: from the left shoulder across the chest to the right hip, with the tail falling down the back.
+    const s3 = BONE.spine_03!, s2 = BONE.spine_02!, s1 = BONE.spine_01!, pv = BONE.pelvis!
+    strip(acc, [v(0.1, 1.455, 0.02), v(0.07, 1.36, 0.128), v(-0.02, 1.22, 0.12), v(-0.12, 1.06, 0.1), v(-0.17, 0.96, 0.05)], [0.15, 0.14, 0.14, 0.13, 0.13], [W1(s3), W1(s3), W1(s2), W1(s1), W1(pv)], REGION.drape)
+    strip(acc, [v(0.1, 1.455, 0.0), v(0.13, 1.36, -0.1), v(0.13, 1.18, -0.115), v(0.14, 0.98, -0.1), v(0.15, 0.86, -0.085)], [0.15, 0.17, 0.17, 0.17, 0.17], [W1(s3), W1(s3), W1(s2), W1(s1), W1(pv)], REGION.drape)
+  } else if (salwar) {
+    // The dupatta: a scarf over both shoulders, its two ends hanging down the front.
+    const s3 = BONE.spine_03!, s2 = BONE.spine_02!, s1 = BONE.spine_01!
+    strip(acc, [v(-0.07, 1.47, 0.04), v(-0.06, 1.36, 0.125), v(-0.07, 1.22, 0.125), v(-0.08, 1.08, 0.115), v(-0.08, 0.98, 0.1)], [0.1, 0.12, 0.13, 0.13, 0.13], [W1(s3), W1(s3), W1(s2), W1(s1), W1(s1)], REGION.drape)
+    strip(acc, [v(0.0, 1.47, -0.02), v(0.1, 1.45, -0.06), v(0.15, 1.36, -0.08), v(0.15, 1.2, -0.115), v(0.15, 1.04, -0.105)], [0.1, 0.12, 0.14, 0.15, 0.15], [W1(s3), W1(s3), W1(s3), W1(s2), W1(s1)], REGION.drape)
+  } else if (jogger) {
+    // A cap's brim and a band: the hair cap's colour is the drape, so a jogger reads as one in a hat or a headband.
+    sphere(acc, [0, head[1] + 0.12 * headScale, head[2] + 0.005], 0.07 * headScale, [1.15, 0.12, 1.2], near ? 8 : 5, 2, W1(BONE.Head!), REGION.drape, 0, Math.PI / 2)
+  }
+
+  // Build the buffers: position, the skin influences, the region, and smooth normals from the shared vertices.
   const geometry = new BufferGeometry()
   geometry.setAttribute('position', new Float32BufferAttribute(acc.position, 3))
   geometry.setAttribute('aSkinIndex', new Uint8BufferAttribute(acc.skinIndex, 4))
