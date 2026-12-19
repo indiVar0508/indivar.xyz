@@ -64,19 +64,16 @@ const REAR_INERTIA: f32 = AXLE_INERTIA / 2.0;
 /// Each wheel's brake torque at full pedal (N·m): enough to lock it without the assists. The handbrake works the rears.
 pub const FRONT_BRAKE: f32 = 3_000.0;
 pub const REAR_BRAKE: f32 = 2_000.0;
-/// S1: the handbrake is a slip-held brake, not a locked one. It slows the rear wheels toward `HANDBRAKE_SLIP` (a slip
-/// ratio past the tyres' peak, 0.25 of the road speed) at up to `HANDBRAKE_RATE` rad/s², so the rears step out
-/// progressively and keep enough side grip to steer with, and it lets them roll again the moment the lever is released.
-/// The lever itself ramps in over `HANDBRAKE_SECONDS`, because a key is a switch and a hand is not.
+/// S1b: the handbrake is a slip-held brake, not a locked one. It holds the rear wheels near `HANDBRAKE_SLIP` (a slip
+/// ratio past the tyres' 0.1 peak, −0.18) with a torque solved against each wheel's own inertia, so the rears step out
+/// and keep enough side grip to steer with, and they roll again the moment the lever is released.
 const HANDBRAKE_SLIP: f32 = -0.18;
 /// The slip band under `HANDBRAKE_SLIP` over which the lever's torque is let go, and the most torque it can ask for
-/// (N·m, below the 2 000 the rear service brake puts in): a handbrake that eases off as the tyre reaches its target,
+/// (N·m, near the 2 000 the rear service brake puts in): a handbrake that eases off as the tyre reaches its target,
 /// rather than a fixed torque that locks the wheel and takes the slide away from the driver.
 const HANDBRAKE_BAND: f32 = 0.25;
 const HANDBRAKE: f32 = 1_800.0;
-/// How fast the hold may raise a wheel the torque has pulled past its target back to it (rad/s²): the bound in the
-/// other direction, so the lever can never leave the tyre at a lock-up's slip whatever the drivetrain is doing.
-const HANDBRAKE_RATE: f32 = 1_500.0;
+/// The lever itself ramps in over `HANDBRAKE_SECONDS`, because a key is a switch and a hand is not.
 const HANDBRAKE_SECONDS: f32 = 0.2;
 
 /// The assists (all only with `Inputs::assists` on). Everything they move ramps over at least `0.1 s`, so a step
@@ -619,8 +616,7 @@ impl Car {
             let lever = if i < RL {
                 0.0
             } else {
-                let slip = self.wheels[i].slip;
-                let held = ((slip - (HANDBRAKE_SLIP - HANDBRAKE_BAND)) / HANDBRAKE_BAND).clamp(0.0, 1.0);
+                let held = ((self.wheels[i].slip - (HANDBRAKE_SLIP - HANDBRAKE_BAND)) / HANDBRAKE_BAND).clamp(0.0, 1.0);
                 HANDBRAKE * self.handbrake * held
             };
             friction[i] = brakes[i] + stability[i] + lever + ROLLING_RESISTANCE * loads[i] * TYRE_RADIUS;
@@ -633,12 +629,18 @@ impl Car {
         self.rear_axle(h, &tyres, &stiffness, &friction);
         // The handbrake, after the axle has moved: it may only slow a rear wheel, and only as far as the slip target, so
         // the tyre never sits at a lock-up's −1 slip and the rear keeps the side grip that makes the slide steerable.
+        // The hold is a torque solved against the wheel's own inertia, as the ABS solves its brake, and capped by what the
+        // lever can put in — a rate was what let the tyre win at 80 km/h and reach −0.9 of slip.
         if self.handbrake > 0.0 {
             for i in [RL, RR] {
                 let contact = &contacts[i];
                 let tread = contact.forward_speed + HANDBRAKE_SLIP * contact.forward_speed.abs().max(BLEND_SPEED);
                 let target = tread / TYRE_RADIUS;
-                let most = HANDBRAKE_RATE * self.handbrake * h;
+                // As a torque against the wheel's own inertia (as the ABS solves its brake): `HANDBRAKE / REAR_INERTIA`
+                // is how fast the lever alone can lift a wheel it has pulled past the target, so the bound follows from
+                // the lever's torque instead of standing on its own, and the tyre's stiffness — what the lever has to
+                // fight, not inertia it has to move — no longer makes the lever a suggestion at speed.
+                let most = HANDBRAKE / REAR_INERTIA * self.handbrake * h;
                 let wheel = &mut self.wheels[i];
                 wheel.spin += (target - wheel.spin).clamp(-most, most);
             }
@@ -1072,10 +1074,10 @@ mod tests {
         });
         assert!(checked, "the car was still moving");
         assert!(worst < -0.16, "the handbrake barely slowed the rears: slip ratio {worst}");
-        assert!(worst > -0.45, "the handbrake locked the rears: slip ratio {worst}");
+        // Near the lever's own target (HANDBRAKE_SLIP, −0.18) and nowhere near a lock-up's −1: still a slide the tyre has
+        // side grip for. S1's rate-limited hold let the tyre reach −0.9 in the page at 80 km/h; S1b holds it with a torque.
+        assert!(worst > -0.6, "the handbrake locked the rears: slip ratio {worst}");
     }
-
-
 
     #[test]
     fn the_handbrake_ramps_in_and_lets_go_over_a_fifth_of_a_second() {

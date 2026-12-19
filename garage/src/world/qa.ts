@@ -31,6 +31,7 @@ export interface GarageWorldQa {
     velocity: [number, number, number];
     angular: [number, number, number];
     slip: number[];
+    compression: number[];
     steer: number;
   } | null;
   /** Runek's world time (hours, 0-24), as its day and night components read it. */
@@ -117,6 +118,9 @@ export function useWorldQa(car: RefObject<CarHandle | null>, live = false, keys?
           velocity: [v.x, v.y, v.z],
           angular: [w.x, w.y, w.z],
           slip: [0, 1, 2, 3].map((i) => driveIo(handle.sim)[DRIVE_IO.slip(i)]!),
+          // The suspension's compression (m) per wheel: at the crate's TRAVEL it is on the bump stop, which is a kerb or
+          // a wall rather than a manoeuvre.
+          compression: [0, 1, 2, 3].map((i) => driveIo(handle.sim)[DRIVE_IO.compression(i)]!),
           steer: driveIo(handle.sim)[DRIVE_IO.steerAngle]!,
         };
       },

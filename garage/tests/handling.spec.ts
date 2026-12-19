@@ -50,18 +50,39 @@ async function run(page: Page, seconds: number, inputs: { throttle: number; brak
   return seen;
 }
 
+/** The driver after the release: countersteers against the heading's error from the road it set off along (the probe's
+ *  catch, SDD/scripts/handling-probe.mjs), half a turn at most, no pedals, sampling every 50 ms. A car whose wheel is
+ *  held keeps turning at v/R, so a test that wants the yaw gone must straighten, as a driver does. */
+async function catchSlide(page: Page, road: State, seconds: number): Promise<State[]> {
+  const yaw = attitude(road).heading;
+  const seen: State[] = [];
+  const end = Date.now() + seconds * 1000;
+  while (Date.now() < end) {
+    const state = await page.evaluate(() => (window as unknown as Qa).garageWorld.carState());
+    let steer = 0;
+    if (state) {
+      seen.push(state);
+      const off = attitude(state).heading - yaw;
+      steer = Math.max(-0.5, Math.min(0.5, -2.2 * Math.atan2(Math.sin(off), Math.cos(off))));
+    }
+    await page.evaluate((i) => (window as unknown as Qa).garageWorld.driveTest(i), { throttle: 0, brake: 0, steer, handbrake: 0 });
+    await page.waitForTimeout(50);
+  }
+  return seen;
+}
+
 test('a handbrake pull turns the car and lets go of it, and a wall hit at 60 km/h neither flips nor launches', async ({ page }) => {
   const errors = await open(page);
 
-  // Build up to 60 km/h straight, then pull the lever with a little steer for a second and let go.
+  // Build up to 60 km/h straight, then pull the lever with a little steer for a second, let go and catch it. The steer is
+  // to the RIGHT (negative): from the start lane the open carriageway is on that side, and steering left (positive) puts
+  // the car over the promenade kerb into a bollard inside a second (S1b's survey: kerb 4.6 m left, 7 m of road right).
   await page.evaluate(() => (window as unknown as Qa).garageWorld.driveTest({ throttle: 1, brake: 0, steer: 0, handbrake: 0 }));
   await expect.poll(async () => (await qa(page, (w) => w.carDrive()?.kmh ?? 0)), { timeout: 30_000 }).toBeGreaterThan(55);
-  await page.evaluate(() => (window as unknown as Qa).garageWorld.driveTest({ throttle: 0.25, brake: 0, steer: 0.25, handbrake: 0 }));
-  await page.waitForTimeout(300);
   const start = (await qa(page, (w) => w.carState()))!;
-  const during = await run(page, 1, { throttle: 0, brake: 0, steer: 0.25, handbrake: 1 });
+  const during = await run(page, 1, { throttle: 0, brake: 0, steer: -0.25, handbrake: 1 });
   const turning = Math.max(...during.map((s) => Math.abs(s.angular[1])));
-  const after = await run(page, 2, { throttle: 0, brake: 0, steer: 0.25, handbrake: 0 });
+  const after = await catchSlide(page, start, 2);
   const release = (await qa(page, (w) => w.carState()))!;
   // Wrapped to (−π, π]: two headings either side of ±π differ by a little, not by nearly a full turn.
   const swing = attitude(release).heading - attitude(start).heading;
@@ -69,7 +90,7 @@ test('a handbrake pull turns the car and lets go of it, and a wall hit at 60 km/
   // It turns, but it is a handbrake turn and not a spin: some yaw, a slide that is still a slide.
   expect(turning).toBeGreaterThan(0.4);
   expect(turned).toBeLessThan(Math.PI);
-  // And it lets go cleanly: within two seconds of the release the yaw has died away and it is still rolling.
+  // And it lets go cleanly: two seconds of catching after the release, the yaw has died away and it is still rolling.
   const last = Math.abs(after.at(-1)!.angular[1]);
   expect(last).toBeLessThan(0.2);
   expect(speed(after.at(-1)!)).toBeGreaterThan(3);

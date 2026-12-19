@@ -44,6 +44,16 @@ export const DOWNFORCE_SECONDS = 0.2;
  * that has climbed a kerb and come down again stops looking like a car.
  */
 export const CARTWHEEL = { rate: 2.0, gain: 2_500, most: 12_000 } as const;
+/**
+ * S1b: a wall hit is mostly YAW, which CARTWHEEL does not touch — at 100 km/h the car met the sea wall at 144 °/s and took
+ * 2.3 s to stop turning. A step that loses `lost` m/s in one step is a hit (the hardest braking is about 1 g); for `seconds`
+ * after it the same kind of bound applies about the car's own up axis, at `rate` rad/s (92 °/s, well above a handbrake's
+ * 70 and a corner's 35), so a hit is a shove the driver can gather up instead of a spin. It grows with `gain` and stops at
+ * `most`; nothing is zeroed and the body is never moved.
+ */
+export const IMPACT = { lost: 3.0, seconds: 0.6, rate: 1.6, gain: 20_000, most: 30_000 } as const;
+/** Each body's last step and the hit it is still recovering from (a body outlives a page, and a test makes many). */
+const impacts = new WeakMap<object, { speed: number; until: number }>();
 
 /** Where the body's origin stands at rest: the ground under its tyres, as in the model. */
 export const REST_HEIGHT = 0;
@@ -239,12 +249,23 @@ export function stepCar(sim: CarSim, world: CarWorld, body: CarBody, dt: number)
     wheel.lift = io[DRIVE_IO.compression(i)]! - sim.sag[i]!;
   });
   const speed = Math.hypot(...velocity);
+  const memory = impacts.get(body) ?? { speed, until: 0 };
+  if (memory.speed - speed > IMPACT.lost) memory.until = IMPACT.seconds;
+  memory.speed = speed;
+  memory.until = Math.max(0, memory.until - dt);
+  impacts.set(body, memory);
   body.addForce(vector(scale(velocity, -DRAG * speed)), true);
   // The bound on tumbling (CARTWHEEL): a torque against any roll or pitch rate past the limit, about the car's own axes.
   const spin = tuple(body.angvel());
   for (const [rate, axis] of [[dot(spin, ahead), ahead], [dot(spin, left), left]] as const) {
     const excess = Math.abs(rate) - CARTWHEEL.rate;
     if (excess > 0) body.addTorque(vector(scale(axis, -Math.sign(rate) * Math.min(excess * CARTWHEEL.gain, CARTWHEEL.most))), true);
+  }
+  // The bound on an impact's yaw kick (IMPACT): the same torque, about the car's up axis, for a moment after a hit.
+  if (memory.until > 0) {
+    const rate = dot(spin, up);
+    const excess = Math.abs(rate) - IMPACT.rate;
+    if (excess > 0) body.addTorque(vector(scale(up, -Math.sign(rate) * Math.min(excess * IMPACT.gain, IMPACT.most))), true);
   }
   // The assists' downforce at the axles: the springs take it, so it is load rather than a grip multiplier. It ramps in
   // and out with the setting, so switching the assists can't drop 500 N on the body in one step.
