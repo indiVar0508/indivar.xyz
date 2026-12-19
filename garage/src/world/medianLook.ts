@@ -4,20 +4,26 @@
 // (tools/world/median.ts) decides where the pieces are, this decides what they look like.
 
 import { Color } from 'three';
+import { PLANT_LOOK } from './runek/plants/look';
 
 /** The foliage (PE1fix look 1): four greens from a dark hedge to a sunlit one, and the shading a cluster's own vertices
  *  carry, so it is a shrub and not a green blob: dark where it meets the bed, light on its exposed tops, never flat. */
 export const FOLIAGE = {
-  greens: [0x31532a, 0x47752f, 0x68933c, 0x91ac48],
+  // The palette is the planting builders' own (runek/plants/look.ts), so the instance colour and the geometry's vertex ramp
+  // cannot drift apart. S4 replaced the old four greens' sunlit `#91ac48` — a neon lime under the crown multiplier and the
+  // warm cast — with greens that stay green at their brightest.
+  greens: PLANT_LOOK.greens,
   /** The share of the cluster colour its base and its top carry (the vertex colour is this multiple of the instance's).
-   *  0.55 under the leaves to 1.45 on an exposed crown: the hierarchy the review asked back for. */
-  base: 0.55,
-  top: 1.45,
+   *  0.62 under the leaves to 1.18 on an exposed crown: contrast enough that the bed has a hierarchy, without the 1.45
+   *  crown that turned the old sunlit green into lime. */
+  base: PLANT_LOOK.ramp.base,
+  top: PLANT_LOOK.ramp.top,
   /** How much a single vertex may stray from that ramp: a shrub is dappled, not a gradient. */
-  mottle: 0.1,
-  /** Each lobe's own warm or cool cast, multiplied over the ramp: one bush is not one colour. */
-  warm: [1.1, 1.0, 0.86] as const,
-  cool: [0.86, 1.0, 1.12] as const,
+  mottle: PLANT_LOOK.ramp.mottle,
+  /** Each lobe's own warm or cool cast, multiplied over the ramp: one bush is not one colour. Both stay near 1 now: the
+   *  old warm cast (+10% red, −14% blue) is half of what turned a green crown yellow. */
+  warm: PLANT_LOOK.ramp.warm,
+  cool: PLANT_LOOK.ramp.cool,
   /** The length a planting group's green is kept for (m along the bed): similar greens over 3-6 m, not a colour a bush. */
   group: 4.5,
   /** A cluster's height, jittered between these (m). */
@@ -35,10 +41,10 @@ export const FOLIAGE = {
 /** The bougainvillea (PE1fix look 2): a green shrub under five magenta-pink flower lobes on its driver-facing side and
  *  above its crown. Raspberry and fuchsia, with an occasional pale tip, in small clusters — never a solid pink lump. */
 export const BOUGAINVILLEA = {
-  greens: [0x33482c, 0x42542f],
-  flowers: [0xc2185b, 0xd62a6e, 0xb0165a, 0xe04a86],
+  greens: [0x2f4529, 0x3c512d],
+  flowers: PLANT_LOOK.flower.bracts,
   /** The pale tip a few lobe vertices take, so a cluster is not one flat pink. */
-  tip: 0xf2a6c0,
+  tip: PLANT_LOOK.flower.tip,
   /** How far the flower lobes stand above the green one (in the cluster's local height), and out to its side (its own
    *  driver-facing -x; the bake's pieces are yawed so that -x is the carriageway the driver is on). */
   rise: 0.42,
@@ -47,8 +53,8 @@ export const BOUGAINVILLEA = {
 
 /** A tree's bark and its crown's two greens (sRGB); the trunk is the piece's own width, the crown wider. */
 export const TREE = {
-  bark: [0x5a4a37, 0x4c3f30],
-  crown: [0x2c4a2b, 0x3b5c2f, 0x28402a],
+  bark: [PLANT_LOOK.bark.palm, PLANT_LOOK.bark.ashoka],
+  crown: PLANT_LOOK.ashoka.crown,
 } as const;
 
 /** The black-and-yellow kerb blocks' paint (sRGB): the same dusty yellow the pavement kerbs are painted (surfaceMaterial.ts). */
