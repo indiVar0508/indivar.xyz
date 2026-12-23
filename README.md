@@ -55,6 +55,7 @@ The original Hello World post is preserved at `/blog/hello-world/`; its old `/#p
 | About page | `about.md` |
 | Colors, layout, light/dark theme | Semantic variables at the top of `css/style.css` |
 | Garage app (3D M3 GTR) | `garage/` |
+| OSSC scenes | `_data/ossc_scenes.yml` |
 
 Set `featured: true` on projects to show them on the homepage. Projects display as rows with their name, category, description, tags, and repository link; their order follows `_data/projects.yml`.
 
@@ -117,6 +118,29 @@ The car sits with its rear wheels on a rolling road. With the engine running, th
 The radio streams the game's licensed songs through YouTube's embedded player, starting with "I Am Rock"; nothing is re-hosted. The song list, pinned to official artist, label or Topic uploads, is `garage/src/music/tracks.ts`. YouTube loads only after a visitor opens the radio.
 
 The car model is credited in the garage footer and in `garage/CREDITS.md`: This work is based on "BMW M3 E46 GTR" (https://sketchfab.com/3d-models/bmw-m3-e46-gtr-7a0e538dd533481da79a6dcc0fc05213) by Flamestroke (https://sketchfab.com/Flamestroke) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/).
+
+## OSSC
+
+`ossc.html` is the club's after-dark page at `/ossc/`: live generative pixel-art
+scenes from [Night City](https://github.com/anistark/nightcity) (MIT), which run
+forever and never repeat. It starts with two:
+
+- **Cricket Nets** by Indivar — a bowler under the floodlights, a batter in
+  white pads and a train behind the rooftops.
+- **Half Court** by Kumar Anirudha — isometric one-on-one basketball with real
+  ball physics, streetball rules and a cat.
+
+The scenes use Night City's embed script, so they run inside each card at low
+quality, pause when scrolled out of view, and have no HUD. The card frame keeps
+the scene's still behind the live embed, so it stays a scene even if the
+third-party embed is blocked. Each card's scene and title arrow open the full
+interactive scene. The page hero uses a still in `images/ossc/`; the Unbounded
+wordmark is loaded from Google Fonts. Add another scene by appending it to
+[`_data/ossc_scenes.yml`](_data/ossc_scenes.yml); the page loops over the file.
+Credits and the source link are on the page.
+
+`scripts/build-site.sh` builds the garage and Jekyll and copies the garage into
+the output; the OSSC page is plain Jekyll.
 
 ## Deploy to GitHub Pages
 

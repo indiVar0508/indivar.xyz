@@ -17,7 +17,7 @@
   <script>try { const theme = localStorage.getItem('theme'); if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme; } catch (_) {}</script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;500;600;700;800&family=PT+Mono&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;500;600;700;800&family=PT+Mono&family=Unbounded:wght@700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ '/css/salt-foundations.css' | relative_url }}">
   <link rel="stylesheet" href="{{ '/css/style.css' | relative_url }}">
   <script src="{{ '/js/app.js' | relative_url }}" defer></script>
@@ -29,6 +29,7 @@
       <a class="brand" href="{{ '/' | relative_url }}" aria-label="{{ site.title }} — home"><span class="brand-name">{{ site.data.profile.name }}</span></a>
       <nav aria-label="Main navigation">
         <a href="{{ '/work/' | relative_url }}" {% if page.section == 'work' %}aria-current="page"{% endif %}>Work</a>
+        <a href="{{ '/ossc/' | relative_url }}" {% if page.section == 'ossc' %}aria-current="page"{% endif %}>OSSC</a>
         <a href="{{ '/#publications' | relative_url }}">Publications</a>
         <a href="{{ '/blog/' | relative_url }}" {% if page.section == 'writing' %}aria-current="page"{% endif %}>Writing</a>
         <a href="{{ '/about/' | relative_url }}" {% if page.section == 'about' %}aria-current="page"{% endif %}>About</a>

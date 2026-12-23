@@ -30,6 +30,7 @@ exclude:
   - README.md
   - docs
   - garage
+  - arcade
   - scripts
   - test_site.rb
   - vendor
