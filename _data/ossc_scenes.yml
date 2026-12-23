@@ -1,0 +1,16 @@
+- id: cricket-nets
+  scene: cricket-nets
+  title: Cricket Nets
+  author: Indivar
+  description: A bowler runs in under the floodlights, a batter in white pads drives a yellow ball into the net, and a train slips past the moonlit skyline.
+  url: https://anistark.github.io/nightcity/cricket-nets/
+  still: /images/ossc/cricket-nets.webp
+  tags: [Cricket, Floodlights, Night]
+- id: basketball-court
+  scene: basketball-court
+  title: Half Court
+  author: Kumar Anirudha
+  description: One-on-one basketball on an outdoor court, in isometric pixel art. Real ball physics, dribble moves, blocks, steals, streetball rules, and a cat that wanders by.
+  url: https://anistark.github.io/nightcity/basketball-court/
+  still: /images/ossc/basketball-court.webp
+  tags: [Basketball, Isometric, Streetball]

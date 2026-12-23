@@ -292,3 +292,57 @@ nav a[aria-current]::after { content: ''; position: absolute; inset: auto 0 3px;
   .article-container { width: 100%; max-width: none; padding: 0; }
   .prose pre { white-space: pre-wrap; }
 }
+
+/* OSSC — the club's after-dark pixel scenes. */
+.ossc-page {
+  --ossc-bg: #050704;
+  --ossc-panel: #0a0f08;
+  --ossc-panel-2: #0d130a;
+  --ossc-ink: #f2ffe9;
+  --ossc-muted: #a8c0a3;
+  --ossc-line: #22331c;
+  --ossc-lime: #d3f659;
+  --ossc-lime-dim: #9cb83f;
+  background: var(--ossc-bg);
+  color: var(--ossc-ink);
+}
+.ossc-hero { position: relative; isolation: isolate; display: flex; align-items: flex-end; min-height: 72vh; overflow: hidden; border-bottom: 1px solid var(--ossc-line); }
+.ossc-hero-bg { position: absolute; inset: 0; z-index: -2; background-size: cover; background-position: center; opacity: .5; filter: saturate(1.1); transform: scale(1.02); }
+.ossc-hero::after { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(180deg, #05070433 0%, #050704bb 58%, var(--ossc-bg) 100%); }
+.ossc-hero-copy { position: relative; padding: clamp(70px, 12vh, 140px) 0 clamp(40px, 7vh, 76px); }
+.ossc-page .eyebrow { color: var(--ossc-lime-dim); }
+.ossc-page h1 { margin: 8px 0 18px; color: #f7ffe9; font-family: 'Unbounded', var(--font); font-size: clamp(48px, 8.6vw, 102px); font-weight: 700; letter-spacing: -.06em; line-height: .95; }
+.ossc-page h1 .accent { color: var(--ossc-lime); }
+.ossc-page .lede { max-width: 62ch; margin: 0 0 26px; color: #b8c9b1; font-size: clamp(15px, 1.6vw, 18px); line-height: 1.68; }
+.ossc-links { display: flex; flex-wrap: wrap; align-items: center; gap: 22px; }
+.ossc-page .button.primary { background: var(--ossc-lime); color: var(--ossc-bg); font-family: 'Unbounded', var(--font); font-size: 11px; }
+.ossc-page .button.primary:hover { background: #e2ff7a; }
+.ossc-page .text-link { color: var(--ossc-lime); }
+.ossc-page .text-link:hover { color: #efffb8; }
+.ossc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(24px, 3.2vw, 38px); padding: clamp(34px, 5vw, 54px) 0; }
+.ossc-scene { min-width: 0; padding: 12px; background: linear-gradient(155deg, var(--ossc-panel-2), var(--ossc-panel)); border: 1px solid var(--ossc-line); transition: border-color .18s, transform .18s; }
+.ossc-scene:hover { border-color: var(--ossc-lime-dim); transform: translateY(-2px); }
+.ossc-scene-frame { position: relative; aspect-ratio: 16 / 9; overflow: hidden; border: 1px solid #1b2a18; background-color: var(--ossc-bg); background-size: cover; background-position: center; }
+.ossc-scene-frame::after { content: ''; position: absolute; inset: 0; z-index: 2; pointer-events: none; box-shadow: inset 0 0 0 1px #ffffff0a; }
+.ossc-scene-hit { position: absolute; inset: 0; z-index: 3; }
+.ossc-scene-hit:focus-visible { outline: 2px solid var(--ossc-lime); outline-offset: -4px; }
+.ossc-scene-meta { padding: 14px 4px 4px; }
+.ossc-scene-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 7px; border-bottom: 1px solid var(--ossc-line); }
+.ossc-scene h2 { margin: 0; color: #f4ffe9; font-family: 'Unbounded', var(--font); font-size: clamp(18px, 2.1vw, 24px); letter-spacing: -.04em; }
+.ossc-scene-arrow { color: var(--ossc-lime); font-size: 18px; line-height: 1; }
+.ossc-scene-arrow:hover { color: #efffb8; }
+.ossc-scene-by { margin: 9px 0 0; color: var(--ossc-lime-dim); font-family: var(--mono); font-size: 9px; letter-spacing: .08em; text-transform: uppercase; }
+.ossc-scene-copy { max-width: 64ch; margin: 7px 0 0; color: var(--ossc-muted); font-size: 13px; line-height: 1.65; }
+.ossc-credit { padding: 4px 0 clamp(48px, 7vw, 78px); }
+.ossc-credit p:last-child { max-width: 82ch; margin: 8px 0 0; color: #8fa88a; font-size: 13px; line-height: 1.75; }
+.ossc-credit a { color: var(--ossc-lime); border-bottom: 1px solid #d3f65955; }
+.ossc-credit a:hover { border-color: var(--ossc-lime); }
+.ossc-credit .eyebrow { padding-top: 22px; border-top: 1px solid var(--ossc-line); }
+@media (max-width: 900px) {
+  .ossc-grid { grid-template-columns: 1fr; }
+  .ossc-hero { min-height: 62vh; }
+}
+@media (max-width: 600px) {
+  .ossc-scene { padding: 9px; }
+  .ossc-hero { min-height: 56vh; }
+}

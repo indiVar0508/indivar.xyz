@@ -1,0 +1,44 @@
+---
+layout: default
+title: "OSSC — Old School Sports Club"
+description: "Old School Sports Club, Bangalore. Pickup cricket nets, half-court basketball, and whatever the club is playing next — generative pixel scenes after dark."
+section: ossc
+---
+<div class="ossc-page">
+  <header class="ossc-hero">
+    <div class="ossc-hero-bg" style="background-image:url('{{ '/images/ossc/cricket-nets.webp' | relative_url }}')"></div>
+    <div class="container ossc-hero-copy">
+      <p class="eyebrow">OLD SCHOOL SPORTS CLUB · BANGALORE</p>
+      <h1>OSSC<span class="accent">.</span></h1>
+      <p class="lede">Pickup games after dark. Cricket nets, half court, and whatever the club is playing next. Any level — come solo, leave with a squad. One rule: be respectful.</p>
+      <div class="ossc-links">
+        <a class="button primary" href="https://www.instagram.com/ossc_blr/">@ossc_blr <span aria-hidden="true">↗</span></a>
+        <a class="text-link" href="https://anistark.github.io/nightcity/">All scenes <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+  </header>
+
+  <section class="container ossc-grid" aria-label="Scenes">
+    {% for scene in site.data.ossc_scenes %}
+    <article class="ossc-scene" id="{{ scene.id }}">
+      <div class="ossc-scene-frame" id="ossc-frame-{{ scene.id }}" style="background-image:url('{{ scene.still | relative_url }}')">
+        <a class="ossc-scene-hit" href="{{ scene.url }}" aria-label="Open {{ scene.title }} full scene"></a>
+      </div>
+      <div class="ossc-scene-meta">
+        <div class="ossc-scene-heading">
+          <h2>{{ scene.title }}</h2>
+          <a class="ossc-scene-arrow" href="{{ scene.url }}" aria-label="Open {{ scene.title }} full scene" title="Open full scene">↗</a>
+        </div>
+        <p class="ossc-scene-by">{{ scene.author }} · {{ scene.tags | join: ' · ' }}</p>
+        <p class="ossc-scene-copy">{{ scene.description }}</p>
+      </div>
+    </article>
+    <script src="https://anistark.github.io/nightcity/embed.js" data-scene="{{ scene.scene }}" data-target="#ossc-frame-{{ scene.id }}" async></script>
+    {% endfor %}
+  </section>
+
+  <section class="container ossc-credit">
+    <p class="eyebrow">CREDITS</p>
+    <p>Scenes from <a href="https://github.com/anistark/nightcity">Night City</a>, MIT licensed. Cricket Nets by Indivar; Half Court by Kumar Anirudha. OSSC is a pickup sports club in Bangalore — <a href="https://www.instagram.com/ossc_blr/">@ossc_blr</a>.</p>
+  </section>
+</div>

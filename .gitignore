@@ -5,6 +5,8 @@ _site/
 vendor/bundle/
 garage/node_modules/
 garage/dist/
+arcade/node_modules/
+arcade/dist/
 garage/assets-src/
 garage/tools/bin/
 garage/test-results/
