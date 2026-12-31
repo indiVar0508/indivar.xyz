@@ -114,24 +114,30 @@ The car model is credited in the garage footer and in `garage/CREDITS.md`: This 
 
 `ossc.html` is the club's after-dark page at `/ossc/`: live generative pixel-art
 scenes from [Night City](https://github.com/anistark/nightcity) (MIT), which run
-forever and never repeat. It starts with two:
+forever and never repeat. It starts with four:
 
-- **Cricket Nets** by Indivar — a bowler under the floodlights, a batter in
-  white pads and a train behind the rooftops.
-- **Half Court** by Kumar Anirudha — isometric one-on-one basketball with real
-  ball physics, streetball rules and a cat.
+- **Cricket Nets** and **Beach Volleyball** by Indivar
+- **Half Court** by Kumar Anirudha
+- **Badminton** by Indivar
 
-The scenes use Night City's embed script, so they run inside each card at low
-quality, pause when scrolled out of view, and have no HUD. The card frame keeps
-the scene's still behind the live embed, so it stays a scene even if the
-third-party embed is blocked. Each card's scene and title arrow open the full
-interactive scene. The page hero uses a still in `images/ossc/`; the Unbounded
-wordmark is loaded from Google Fonts. Add another scene by appending it to
-[`_data/ossc_scenes.yml`](_data/ossc_scenes.yml); the page loops over the file.
-Credits and the source link are on the page.
+Cricket Nets and Half Court use Night City's `embed.js` and load from the
+canonical Night City site. **Beach Volleyball** ([PR
+#28](https://github.com/anistark/nightcity/pull/28)) and **Badminton** ([PR
+#22](https://github.com/anistark/nightcity/pull/22)) are not merged yet, so their
+scene code is vendored under `ossc/scenes/` and loaded from local iframes. The
+shared Night City Canvas runtime and MIT licence are copied alongside them; the
+stills are in `images/ossc/`.
 
-`scripts/build-site.sh` builds the garage and Jekyll and copies the garage into
-the output; the OSSC page is plain Jekyll.
+When those PRs merge, follow [`ossc/scenes/README.md`](ossc/scenes/README.md):
+remove the local `local:` field, set `scene:` and the canonical `url:` in
+[`_data/ossc_scenes.yml`](_data/ossc_scenes.yml), delete the vendored scene
+folders and the `test_site.rb` skip. The page then drops the local iframes and
+uses Night City's embed script like the other two.
+
+Each card keeps a still behind the live scene, has a distinct panel, and links
+to the full scene. Add another merged scene by appending it to
+`_data/ossc_scenes.yml`; the page loops over the file. Credits and the source
+link are on the page.
 
 ## Deploy to GitHub Pages
 

@@ -1,0 +1,32 @@
+# Vendored Night City scenes
+
+These two scenes are copied from unmerged Night City PRs so the OSSC page can
+show them now:
+
+| Folder | Scene | PR | Branch |
+| --- | --- | --- | --- |
+| `beach-volleyball/` | Beach Volleyball | [#28](https://github.com/anistark/nightcity/pull/28) | `feat/beach-volleyball` |
+| `badminton/` | Badminton | [#22](https://github.com/anistark/nightcity/pull/22) | `feat/badminton` |
+
+- `nightcity.js` is the shared Night City Canvas runtime from `main`.
+- `beach-volleyball/main.js` and `badminton/main.js` are the scene scripts from
+  the PR heads; `style.css` is each scene's stylesheet.
+- The local `index.html` files are the Night City `embed.njk` layout: canvas
+  only, `data-embed`, no overlay or fonts.
+- The scene stills live in `images/ossc/`.
+- Source: <https://github.com/anistark/nightcity>, MIT licensed. See `LICENSE`.
+
+## When the PRs merge
+
+1. In `_data/ossc_scenes.yml`, for each vendored scene:
+   - remove `local:`
+   - set `scene: beach-volleyball` / `scene: badminton`
+   - set `url:` to `https://anistark.github.io/nightcity/<scene>/`
+   - remove `pr:` / `prUrl:` (or keep them as provenance)
+2. Delete `ossc/scenes/beach-volleyball/`, `ossc/scenes/badminton/` and the
+   local scene stills if you switch to Night City's own cards.
+3. Remove the `/ossc/scenes/` skip in `test_site.rb`.
+4. Delete this folder and `ossc/scenes/nightcity.js` if no local scenes remain.
+
+The page will then use Night City's `embed.js` again, and the vendored code can
+be removed without touching the OSSC layout.
