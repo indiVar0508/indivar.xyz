@@ -473,7 +473,9 @@ function cache(paint,key,height=H){
 }
 let budget=N.LOWQ?410000:960000;
 function layout(){
-  const scale=min(devicePixelRatio||1,1.6,sqrt(budget/max(1,innerWidth*innerHeight)));
+  // Same minimum virtual viewport as Beach Volleyball: at card sizes the raw
+  // innerWidth made the doubles court cramped and cut off the right side.
+  const scale=max(500/innerWidth,360/innerHeight,min(devicePixelRatio||1,1.6,sqrt(budget/max(1,innerWidth*innerHeight))));
   W=canvas.width=max(1,round(innerWidth*scale));H=canvas.height=max(1,round(innerHeight*scale));
   portrait=W/H<1.04;
   S=portrait?min(W/9.15,H/12.4):min(W/18.55,H/8.3);
