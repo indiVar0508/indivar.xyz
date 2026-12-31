@@ -324,6 +324,8 @@ nav a[aria-current]::after { content: ''; position: absolute; inset: auto 0 3px;
 .ossc-scene:hover { border-color: var(--ossc-lime-dim); transform: translateY(-2px); }
 .ossc-scene-frame { position: relative; aspect-ratio: 16 / 9; overflow: hidden; border: 1px solid #1b2a18; background-color: var(--ossc-bg); background-size: cover; background-position: center; }
 .ossc-scene-frame::after { content: ''; position: absolute; inset: 0; z-index: 2; pointer-events: none; box-shadow: inset 0 0 0 1px #ffffff0a; }
+.ossc-scene--wide { grid-column: 1 / -1; }
+.ossc-scene-live { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; border: 0; background: var(--ossc-bg); pointer-events: none; }
 .ossc-scene-hit { position: absolute; inset: 0; z-index: 3; }
 .ossc-scene-hit:focus-visible { outline: 2px solid var(--ossc-lime); outline-offset: -4px; }
 .ossc-scene-meta { padding: 14px 4px 4px; }
@@ -332,6 +334,8 @@ nav a[aria-current]::after { content: ''; position: absolute; inset: auto 0 3px;
 .ossc-scene-arrow { color: var(--ossc-lime); font-size: 18px; line-height: 1; }
 .ossc-scene-arrow:hover { color: #efffb8; }
 .ossc-scene-by { margin: 9px 0 0; color: var(--ossc-lime-dim); font-family: var(--mono); font-size: 9px; letter-spacing: .08em; text-transform: uppercase; }
+.ossc-scene-by a { color: var(--ossc-lime); border-bottom: 1px solid #d3f65955; }
+.ossc-scene-by a:hover { border-color: var(--ossc-lime); }
 .ossc-scene-copy { max-width: 64ch; margin: 7px 0 0; color: var(--ossc-muted); font-size: 13px; line-height: 1.65; }
 .ossc-credit { padding: 4px 0 clamp(48px, 7vw, 78px); }
 .ossc-credit p:last-child { max-width: 82ch; margin: 8px 0 0; color: #8fa88a; font-size: 13px; line-height: 1.75; }

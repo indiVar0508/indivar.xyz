@@ -14,3 +14,35 @@
   url: https://anistark.github.io/nightcity/basketball-court/
   still: /images/ossc/basketball-court.webp
   tags: [Basketball, Isometric, Streetball]
+- id: beach-volleyball
+  title: Beach Volleyball
+  author: Indivar
+  description: Three a side on the sand under strings of bulbs, a moon over a slow sea, a turning lighthouse, and Night City small across the bay.
+  local: /ossc/scenes/beach-volleyball/
+  url: /ossc/scenes/beach-volleyball/
+  canonical: https://anistark.github.io/nightcity/beach-volleyball/
+  pr: 28
+  prUrl: https://github.com/anistark/nightcity/pull/28
+  still: /images/ossc/beach-volleyball.webp
+  tags: [Volleyball, Beach, Night]
+- id: badminton
+  title: Badminton
+  author: Indivar
+  description: A late doubles game above the railway. Four players trade clears, spinning drops and steep smashes under the lights.
+  local: /ossc/scenes/badminton/
+  url: /ossc/scenes/badminton/
+  canonical: https://anistark.github.io/nightcity/badminton/
+  pr: 22
+  prUrl: https://github.com/anistark/nightcity/pull/22
+  still: /images/ossc/badminton.webp
+  tags: [Badminton, Doubles, Night]
+- id: turf-football
+  title: Turf Football
+  author: Indivar
+  description: Six a side on a floodlit turf pitch at night. Keepers stretch for saves and trains pass behind the fence.
+  local: /ossc/scenes/turf-football/
+  url: /ossc/scenes/turf-football/
+  canonical: https://anistark.github.io/nightcity/turf-football/
+  still: /images/ossc/turf-football.webp
+  tags: [Football, Turf, Night]
+  wide: true

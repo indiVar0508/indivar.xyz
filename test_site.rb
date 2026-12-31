@@ -15,8 +15,10 @@ pages = Dir.glob("#{root}/**/*.html")
 end
 
 pages.each do |file|
-  html = File.read(file)
   relative = file.delete_prefix(root)
+  # Vendored Night City embed pages are standalone canvas documents, not Jekyll pages.
+  next if relative.start_with?('/ossc/scenes/')
+  html = File.read(file)
   page_path = relative.sub(/index\.html$/, '')
   errors << "Expected one H1: #{relative}" unless html.scan(/<h1\b/).size == 1
   errors << "Unrendered Liquid: #{relative}" if html.include?('{%') || html.include?('{{')
