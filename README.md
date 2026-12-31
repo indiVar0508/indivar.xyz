@@ -114,21 +114,22 @@ The car model is credited in the garage footer and in `garage/CREDITS.md`: This 
 
 `ossc.html` is the club's after-dark page at `/ossc/`: live generative pixel-art
 scenes from [Night City](https://github.com/anistark/nightcity) (MIT), which run
-forever and never repeat. It starts with four:
+forever and never repeat. It starts with five:
 
-- **Cricket Nets** and **Beach Volleyball** by Indivar
+- **Cricket Nets**, **Beach Volleyball** and **Turf Football** by Indivar
 - **Half Court** by Kumar Anirudha
 - **Badminton** by Indivar
 
 Cricket Nets and Half Court use Night City's `embed.js` and load from the
 canonical Night City site. **Beach Volleyball** ([PR
-#28](https://github.com/anistark/nightcity/pull/28)) and **Badminton** ([PR
-#22](https://github.com/anistark/nightcity/pull/22)) are not merged yet, so their
+#28](https://github.com/anistark/nightcity/pull/28)), **Badminton** ([PR
+#22](https://github.com/anistark/nightcity/pull/22)) and **Turf Football** (from
+the local `feat/turf-football` worktree, no PR yet) are not merged yet, so their
 scene code is vendored under `ossc/scenes/` and loaded from local iframes. The
 shared Night City Canvas runtime and MIT licence are copied alongside them; the
-stills are in `images/ossc/`.
+stills are in `images/ossc/`. Turf Football is a full-width card.
 
-When those PRs merge, follow [`ossc/scenes/README.md`](ossc/scenes/README.md):
+When those scenes land, follow [`ossc/scenes/README.md`](ossc/scenes/README.md):
 remove the local `local:` field, set `scene:` and the canonical `url:` in
 [`_data/ossc_scenes.yml`](_data/ossc_scenes.yml), delete the vendored scene
 folders and the `test_site.rb` skip. The page then drops the local iframes and

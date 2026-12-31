@@ -324,6 +324,7 @@ nav a[aria-current]::after { content: ''; position: absolute; inset: auto 0 3px;
 .ossc-scene:hover { border-color: var(--ossc-lime-dim); transform: translateY(-2px); }
 .ossc-scene-frame { position: relative; aspect-ratio: 16 / 9; overflow: hidden; border: 1px solid #1b2a18; background-color: var(--ossc-bg); background-size: cover; background-position: center; }
 .ossc-scene-frame::after { content: ''; position: absolute; inset: 0; z-index: 2; pointer-events: none; box-shadow: inset 0 0 0 1px #ffffff0a; }
+.ossc-scene--wide { grid-column: 1 / -1; }
 .ossc-scene-live { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; border: 0; background: var(--ossc-bg); pointer-events: none; }
 .ossc-scene-hit { position: absolute; inset: 0; z-index: 3; }
 .ossc-scene-hit:focus-visible { outline: 2px solid var(--ossc-lime); outline-offset: -4px; }

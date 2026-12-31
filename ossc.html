@@ -21,7 +21,7 @@ section: ossc
   <section class="container ossc-grid" aria-label="Scenes">
     {% for scene in site.data.ossc_scenes %}
     {% if scene.url contains '://' %}{% assign scene_href = scene.url %}{% else %}{% assign scene_href = scene.url | relative_url %}{% endif %}
-    <article class="ossc-scene" id="{{ scene.id }}">
+    <article class="ossc-scene{% if scene.wide %} ossc-scene--wide{% endif %}" id="{{ scene.id }}">
       <div class="ossc-scene-frame" id="ossc-frame-{{ scene.id }}" style="background-image:url('{{ scene.still | relative_url }}')">
         {% if scene.local %}
         <iframe class="ossc-scene-live" src="{{ scene.local | relative_url }}" title="{{ scene.title }} live scene" loading="lazy" allow="screen-wake-lock"></iframe>
@@ -45,6 +45,6 @@ section: ossc
 
   <section class="container ossc-credit">
     <p class="eyebrow">CREDITS</p>
-    <p>Scenes from <a href="https://github.com/anistark/nightcity">Night City</a>, MIT licensed. Cricket Nets and Beach Volleyball by Indivar; Half Court by Kumar Anirudha; Badminton by Indivar. Beach Volleyball (<a href="https://github.com/anistark/nightcity/pull/28">PR #28</a>) and Badminton (<a href="https://github.com/anistark/nightcity/pull/22">PR #22</a>) are vendored locally until their Night City PRs merge; then they switch to the canonical scenes. OSSC is a pickup sports club in Bangalore — <a href="https://www.instagram.com/ossc_blr/">@ossc_blr</a>.</p>
+    <p>Scenes from <a href="https://github.com/anistark/nightcity">Night City</a>, MIT licensed. Cricket Nets, Beach Volleyball and Turf Football by Indivar; Half Court by Kumar Anirudha; Badminton by Indivar. Beach Volleyball (<a href="https://github.com/anistark/nightcity/pull/28">PR #28</a>), Badminton (<a href="https://github.com/anistark/nightcity/pull/22">PR #22</a>) and Turf Football (from the local <code>feat/turf-football</code> worktree) are vendored locally until they land; then they switch to the canonical scenes. OSSC is a pickup sports club in Bangalore — <a href="https://www.instagram.com/ossc_blr/">@ossc_blr</a>.</p>
   </section>
 </div>
