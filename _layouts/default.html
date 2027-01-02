@@ -29,6 +29,7 @@
       <a class="brand" href="{{ '/' | relative_url }}" aria-label="{{ site.title }} — home"><span class="brand-name">{{ site.data.profile.name }}</span></a>
       <nav aria-label="Main navigation">
         <a href="{{ '/work/' | relative_url }}" {% if page.section == 'work' %}aria-current="page"{% endif %}>Work</a>
+        <a href="{{ '/games/' | relative_url }}" {% if page.section == 'games' %}aria-current="page"{% endif %}>Games</a>
         <a href="{{ '/ossc/' | relative_url }}" {% if page.section == 'ossc' %}aria-current="page"{% endif %}>OSSC</a>
         <a href="{{ '/#publications' | relative_url }}">Publications</a>
         <a href="{{ '/blog/' | relative_url }}" {% if page.section == 'writing' %}aria-current="page"{% endif %}>Writing</a>
