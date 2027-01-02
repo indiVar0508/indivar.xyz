@@ -10,7 +10,7 @@ base = ARGV[1] || config.fetch('baseurl', '')
 origin = config.fetch('url').delete_suffix('/')
 errors = []
 pages = Dir.glob("#{root}/**/*.html")
-%w[index.html work/index.html blog/index.html about/index.html blog/hello-world/index.html 404.html garage/index.html].each do |page|
+%w[index.html work/index.html blog/index.html about/index.html blog/hello-world/index.html 404.html games/index.html games/rudra-oath/index.html garage/index.html].each do |page|
   errors << "Missing page: #{page}" unless File.file?("#{root}/#{page}")
 end
 
@@ -45,6 +45,11 @@ pages.each do |file|
     end
   end
 end
+
+player = File.read("#{root}/games/rudra-oath/index.html")
+frame = player[/<iframe[^>]*>/].to_s
+errors << 'Game must load only on request' unless frame.include?('data-src=') && !frame.include?(' src=')
+errors << 'Missing game controls' unless %w[game-start game-fullscreen game-status].all? { |id| player.include?(%Q(id="#{id}")) }
 
 post = File.read("#{root}/blog/hello-world/index.html") if File.file?("#{root}/blog/hello-world/index.html")
 errors << 'Original Markdown post was not rendered' unless post&.include?('<p>Welcome to my new personal corner of the internet.</p>')
